@@ -40,6 +40,15 @@ impl Reservation {
     }
 }
 
+/// The vault keys sealed for the device of one grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEnvelope {
+    pub grant_id: Id,
+    /// The access epoch of the newest key in the envelope.
+    pub access_epoch: u64,
+    pub envelope: Vec<u8>,
+}
+
 /// A storage root that a client writes to and reads back. The default
 /// methods write directly into the storage root; a store behind the
 /// service replaces them with the protocol operations.
@@ -91,6 +100,29 @@ pub trait Store: Send + Sync {
         self.put(&layout::new_record_key(&vault), revision)
     }
 
+    /// The signed history alone, from a service that refuses this device
+    /// everything else because it was removed. None where a store has no
+    /// such service.
+    fn history(&self, vault: Id) -> Result<Option<Box<dyn Source>>> {
+        let _ = vault;
+        Ok(None)
+    }
+
+    /// Hands sealed key envelopes to the devices of current grants. The
+    /// store keeps every envelope that it was given; none replaces another.
+    fn put_envelopes(&self, vault: Id, envelopes: &[DeviceEnvelope]) -> Result<()> {
+        let _ = (vault, envelopes);
+        Err(ArchiveError::invalid(
+            "this store has no service that could hand a new vault key to the other devices",
+        ))
+    }
+
+    /// The key envelopes for the current grants of this device.
+    fn envelopes(&self, vault: Id) -> Result<Vec<DeviceEnvelope>> {
+        let _ = vault;
+        Ok(Vec::new())
+    }
+
     /// A reader of the same storage root.
     fn source(&self) -> Result<Box<dyn Source>>;
     /// The kind of the storage root, for the root hint of the first
@@ -129,6 +161,7 @@ impl VersionUpload for DirectUpload<'_> {
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    envelopes: Arc<Mutex<Vec<DeviceEnvelope>>>,
     location: String,
 }
 
@@ -136,6 +169,7 @@ impl MemoryStore {
     pub fn new(location: impl Into<String>) -> Self {
         Self {
             objects: Arc::default(),
+            envelopes: Arc::default(),
             location: location.into(),
         }
     }
@@ -176,6 +210,16 @@ impl Store for MemoryStore {
         _bounds: &[u64],
     ) -> Result<Box<dyn VersionUpload + 'a>> {
         Ok(Box::new(DirectUpload::new(self, vault)))
+    }
+
+    fn put_envelopes(&self, _vault: Id, envelopes: &[DeviceEnvelope]) -> Result<()> {
+        let mut held = self.envelopes.lock().expect("store lock");
+        held.extend_from_slice(envelopes);
+        Ok(())
+    }
+
+    fn envelopes(&self, _vault: Id) -> Result<Vec<DeviceEnvelope>> {
+        Ok(self.envelopes.lock().expect("store lock").clone())
     }
 
     fn source(&self) -> Result<Box<dyn Source>> {

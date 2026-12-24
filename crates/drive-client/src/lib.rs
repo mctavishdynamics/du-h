@@ -6,6 +6,7 @@
 //! refuses a head that does not extend the head that it verified last.
 
 pub mod access;
+mod epoch;
 pub mod media;
 pub mod pairing;
 pub mod recovery;
@@ -21,7 +22,7 @@ pub use stage::{
     content_type, plan_listing, seal_segment, ListedEntry, PlanEntry, SealedSegment, SourceHasher,
     SourceHashes, UploadReport,
 };
-pub use store::{DirectUpload, MemoryStore, Reservation, Store, VersionUpload};
+pub use store::{DeviceEnvelope, DirectUpload, MemoryStore, Reservation, Store, VersionUpload};
 
 pub type Result<T> = std::result::Result<T, drive_archive::ArchiveError>;
 

@@ -28,10 +28,9 @@ pub mod web;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{header, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -87,10 +86,12 @@ impl Writes {
         }
     }
 
-    pub async fn settled(&self, session: Id, limit: Duration) {
-        let deadline = tokio::time::Instant::now() + limit;
+    pub async fn settled(&self, session: Id) {
         loop {
+            // Listening starts before the look, so that no end is missed.
             let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self
                 .counts
                 .lock()
@@ -100,9 +101,7 @@ impl Writes {
             {
                 return;
             }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return;
-            }
+            notified.await;
         }
     }
 }
@@ -198,6 +197,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         alerts,
     });
     restored::reconcile(&state).await?;
+    transfer::reconcile(&state).await?;
     export::reconcile(&state).await?;
     replicate::reconcile(&state).await?;
     Ok(state)
@@ -241,6 +241,62 @@ async fn versions(request: Request, next: Next) -> Response {
         }
     }
     next.run(request).await
+}
+
+/// A path below the version prefix that names no operation. The page of the
+/// browser client answers only outside of it.
+async fn unknown_operation() -> Problem {
+    Problem::new(
+        StatusCode::NOT_FOUND,
+        "unknownOperation",
+        "this service has no operation at this path",
+    )
+}
+
+/// Gives the refusals of the framework, such as an unserved method or a
+/// body that is too large, the form of every other problem.
+async fn refusals(request: Request, next: Next) -> Response {
+    let answer = next.run(request).await;
+    let status = answer.status();
+    let named = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|t| t == problem::CONTENT_TYPE);
+    if named || !(status.is_client_error() || status.is_server_error()) {
+        return answer;
+    }
+    let (head, body) = answer.into_parts();
+    let problem = match status {
+        StatusCode::METHOD_NOT_ALLOWED => Problem::new(
+            status,
+            "methodNotAllowed",
+            "this operation does not serve the method",
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE => Problem::new(
+            status,
+            "bodyTooLarge",
+            "the body is larger than this operation accepts",
+        ),
+        s if s.is_client_error() => {
+            let text = axum::body::to_bytes(body, 1024).await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            Problem::new(
+                status,
+                "badRequest",
+                if text.is_empty() {
+                    "the request does not parse".to_string()
+                } else {
+                    text.into_owned()
+                },
+            )
+        }
+        _ => Problem::internal(format!("an answer with status {status} without a problem")),
+    };
+    let mut answer = problem.into_response();
+    if let Some(allow) = head.headers.get(header::ALLOW) {
+        answer.headers_mut().insert(header::ALLOW, allow.clone());
+    }
+    answer
 }
 
 async fn protocol() -> Json<serde_json::Value> {
@@ -326,15 +382,26 @@ pub fn router(state: SharedState) -> Router {
             post(devices::decide_pairing),
         )
         .route("/vaults/{vault}/pairings", get(devices::list_pairings))
-        .route("/vaults/{vault}/envelopes", get(devices::get_envelopes))
+        .route(
+            "/vaults/{vault}/envelopes",
+            get(devices::get_envelopes).post(devices::put_envelopes),
+        )
+        .route("/vaults/{vault}/key-envelopes", get(records::key_envelopes))
         .route("/vaults/{vault}/devices", get(devices::list_devices))
         .route("/uploads/{session}/receipts", get(transfer::query_receipts))
         .route("/uploads/{session}/manifest", post(transfer::put_manifest))
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
+        .fallback(unknown_operation)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(middleware::from_fn(refusals))
         .layer(middleware::from_fn(versions));
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
+        // The nested routes do not see the bare prefix with its slash.
+        .route(
+            &format!("{}/", drive_protocol::PREFIX),
+            axum::routing::any(unknown_operation),
+        )
         .route("/healthz", get(health))
         .merge(web::sign_in_routes())
         .layer(middleware::from_fn(arrival))

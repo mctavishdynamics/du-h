@@ -261,7 +261,7 @@ func (a *Archive) loadRecords(s *Source, vault string) {
 			s.Revisions[rec.Digest] = true
 		}
 		switch rec.Type {
-		case wire.TypeInventory, wire.TypeSidecar:
+		case wire.TypeInventory, wire.TypeSidecar, wire.TypeCheckpoint:
 			a.Ignored[wire.TypeName(rec.Type)]++
 		}
 	}

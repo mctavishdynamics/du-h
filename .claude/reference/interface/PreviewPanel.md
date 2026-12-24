@@ -17,11 +17,11 @@ One item is selected and the panel is open.
 - The large preview, or the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with quality and source or proxy shown.
 - The full evidence strip in its header, beside the name.
 - Each evidence flag with its time, replica and covered revision.
-- Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
+- Size, modified time, current version and number of retained versions.
 
 ## Actions
 
-- Download, open version history, rename, move, trash and verify now.
+- Play, play the original, download and open the version history. Rename, move, trash and the other actions are those of the selection in the [FileBrowser](./FileBrowser.md#file-browser). A browser also offers to read the file back and verify it.
 
 ## States
 

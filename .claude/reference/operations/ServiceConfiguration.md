@@ -27,7 +27,7 @@ The PostgreSQL connection string.
 ### Targets
 
 - The storage targets of [StorageTargets](../storage/StorageTargets.md#storage-targets), in order. The first is the primary target of objects.
-- Each target is a directory on the server with its root directory, or an S3-compatible bucket with its endpoint, region, bucket, an optional prefix and its credentials.
+- Each target is a directory on the server with its root directory, or an S3-compatible bucket with its endpoint, region, bucket, an optional prefix, its credentials and optional separate credentials for deletions.
 - A target is marked as a replica when it never counts as a recovery root of publication, as [Replication](../storage/Replication.md#replication) states.
 - An S3-compatible target states whether its provider refuses a write to an existing key. Without that capability the adapter of [StorageAdapter](../protocol/StorageAdapter.md#storage-adapter) checks the key first.
 
@@ -52,7 +52,7 @@ The PostgreSQL connection string.
 ## Secrets
 
 - A secret is the content of a secret file that the configuration names, or a value written in the file itself for a development deployment. Whitespace around the content of a secret file does not count.
-- The connection string of the database, the credentials of the storage targets, the client secret of the web client and the address of the alerts are secrets.
+- The connection string of the database, the credentials and deletion credentials of the storage targets, the client secret of the web client and the address of the alerts are secrets.
 
 ## Rules
 

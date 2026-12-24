@@ -2,7 +2,7 @@
 // upload with preflight, and the preview panel.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import type { Collision, Entry } from "../core/types";
+import type { Collision, Entry, Seen } from "../core/types";
 import { coarse, covering, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import {
@@ -150,7 +150,7 @@ export function FolderPicker(p: { title: string; button: string; exclude: string
 interface Clash {
   name: string;
   state: "identical" | "similar";
-  existing: { id: string; name: string; kind: string };
+  existing: { id: string; name: string; kind: string; version: string | null };
   incoming?: File;
 }
 
@@ -436,9 +436,12 @@ export function Files(p: { onMenu: () => void }) {
           continue;
         }
         const name = d.at(-1)!;
-        const { names } = await core.call("preflight", { id: parent, names: [name] });
-        const n = names[0];
-        if (n.state === "ok") made.set(path, (await core.call("newFolder", { id: parent, name })).id);
+        const beside = [...all.values()].filter((x) => x.length === d.length && x.slice(0, -1).join("/") === d.slice(0, -1).join("/")).map((x) => x.at(-1)!);
+        const { names } = await core.call("preflight", { id: parent, names: beside });
+        const n = names[beside.indexOf(name)];
+        // One made just before from the same source folder is no collision.
+        const own = n.existing && beside.includes(n.existing.name) && n.existing.name !== name;
+        if (n.state === "ok" || (n.state === "similar" && own)) made.set(path, (await core.call("newFolder", { id: parent, name, alike: n.alike })).id);
         else if (n.state === "invalid") {
           invalid.push({ name: path, reason: n.reason });
           made.set(path, null);
@@ -451,7 +454,7 @@ export function Files(p: { onMenu: () => void }) {
       const batchId = crypto.randomUUID();
       const groups = new Map<string, Incoming[]>();
       for (const f of files) groups.set(f.path.join("/"), [...(groups.get(f.path.join("/")) ?? []), f]);
-      const ready: { f: Incoming; target: string }[] = [];
+      const ready: { f: Incoming; target: string; seen: Seen }[] = [];
       const clashes: { f: Incoming; target: string; clash: Clash }[] = [];
       for (const [path, group] of groups) {
         const target = made.get(path);
@@ -459,13 +462,13 @@ export function Files(p: { onMenu: () => void }) {
         const { names } = await core.call("preflight", { id: target, names: group.map((g) => g.file.name) });
         names.forEach((n: any, i: number) => {
           const f = group[i];
-          if (n.state === "ok") ready.push({ f, target });
+          if (n.state === "ok") ready.push({ f, target, seen: { alike: n.alike } });
           else if (n.state === "invalid") invalid.push({ name: [...f.path, n.name].join("/"), reason: n.reason });
           else if (n.state === "duplicate") duplicates.push([...f.path, n.name].join("/"));
           else clashes.push({ f, target, clash: { ...n, incoming: f.file } });
         });
       }
-      const chosen: { f: Incoming; target: string; c: Collision }[] = [];
+      const chosen: { f: Incoming; target: string; c: Collision; seen: Seen }[] = [];
       let always: "skip" | Collision | null = null;
       for (let i = 0; i < clashes.length; i++) {
         const x = clashes[i];
@@ -480,10 +483,10 @@ export function Files(p: { onMenu: () => void }) {
           c = a.c;
           if (a.all) always = c;
         }
-        if (c !== "skip") chosen.push({ f: x.f, target: x.target, c });
+        if (c !== "skip") chosen.push({ f: x.f, target: x.target, c, seen: { expects: x.clash.existing.version ?? undefined } });
       }
-      for (const r of ready) enqueue(r.f.file, r.target, "ask", batchId);
-      for (const r of chosen) enqueue(r.f.file, r.target, r.c, batchId);
+      for (const r of ready) enqueue(r.f.file, r.target, "ask", batchId, r.seen);
+      for (const r of chosen) enqueue(r.f.file, r.target, r.c, batchId, r.seen);
       if (all.size) await change("refresh", {});
     } catch (e) {
       say(plain(e));

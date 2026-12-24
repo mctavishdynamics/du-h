@@ -20,7 +20,7 @@ use sqlx::Row;
 
 use crate::problem::{Problem, Result};
 use crate::storage::{verify_read_back, ObjectStat, StorageAdapter, StorageError};
-use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::vaults::{authorize, index_of, no_grant, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -95,12 +95,13 @@ pub async fn start_upload(
         return Ok((StatusCode::OK, Json(info.0)));
     }
     let requested: u64 = req.bounds.iter().sum();
-    // Stored bytes plus the unconfirmed part of open sessions.
+    // Stored bytes plus the unconfirmed part of open sessions, and of fenced
+    // ones whose writes have not settled.
     let used: i64 = sqlx::query_scalar(
         "SELECT coalesce((SELECT sum(r.length) FROM receipts r JOIN upload_sessions s \
            ON s.session_id = r.session_id WHERE s.vault_id = $1), 0)::bigint \
          + coalesce((SELECT sum(b) FROM upload_sessions s, unnest(s.bounds) b \
-           WHERE s.vault_id = $1 AND s.state = 'open'), 0)::bigint",
+           WHERE s.vault_id = $1 AND (s.state = 'open' OR s.settling)), 0)::bigint",
     )
     .bind(vault.0.as_slice())
     .fetch_one(&state.db)
@@ -128,6 +129,18 @@ pub async fn start_upload(
     .bind(state.primary().target_id())
     .execute(&state.db)
     .await?;
+    // A revocation that was accepted meanwhile did not see this session.
+    let index = vault_index(&state, vault).await?;
+    if index
+        .device_keys(who.device, caps::CONTRIBUTE, crate::now())
+        .is_empty()
+    {
+        sqlx::query("UPDATE upload_sessions SET state = 'fenced' WHERE session_id = $1")
+            .bind(session.0.as_slice())
+            .execute(&state.db)
+            .await?;
+        return Err(no_grant());
+    }
     let (info, _) = session_by_operation(&state, vault, operation)
         .await?
         .ok_or_else(|| Problem::internal("an upload session disappeared"))?;
@@ -225,11 +238,11 @@ async fn session_request(
     Ok(s)
 }
 
-fn fenced(s: &SessionRow) -> Result<()> {
-    if s.state != "open" {
+fn fenced(state: &str) -> Result<()> {
+    if state != "open" {
         return Err(Problem::conflict(
             "sessionFenced",
-            format!("the upload session is {}", s.state),
+            format!("the upload session is {state}"),
         ));
     }
     Ok(())
@@ -329,10 +342,18 @@ pub async fn put_segment(
             "the segment is confirmed with other bytes",
         ));
     }
-    fenced(&s)?;
 
+    // From here on whoever fences the session waits for this write, or this
+    // write sees the fence.
+    let _writing = state.writes.enter(session);
     // Record the attempt; a new attempt retires the older ones of the index.
     let mut tx = state.db.begin().await?;
+    let now: String =
+        sqlx::query_scalar("SELECT state FROM upload_sessions WHERE session_id = $1 FOR SHARE")
+            .bind(session.0.as_slice())
+            .fetch_one(&mut *tx)
+            .await?;
+    fenced(&now)?;
     let existing = sqlx::query(
         "SELECT object_id, length, digest, state FROM segment_attempts \
          WHERE session_id = $1 AND segment_index = $2 AND attempt_id = $3",
@@ -401,7 +422,6 @@ pub async fn put_segment(
         .acquire_many(permits)
         .await
         .map_err(|_| Problem::internal("the transfer budget closed"))?;
-    let _writing = state.writes.enter(session);
     let target = state.primary();
     let key = layout::object_key(&s.vault, &object);
     target
@@ -568,7 +588,8 @@ pub async fn put_manifest(
             key: row.get(1),
         }));
     }
-    fenced(&s)?;
+    fenced(&s.state)?;
+    let _writing = state.writes.enter(session);
     let index = vault_index(&state, s.vault).await?;
     if m.vault_id != s.vault
         || m.signer_device != s.device
@@ -685,18 +706,78 @@ pub async fn cancel_upload(
         ));
     }
     sqlx::query(
-        "UPDATE upload_sessions SET state = 'fenced' WHERE session_id = $1 AND state = 'open'",
+        "UPDATE upload_sessions SET state = 'fenced', settling = true \
+         WHERE session_id = $1 AND state = 'open'",
     )
     .bind(s.id.0.as_slice())
     .execute(&state.db)
     .await?;
     // Outstanding writes settle before the answer, so that capacity is
     // released only after them.
-    state.writes.settled(session, Duration::from_secs(60)).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        release_settled(&state, vec![session]),
+    )
+    .await;
     let (info, _) = session_by_operation(&state, s.vault, s.operation)
         .await?
         .ok_or_else(Problem::not_found)?;
     Ok(Json(info))
+}
+
+/// Fences the open upload sessions of devices that a revision revoked, in
+/// the transaction that accepts it, and returns them.
+pub(crate) async fn fence_devices(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    devices: &[Id],
+) -> std::result::Result<Vec<Id>, sqlx::Error> {
+    if devices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let devices: Vec<Vec<u8>> = devices.iter().map(|d| d.0.to_vec()).collect();
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+        "UPDATE upload_sessions SET state = 'fenced', settling = true \
+         WHERE vault_id = $1 AND device_id = ANY($2) AND state = 'open' RETURNING session_id",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&devices)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.iter().filter_map(|s| Id::from_slice(s).ok()).collect())
+}
+
+/// Releases the capacity of fenced sessions, each once its writes in flight
+/// settled. The work goes on when nobody waits for it.
+pub(crate) fn release_settled(
+    state: &SharedState,
+    sessions: Vec<Id>,
+) -> tokio::task::JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        for session in sessions {
+            state.writes.settled(session).await;
+            let released =
+                sqlx::query("UPDATE upload_sessions SET settling = false WHERE session_id = $1")
+                    .bind(session.0.as_slice())
+                    .execute(&state.db)
+                    .await;
+            // The next start releases it otherwise.
+            if let Err(e) = released {
+                tracing::warn!("upload session {session} keeps its capacity: {e}");
+            }
+        }
+    })
+}
+
+/// At start no write is in flight, so every fenced session releases its
+/// capacity.
+pub async fn reconcile(state: &AppState) -> std::result::Result<(), String> {
+    sqlx::query("UPDATE upload_sessions SET settling = false WHERE settling")
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // -- readRange ---------------------------------------------------------------------------------
@@ -707,6 +788,11 @@ pub struct ReadQuery {
     /// The provider version of the object, where the target has versions.
     #[serde(default)]
     pin: Option<String>,
+    /// Which of the targets that hold the object answers, from 0 in the
+    /// order in which the service tries them. A client that got damaged
+    /// bytes asks for the next one.
+    #[serde(default)]
+    replica: Option<u32>,
 }
 
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
@@ -769,7 +855,7 @@ pub async fn read_range(
         return Err(Problem::not_found());
     }
     let key = layout::object_key(&vault, &object);
-    let (target, stat) = holder(&state, &vault, &key).await?;
+    let (target, stat) = holder(&state, &vault, &key, q.replica.unwrap_or(0)).await?;
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let (start, end, partial) = match range {
         None => (0, stat.length, false),
@@ -820,16 +906,21 @@ pub async fn read_range(
 /// The first target that has the object, the primary before the replicas.
 /// The object counts as missing only when every target answered and still
 /// shows other objects of the vault: a disk that is not mounted is a target
-/// that is away, and the client waits for it.
+/// that is away, and the client waits for it. With `skip`, that many
+/// targets that hold the object are passed over; past the last one nothing
+/// matches.
 async fn holder(
     state: &AppState,
     vault: &Id,
     key: &str,
+    skip: u32,
 ) -> Result<(Arc<dyn StorageAdapter>, ObjectStat)> {
     let mut away = None;
+    let mut held = 0;
     for target in &state.targets {
         match target.stat(key).await {
-            Ok(Some(stat)) => return Ok((target.clone(), stat)),
+            Ok(Some(stat)) if held == skip => return Ok((target.clone(), stat)),
+            Ok(Some(_)) => held += 1,
             Ok(None) => {
                 let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
                 match target.list_for_recovery(&folder, None, 1).await {
@@ -852,6 +943,7 @@ async fn holder(
     }
     Err(match away {
         Some(e) => storage_problem(e),
+        None if skip > 0 => Problem::not_found(),
         None => {
             tracing::error!("object {key} is missing on every target");
             Problem::new(

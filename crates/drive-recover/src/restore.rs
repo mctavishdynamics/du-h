@@ -6,7 +6,7 @@
 //! hidden folder of the output records finished entries and durable
 //! segments, so that the same restore resumes after a power loss.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,8 @@ pub struct RestoreReport {
     pub unchanged: usize,
     pub skipped: Vec<String>,
     pub mapped: Vec<MapEntry>,
+    /// The files that this run wrote or found done, and mapped folders.
+    pub written: BTreeSet<String>,
     pub salvaged: Vec<String>,
     pub long_paths: Vec<String>,
     pub probe: Option<Probe>,
@@ -232,6 +234,7 @@ pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// A planned destination folder with its entries.
+#[derive(Clone)]
 struct PlannedFolder<'a> {
     /// The written relative path of the folder.
     rel: Vec<String>,
@@ -252,6 +255,29 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         out.add(Outcome::MissingRevision, "no catalog to restore");
         return (report, out);
     };
+    if let Some(revision) = opts.version_revision {
+        let scope = match &opts.path {
+            Some(p) => o.catalog.lookup_with_trash(p),
+            None => Some(root),
+        };
+        let any = scope.is_none_or(|start| {
+            o.catalog.nodes.values().any(|n| {
+                o.catalog.is_ancestor_or_self(start, n.id)
+                    && (opts.include_system || !o.catalog.in_system(n.id))
+                    && (opts.include_trash || !o.catalog.in_trash(n.id))
+                    && n.versions
+                        .iter()
+                        .any(|v| v.revision == revision && !v.purged)
+            })
+        });
+        if !any {
+            out.add(
+                Outcome::Usage,
+                format!("revision {revision} committed no kept version of the selected files"),
+            );
+            return (report, out);
+        }
+    }
     if let Err(e) = prepare_output(&opts.output) {
         out.add(Outcome::DestinationProblem, e);
         return (report, out);
@@ -272,7 +298,14 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
 
     // Select the start: the root, a folder or one file.
     let start = match &opts.path {
-        Some(p) => match o.catalog.lookup(p) {
+        Some(p) => match o.catalog.lookup_with_trash(p) {
+            Some(id) if o.catalog.in_trash(id) && !opts.include_trash => {
+                out.add(
+                    Outcome::Usage,
+                    format!("{p} is in trash; add --include-trash to restore it"),
+                );
+                return (report, out);
+            }
             Some(id) => id,
             None => {
                 out.add(
@@ -286,12 +319,28 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
     };
     let mut plan: Vec<PlannedFolder> = Vec::new();
     let start_node = &o.catalog.nodes[&start];
-    if start_node.kind == NodeKind::File {
+    if start != root && start_node.name_problem().is_some() {
+        out.add(
+            Outcome::IncompleteRestore,
+            "the selected entry has a name that breaks the vault rules",
+        );
+        return (report, out);
+    }
+    let in_trash = o.catalog.in_trash(start);
+    if in_trash {
+        // The trash folder below takes it.
+    } else if start_node.kind == NodeKind::File {
         let mut entries = Vec::new();
         push_file(start_node, opts, &mut entries, None);
         plan.push(PlannedFolder {
             rel: Vec::new(),
             entries,
+        });
+    } else if start != root {
+        // A selected folder lands under its own name, as a file does.
+        plan.push(PlannedFolder {
+            rel: Vec::new(),
+            entries: vec![(Item::Folder { node: start_node }, None)],
         });
     } else {
         collect(
@@ -305,16 +354,20 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             &mut out,
         );
     }
-    if opts.include_trash && opts.path.is_none() {
+    if opts.include_trash {
         let trashed: Vec<&Node> = o
             .catalog
             .nodes
             .values()
             .filter(|n| {
-                n.trashed.is_some()
+                if in_trash {
+                    return n.id == start;
+                }
+                let origin = n.trashed.as_ref().map(|t| t.original_parent);
+                origin.is_some_and(|p| o.catalog.is_ancestor_or_self(start, p))
                     && !n.purged
                     && !o.catalog.in_trash(n.parent)
-                    && (opts.include_system || !n.is_system())
+                    && (opts.include_system || !o.catalog.in_system(n.id))
             })
             .collect();
         if !trashed.is_empty() {
@@ -323,10 +376,13 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                 let origin = format!(
                     "{}/{}",
                     o.catalog
-                        .display_path(n.trashed.as_ref().expect("trashed").original_parent)
+                        .display_path(n.trashed.as_ref().map_or(n.parent, |t| t.original_parent))
                         .trim_end_matches('/'),
                     n.name_text()
                 );
+                if refused_name(n, &origin, &mut report, &mut out) {
+                    continue;
+                }
                 if n.kind == NodeKind::Folder {
                     entries.push((Item::Folder { node: n }, Some(origin)));
                 } else {
@@ -340,14 +396,81 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         }
     }
 
-    // Write folder by folder, parents first.
+    // A first pass over the plan finds the long paths before any file is
+    // written; it changes nothing in the output.
+    if !probe.long_paths {
+        let mut planned = RestoreReport::default();
+        walk(
+            o,
+            opts,
+            &probe,
+            &mut journal,
+            plan.clone(),
+            &mut planned,
+            &mut Outcomes::default(),
+            true,
+        );
+        for p in &planned.long_paths {
+            println!(
+                "  warning: path longer than {} characters: {p}",
+                destnames::LONG_PATH
+            );
+        }
+        report.long_paths = planned.long_paths;
+    }
+    walk(
+        o,
+        opts,
+        &probe,
+        &mut journal,
+        plan,
+        &mut report,
+        &mut out,
+        false,
+    );
+    set_folder_times(o, opts, &journal);
+
+    report.mapped.sort();
+    if let Err(e) = write_name_map(&opts.output, &report.mapped, &report.written) {
+        out.add(
+            Outcome::DestinationProblem,
+            format!("cannot write the name map: {e}"),
+        );
+    }
+    if !report.skipped.is_empty() {
+        out.add(
+            Outcome::IncompleteRestore,
+            format!("{} entries were not restored", report.skipped.len()),
+        );
+    }
+    (report, out)
+}
+
+/// Writes the plan folder by folder, parents first. With `dry` it only
+/// assigns the names and collects the long paths.
+#[allow(clippy::too_many_arguments)]
+fn walk<'a>(
+    o: &'a Opened,
+    opts: &RestoreOptions,
+    probe: &Probe,
+    journal: &mut Journal,
+    mut plan: Vec<PlannedFolder<'a>>,
+    report: &mut RestoreReport,
+    out: &mut Outcomes,
+    dry: bool,
+) {
     let mut index = 0;
     while index < plan.len() {
         let folder_rel = plan[index].rel.clone();
         let entries = std::mem::take(&mut plan[index].entries);
         index += 1;
         let dir = rel_path(&opts.output, &folder_rel);
-        if let Err(e) = ensure_dirs(&opts.output, &folder_rel) {
+        let usable = if dry {
+            Ok(false)
+        } else {
+            ensure_dirs(&opts.output, &folder_rel)
+        };
+        if let Err(e) = usable {
             for (item, _) in &entries {
                 report
                     .skipped
@@ -387,7 +510,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             .filter(|n| fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.is_dir()))
             .map(|n| probe.key(n))
             .collect();
-        let mut names = FolderNames::new(&probe, user);
+        let mut names = FolderNames::new(probe, user);
         let mut entries = entries;
         entries.sort_by_key(|(item, _)| item.sort_key());
         for (item, origin) in entries {
@@ -421,6 +544,14 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                     continue;
                 }
             };
+            // Every planned name was checked; no name may leave the output.
+            if !plain_component(&name) {
+                report
+                    .skipped
+                    .push(format!("{}: refused name", display.escape_debug()));
+                out.add(Outcome::IncompleteRestore, "a name was refused");
+                continue;
+            }
             let mut rel = folder_rel.clone();
             rel.push(name.clone());
             let rel_text = rel.join("/");
@@ -432,8 +563,24 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                     original_location: origin.clone(),
                 });
             }
-            if probe.windows_rules() && rel_path(&opts.output, &rel).as_os_str().len() > 260 {
-                report.long_paths.push(rel_text.clone());
+            if dry {
+                let full = rel_path(&opts.output, &rel);
+                if full.to_string_lossy().chars().count() > destnames::LONG_PATH {
+                    report.long_paths.push(rel_text);
+                }
+                if let Item::Folder { node } = &item {
+                    collect(
+                        o,
+                        node.id,
+                        rel,
+                        opts,
+                        origin.is_some(),
+                        &mut plan,
+                        report,
+                        out,
+                    );
+                }
+                continue;
             }
             match &item {
                 Item::Folder { node } => {
@@ -441,6 +588,9 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                         Ok(created) => {
                             if created {
                                 report.created_folders += 1;
+                            }
+                            if reason.is_some() || origin.is_some() {
+                                report.written.insert(rel_text.clone());
                             }
                             if !journal.done.contains_key(&item.journal_key()) {
                                 let _ = journal.mark_done(&item.journal_key(), &rel_text);
@@ -461,8 +611,8 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                         opts,
                         origin.is_some(),
                         &mut sub,
-                        &mut report,
-                        &mut out,
+                        report,
+                        out,
                     );
                     plan.extend(sub);
                 }
@@ -472,11 +622,13 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                         && fs::symlink_metadata(rel_path(&opts.output, &rel)).is_ok()
                     {
                         report.unchanged += 1;
+                        report.written.insert(rel_text);
                         continue;
                     }
-                    match write_file(o, opts, &mut journal, &key, &rel, node, version, overwrite) {
+                    match write_file(o, opts, journal, &key, &rel, node, version, overwrite) {
                         Ok(bytes) => {
                             report.written_files += 1;
+                            report.written.insert(rel_text.clone());
                             report.written_bytes += bytes;
                         }
                         Err(failure) => {
@@ -512,22 +664,6 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             }
         }
     }
-    set_folder_times(o, opts, &journal);
-
-    report.mapped.sort();
-    if let Err(e) = write_name_map(&opts.output, &report.mapped) {
-        out.add(
-            Outcome::DestinationProblem,
-            format!("cannot write the name map: {e}"),
-        );
-    }
-    if !report.skipped.is_empty() {
-        out.add(
-            Outcome::IncompleteRestore,
-            format!("{} entries were not restored", report.skipped.len()),
-        );
-    }
-    (report, out)
 }
 
 fn prepare_output(output: &Path) -> Result<(), String> {
@@ -556,14 +692,15 @@ fn push_file<'a>(
         if let Some(v) = n
             .versions
             .iter()
+            .rev()
             .find(|v| v.revision == revision && !v.purged)
         {
-            let is_current = current.map(|c| c.version_id) == Some(v.version_id);
             entries.push((
                 Item::File {
                     node: n,
                     version: v,
-                    current: is_current,
+                    // It stands alone, so it keeps the name of the file.
+                    current: true,
                 },
                 origin,
             ));
@@ -596,6 +733,23 @@ fn push_file<'a>(
     }
 }
 
+/// Reports an entry whose name breaks the vault rules; nothing writes it.
+fn refused_name(n: &Node, path: &str, report: &mut RestoreReport, out: &mut Outcomes) -> bool {
+    let Some(problem) = n.name_problem() else {
+        return false;
+    };
+    report.skipped.push(format!(
+        "{}: refused, {}",
+        path.escape_debug(),
+        problem.text()
+    ));
+    out.add(
+        Outcome::IncompleteRestore,
+        "entries with names that break the vault rules were refused",
+    );
+    true
+}
+
 /// Adds the children of a folder as one planned folder. Names that break
 /// the vault rules are refused here, with their subtree.
 #[allow(clippy::too_many_arguments)]
@@ -617,17 +771,7 @@ fn collect<'a>(
         if n.is_system() && !opts.include_system {
             continue;
         }
-        if let Some(problem) = n.name_problem() {
-            report.skipped.push(format!(
-                "{} in {}: refused, {}",
-                n.name_text().escape_debug(),
-                o.catalog.display_path(folder),
-                problem.text()
-            ));
-            out.add(
-                Outcome::IncompleteRestore,
-                "entries with names that break the vault rules were refused",
-            );
+        if refused_name(n, &o.catalog.display_path(n.id), report, out) {
             continue;
         }
         match n.kind {
@@ -646,12 +790,17 @@ fn rel_path(output: &Path, rel: &[String]) -> PathBuf {
     p
 }
 
+/// True for a name that stays in its folder.
+fn plain_component(c: &str) -> bool {
+    !(c.is_empty() || c == "." || c == ".." || c.contains('/') || c.contains('\0'))
+}
+
 /// Creates each folder of `rel` below the output, refusing links.
 fn ensure_dirs(output: &Path, rel: &[String]) -> std::io::Result<bool> {
     let mut p = output.to_path_buf();
     let mut created = false;
     for c in rel {
-        if c.is_empty() || c == "." || c == ".." || c.contains('/') || c.contains('\0') {
+        if !plain_component(c) {
             return Err(std::io::Error::other(format!(
                 "refused path component {c:?}"
             )));
@@ -972,26 +1121,59 @@ fn set_folder_times(o: &Opened, opts: &RestoreOptions, journal: &Journal) {
     }
 }
 
-pub fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()> {
+const NAME_MAP_FORMAT: &str = "drive-restore-name-map/1";
+
+/// The entries of the name map by written path; none when there is no file.
+fn read_name_map(path: &Path) -> std::io::Result<BTreeMap<String, serde_json::Value>> {
+    let other = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => return Err(other("it is not a regular file")),
+        Ok(_) => {}
+    }
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| other("it is not a name map"))?;
+    if doc["format"] != NAME_MAP_FORMAT {
+        return Err(other("it is not a name map"));
+    }
+    let list = doc["entries"].as_array().cloned().unwrap_or_default();
+    Ok(list
+        .into_iter()
+        .filter_map(|e| Some((e["writtenPath"].as_str()?.to_string(), e)))
+        .collect())
+}
+
+/// Records the mapped names of one run beside the entries of earlier runs.
+/// `written` holds the paths that this run wrote. An earlier entry stays
+/// while its file does: a file that this run did not write replaces no
+/// entry, and a file under its own name ends the entry of its path. A file
+/// that is no name map is never replaced.
+pub fn write_name_map(
+    output: &Path,
+    mapped: &[MapEntry],
+    written: &BTreeSet<String>,
+) -> std::io::Result<()> {
     let path = output.join(NAME_MAP);
-    if mapped.is_empty() && fs::symlink_metadata(&path).is_err() {
+    let mut entries = match read_name_map(&path) {
+        Ok(entries) => entries,
+        Err(_) if mapped.is_empty() => return Ok(()),
+        Err(e) => {
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!("{NAME_MAP} is left as it is: {e}"),
+            ))
+        }
+    };
+    let before = entries.len();
+    entries.retain(|p, _| !written.contains(p));
+    if mapped.is_empty() && entries.len() == before {
         return Ok(());
     }
-    let mut entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    // Keep entries of earlier runs into the same output.
-    if let Ok(text) = fs::read_to_string(&path) {
-        if let Ok(serde_json::Value::Object(doc)) = serde_json::from_str::<serde_json::Value>(&text)
-        {
-            if let Some(serde_json::Value::Array(list)) = doc.get("entries") {
-                for e in list {
-                    if let Some(p) = e.get("writtenPath").and_then(|p| p.as_str()) {
-                        entries.insert(p.to_string(), e.clone());
-                    }
-                }
-            }
-        }
-    }
     for m in mapped {
+        if entries.contains_key(&m.written_path) {
+            continue;
+        }
         entries.insert(
             m.written_path.clone(),
             serde_json::json!({
@@ -1004,7 +1186,7 @@ pub fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()>
         );
     }
     let doc = serde_json::json!({
-        "format": "drive-restore-name-map/1",
+        "format": NAME_MAP_FORMAT,
         "note": "The only source for reversing a mapping. Never decode a written name from its characters.",
         "entries": entries.into_values().collect::<Vec<_>>(),
     });
@@ -1013,4 +1195,54 @@ pub fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()>
         return Ok(());
     }
     write_synced(&path, &text)
+}
+
+#[cfg(test)]
+mod name_map_tests {
+    use super::*;
+
+    fn entry(path: &str, name: &str) -> MapEntry {
+        MapEntry {
+            written_path: path.into(),
+            original_name: name.as_bytes().to_vec(),
+            reason: "test".into(),
+            original_location: None,
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<(String, String)> {
+        let text = |v: &serde_json::Value| v["originalName"].as_str().unwrap().to_string();
+        let map = read_name_map(&dir.join(NAME_MAP)).unwrap();
+        map.iter().map(|(p, e)| (p.clone(), text(e))).collect()
+    }
+
+    #[test]
+    fn the_name_map_follows_the_files_and_replaces_no_other_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        write_name_map(dir, &[], &set(&["plain"])).unwrap();
+        assert!(!dir.join(NAME_MAP).exists());
+        write_name_map(
+            dir,
+            &[entry("a", "a:"), entry("b", "b:")],
+            &set(&["a", "b"]),
+        )
+        .unwrap();
+
+        // `a` failed this time, so its earlier file and entry stay; `b` was
+        // written under its own name.
+        write_name_map(dir, &[entry("a", "a?")], &set(&["b"])).unwrap();
+        assert_eq!(names(dir), [pair("a", "a:")]);
+        write_name_map(dir, &[entry("a", "a?")], &set(&["a"])).unwrap();
+        assert_eq!(names(dir), [pair("a", "a?")]);
+
+        for other in ["my notes", "{\"format\":\"mine\"}"] {
+            fs::write(dir.join(NAME_MAP), other).unwrap();
+            write_name_map(dir, &[], &set(&["a"])).unwrap();
+            assert!(write_name_map(dir, &[entry("a", "a:")], &set(&["a"])).is_err());
+            assert_eq!(fs::read_to_string(dir.join(NAME_MAP)).unwrap(), other);
+        }
+    }
 }

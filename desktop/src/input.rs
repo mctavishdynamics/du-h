@@ -748,7 +748,7 @@ impl Render for TextInput {
                     .py(px(5.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if focused { t.accent } else { t.border })
+                    .map(|d| if focused { crate::ui::ring(d, t.accent) } else { d.border_color(t.border) })
                     .bg(t.surface)
                     .overflow_hidden()
                     .line_height(px(19.))

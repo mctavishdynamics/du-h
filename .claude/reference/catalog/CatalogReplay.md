@@ -11,7 +11,7 @@ A reader opens the body of a revision with the catalog key of its scope and acce
 ## Rules
 
 - A reader applies the operations of the verified revisions in history order, from revision 1 on.
-- Replay stops at the first revision whose body the reader cannot open, whose signer lacked the capability that [CatalogMutation](./CatalogMutation.md#catalog-mutation) requires for one of its operations, or whose operation names a manifest digest that the signed header of the revision does not bind. The tree stays at the last revision that applied, and the reader reports that revision and the reason.
+- Replay stops at the first revision whose body the reader cannot open, whose signer lacked the capability that [CatalogMutation](./CatalogMutation.md#catalog-mutation) requires for one of its operations or for a storage root that it adds, or whose operation names a manifest digest that the signed header of the revision does not bind. Such a revision is invalid as a whole. The tree stays at the last revision that applied, and the reader reports that revision and the reason.
 - An operation that breaks a tree rule is skipped and recorded with its revision and the reason. The other operations of that revision, its storage roots and its revision number still apply.
 - A node identifier is never zero and is never used for a second node.
 - Only revision 1 creates the root, and it creates it once. No other operation names the root.

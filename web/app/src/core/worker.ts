@@ -5,7 +5,7 @@
 
 import wasmUrl from "../../../drive_web.wasm?url";
 import { DriveError, load, type Module } from "../../../drive.mjs";
-import type { Collision, FromWorker, Job, ToWorker } from "./types";
+import type { Collision, FromWorker, Job, Seen, ToWorker } from "./types";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -117,6 +117,7 @@ interface Running {
   file: File;
   folder: string;
   collision: Collision;
+  seen: Seen;
   saved?: Uint8Array;
   upload?: string;
   segmentBytes: number;
@@ -277,7 +278,7 @@ async function publish(r: Running) {
   report(r, "publishing", "Saving recovery record");
   // Let the page paint before the core blocks.
   await pause(0);
-  const f = core.call({ op: "uploadFinish", upload: r.upload!, collision: r.collision });
+  const f = core.call({ op: "uploadFinish", upload: r.upload!, collision: r.collision, ...r.seen });
   r.job.item = f.id;
   return f;
 }
@@ -527,6 +528,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         folder: m.folder,
         collision: m.collision,
         saved: m.saved,
+        seen: m.seen ?? {},
         segmentBytes: 1,
         next: 0,
         confirmed: new Set(),
@@ -548,7 +550,11 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       if (!r) return;
       const stuck = r.job.state === "blocked" || r.job.state === "failed";
       r.wanted = m.t === "resume" ? "run" : m.t;
-      if (m.t === "resume" && m.collision) r.collision = m.collision;
+      if (m.t === "resume" && m.collision) {
+        // The owner chose for the destination as it is now.
+        r.collision = m.collision;
+        r.seen = {};
+      }
       if (m.t !== "resume") {
         r.abort.abort();
         r.abort = new AbortController();

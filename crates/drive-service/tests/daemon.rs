@@ -315,13 +315,17 @@ fn downloads_and_network_failures_converge_in_both_directions() {
     assert_eq!(fs::read(dl5.join("a.bin")).unwrap(), a_data);
 
     // Data that is gone from every target ends the job, and says so.
-    let largest = fs::read_dir(&vault)
-        .unwrap()
-        .map(|e| e.unwrap())
-        .max_by_key(|e| e.metadata().unwrap().len())
-        .unwrap()
-        .path();
-    fs::remove_file(largest).unwrap();
+    // An attempt that ended with the service left objects that no version
+    // names, so every whole segment goes; the short last one stays.
+    let mut whole = 0;
+    for e in fs::read_dir(&vault).unwrap() {
+        let p = e.unwrap().path();
+        if fs::metadata(&p).unwrap().len() > 1024 * 1024 {
+            fs::remove_file(p).unwrap();
+            whole += 1;
+        }
+    }
+    assert!(whole >= 4);
     let dl6 = w.dir.path().join("dl6");
     fs::create_dir_all(&dl6).unwrap();
     let (code, r) = d.cli(&["download", "/a.bin", &s(&dl6), "--wait"]);
@@ -440,6 +444,28 @@ fn two_devices_pair_through_the_cli() {
         .unwrap()
         .to_string();
 
+    // A third device stays.
+    let tablet = DaemonProc::spawn(&bin, &w.dir.path().join("tablet"), "");
+    let (code, asked) = tablet.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--label",
+        "tablet",
+    ]);
+    assert_eq!(code, 0, "{asked}");
+    let (request, shown) = (
+        asked["request"].as_str().unwrap(),
+        asked["fingerprint"].as_str().unwrap(),
+    );
+    let approve = ["approve", request, "--code", shown, "--label", "tablet"];
+    assert_eq!(owner.cli(&approve).0, 0);
+    assert_eq!(tablet.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+
     // After the revocation the laptop's next job is refused.
     assert_eq!(owner.cli(&["revoke", &laptop_id]).0, 0);
     let late = w.dir.path().join("late.txt");
@@ -455,6 +481,48 @@ fn two_devices_pair_through_the_cli() {
         b"written on the laptop"
     );
     assert!(!out.join("late.txt").exists());
+
+    // The laptop reads its own removal in the signed history. Its keys and
+    // jobs go; the file that it downloaded stays.
+    let state = w.dir.path().join("laptop/state");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while state.join("keystore.sealed").exists() {
+        assert!(std::time::Instant::now() < until, "the keys stay");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let (_, status) = laptop.cli(&["status"]);
+    assert!(status["vault"].is_null(), "{status}");
+    assert_eq!(status["removed"], true);
+    assert!(laptop.cli(&["jobs"]).1["jobs"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(dl.join("shared.txt").exists());
+
+    // The tablet follows to the new access epoch, and both write on.
+    let after = w.dir.path().join("after.txt");
+    fs::write(&after, b"after the removal").unwrap();
+    assert_eq!(owner.cli(&["upload", &s(&after), "/", "--wait"]).0, 0);
+    // This reads the history again.
+    assert_eq!(tablet.cli(&["devices"]).0, 0);
+    let (code, got) = tablet.cli(&["download", "/after.txt", &s(&dl), "--wait"]);
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(
+        fs::read(dl.join("after.txt")).unwrap(),
+        b"after the removal"
+    );
+    let own = w.dir.path().join("tablet.txt");
+    fs::write(&own, b"written on the tablet").unwrap();
+    assert_eq!(tablet.cli(&["upload", &s(&own), "/", "--wait"]).0, 0);
+    fs::remove_dir_all(&out).unwrap();
+    let out = restore_all(&w, &kit);
+    for (name, text) in [
+        ("shared.txt", "written on the desktop"),
+        ("after.txt", "after the removal"),
+        ("tablet.txt", "written on the tablet"),
+    ] {
+        assert_eq!(fs::read(out.join(name)).unwrap(), text.as_bytes());
+    }
 }
 
 /// A service that shows an older history is a security warning, never a

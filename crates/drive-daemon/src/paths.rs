@@ -83,6 +83,10 @@ impl Paths {
     pub fn held(&self) -> PathBuf {
         self.runtime.join("locked")
     }
+    /// Is there after an owner device removed this one, until the next vault.
+    pub fn removed(&self) -> PathBuf {
+        self.state.join("removed")
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }

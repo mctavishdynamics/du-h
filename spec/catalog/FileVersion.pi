@@ -13,9 +13,6 @@ export anchor FileVersion:
             The original size in bytes. Encrypted in the manifest; the service
             sees only ciphertext lengths.
         createdAt: The revision that committed it and the signing device.
-        restoredFrom:
-            For a version restore, the version that the new revision made
-            current again.
     lifecycle:
         staged:
             Ciphertext uploaded under a pending session. Never visible in the
@@ -28,8 +25,9 @@ export anchor FileVersion:
             it as purged.
     rules:
         - A version restore is a new catalog revision that makes an earlier
-            version current again. It copies no data and never moves the head
-            back.
+            version current again. It copies no data, makes no new version and
+            never moves the head back. The version keeps the revision and the
+            device that first committed it.
         - Adding a version to a file makes it the current version and keeps the
             earlier current version retained. A purge of the current version
             leaves the file without a current version.

@@ -13,9 +13,12 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 	"lukechampine.com/blake3"
@@ -34,11 +37,17 @@ const (
 	partialStart = ".drive-partial-"
 )
 
+// nameMapFormat names the form of the name map.
+const nameMapFormat = "drive-restore-name-map/1"
+
+// maxPath is the path length in characters that every destination takes.
+const maxPath = 260
+
 // RestoreOptions are the options of the restore command.
 type RestoreOptions struct {
 	Output        string
 	Path          string
-	Version       string
+	Version       uint64 // the revision that committed the version, 0 = not selected
 	CurrentOnly   bool
 	IncludeTrash  bool
 	IncludeSystem bool
@@ -52,6 +61,7 @@ type Probe struct {
 	CaseInsensitive bool `json:"caseInsensitive"`
 	NormInsensitive bool `json:"normalizationInsensitive"`
 	WindowsRules    bool `json:"windowsRules"`
+	LongPaths       bool `json:"longPaths"` // a path over maxPath characters could be created
 	Forced          bool `json:"forced,omitempty"`
 	Ran             bool `json:"ran"`
 }
@@ -86,22 +96,24 @@ type journalLine struct {
 }
 
 type restorer struct {
-	a       *Archive
-	cat     *Catalog
-	opt     RestoreOptions
-	root    *os.Root
-	probe   Probe
-	journal *os.File
-	done    map[string]journalLine // finished entries by path
-	dirs    map[string]bool
-	segs    map[string]int // durable segments by partial path
-	nameMap []map[string]string
-	changes int
-	files   int
-	bytes   uint64
-	same    int
-	skipped []string
-	out     io.Writer
+	a        *Archive
+	cat      *Catalog
+	opt      RestoreOptions
+	root     *os.Root
+	probe    Probe
+	journal  *os.File
+	done     map[string]journalLine // finished entries by path
+	dirs     map[string]bool
+	segs     map[string]int // durable segments by partial path
+	nameMap  []map[string]string
+	changes  int
+	files    int
+	bytes    uint64
+	same     int
+	skipped  []string
+	versions int             // selected files that have the version of --version
+	placed   map[string]bool // files that this run wrote or found unchanged, by path
+	out      io.Writer
 }
 
 // Restore writes the selected entries into the output directory.
@@ -117,7 +129,7 @@ func (a *Archive) Restore(cat *Catalog, opt RestoreOptions, out io.Writer) {
 	}
 	defer root.Close()
 	r := &restorer{a: a, cat: cat, opt: opt, root: root, out: out,
-		done: map[string]journalLine{}, dirs: map[string]bool{}, segs: map[string]int{}}
+		done: map[string]journalLine{}, dirs: map[string]bool{}, segs: map[string]int{}, placed: map[string]bool{}}
 	if err := r.openJournal(); err != nil {
 		a.Report.Add(DestinationProblem, "cannot write the restore journal: %v", err)
 		return
@@ -130,6 +142,7 @@ func (a *Archive) Restore(cat *Catalog, opt RestoreOptions, out io.Writer) {
 		return
 	}
 	r.assign(top, true)
+	r.reportLongPaths(top)
 	r.write(top)
 	r.writeNameMap()
 	for _, s := range r.skipped {
@@ -240,6 +253,7 @@ func (r *restorer) runProbe() {
 				}
 			}
 		}
+		r.probe.LongPaths = r.probeLongPath(dir)
 		if err := r.root.RemoveAll(dir); err != nil {
 			fmt.Fprintf(r.out, "note: cannot remove the probe folder %s: %v\n", dir, err)
 		}
@@ -248,8 +262,51 @@ func (r *restorer) runProbe() {
 	if !r.probe.Ran {
 		fmt.Fprintf(r.out, "destination rules: the probe could not run; assuming the strictest rules\n")
 	} else {
-		fmt.Fprintf(r.out, "destination rules: case-insensitive %v, normalization-insensitive %v, Windows rules %v\n",
-			r.probe.CaseInsensitive, r.probe.NormInsensitive, r.probe.WindowsRules)
+		fmt.Fprintf(r.out, "destination rules: case-insensitive %v, normalization-insensitive %v, Windows rules %v, paths over %d characters %v\n",
+			r.probe.CaseInsensitive, r.probe.NormInsensitive, r.probe.WindowsRules, maxPath, r.probe.LongPaths)
+	}
+}
+
+// fullLen is the length in characters of the full path of an output entry.
+func (r *restorer) fullLen(rel string) int {
+	abs, err := filepath.Abs(r.opt.Output)
+	if err != nil {
+		abs = r.opt.Output
+	}
+	return utf8.RuneCountInString(filepath.Join(abs, filepath.FromSlash(rel)))
+}
+
+// probeLongPath tests whether a file whose full path is longer than maxPath
+// can be created below the probe folder. The caller removes the folder.
+func (r *restorer) probeLongPath(dir string) bool {
+	part := strings.Repeat("p", 50)
+	cur := path.Join(dir, "long")
+	for r.fullLen(cur) <= maxPath {
+		if err := r.root.Mkdir(cur, 0o700); err != nil {
+			return false
+		}
+		cur = path.Join(cur, part)
+	}
+	f, err := r.root.OpenFile(cur, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	return f.Close() == nil
+}
+
+// reportLongPaths names every planned path over maxPath characters, unless
+// the probe showed that such paths work. It refuses none of them.
+func (r *restorer) reportLongPaths(d *destDir) {
+	if r.probe.LongPaths {
+		return
+	}
+	for _, e := range d.entries {
+		if n := r.fullLen(e.rel); n > maxPath {
+			fmt.Fprintf(r.out, "long path: %s has %d characters, over %d; the destination may refuse it\n", e.rel, n, maxPath)
+		}
+		if e.folder {
+			r.reportLongPaths(e.sub)
+		}
 	}
 }
 
@@ -277,50 +334,41 @@ func (r *restorer) plan() (*destDir, error) {
 			return nil, Fail(Usage, "--path %s names no entry at revision %d", r.opt.Path, c.At.Number)
 		}
 	}
-	if r.opt.Version != "" {
-		if sel.Folder {
-			return nil, Fail(Usage, "--version needs --path to name a file")
-		}
-		var v *Version
-		for _, x := range sel.Versions {
-			if strings.HasPrefix(hex.EncodeToString(x.ID[:]), strings.ToLower(r.opt.Version)) && !x.Purged {
-				v = x
+	switch {
+	case sel.Root:
+		for _, k := range sel.SortedChildren() {
+			if !k.Trashed {
+				r.addNode(top, k, "")
 			}
 		}
-		if v == nil {
-			return nil, Fail(Usage, "--version %s names no retained version of %s", r.opt.Version, sel.Path())
-		}
-		top.entries = append(top.entries, r.fileEntry(sel, v, sel.Name, ""))
-		return top, nil
-	}
-	if sel.Root {
-		for _, k := range sel.SortedChildren() {
-			r.addNode(top, k, false)
-		}
-	} else {
-		r.addNode(top, sel, true)
+	case !sel.InTrash():
+		r.addNode(top, sel, "")
+	case !r.opt.IncludeTrash:
+		return nil, Fail(Usage, "--path %s is in trash; give --include-trash to restore it", r.opt.Path)
 	}
 	if r.opt.IncludeTrash {
 		trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
-		for _, id := range sortedNodeIDs(c) {
-			n := c.Nodes[id]
-			if !n.Trashed || n.Purged || n.TrashParent == nil || n.TrashParent.InTrash() {
-				continue
+		if sel.InTrash() {
+			r.addTrashed(trash.sub, sel, sel.Parent)
+		} else {
+			for _, id := range sortedNodeIDs(c) {
+				n := c.Nodes[id]
+				// A trashed folder brings what lies below it.
+				if !n.Trashed || n.Purged || n.Parent.InTrash() || !isBelow(n.TrashParent, sel) {
+					continue
+				}
+				if n.InSystem() && !r.opt.IncludeSystem {
+					continue
+				}
+				r.addTrashed(trash.sub, n, n.TrashParent)
 			}
-			if n.System && !r.opt.IncludeSystem {
-				continue
-			}
-			if !sel.Root && !isBelow(n.TrashParent, sel) && n != sel {
-				continue
-			}
-			if n == sel {
-				continue // restored at its place
-			}
-			r.addTrashed(trash.sub, n)
 		}
 		if len(trash.sub.entries) > 0 {
 			top.entries = append(top.entries, trash)
 		}
+	}
+	if r.opt.Version != 0 && r.versions == 0 {
+		return nil, Fail(Usage, "--version %d: that revision committed no version of a selected file that is not purged", r.opt.Version)
 	}
 	return top, nil
 }
@@ -343,10 +391,11 @@ func isBelow(n, anc *Node) bool {
 	return false
 }
 
-func (r *restorer) addTrashed(d *destDir, n *Node) {
-	orig := n.TrashParent.Path()
+// addTrashed adds a node of the trash and marks its entries with the folder
+// that they came from.
+func (r *restorer) addTrashed(d *destDir, n, from *Node) {
 	before := len(d.entries)
-	r.addNodeWith(d, n, orig)
+	r.addNode(d, n, from.Path())
 	for _, e := range d.entries[before:] {
 		if e.reason == "" {
 			e.reason = "restored from trash"
@@ -356,14 +405,7 @@ func (r *restorer) addTrashed(d *destDir, n *Node) {
 	}
 }
 
-func (r *restorer) addNode(d *destDir, n *Node, selected bool) {
-	if n.Trashed && !selected {
-		return
-	}
-	r.addNodeWith(d, n, "")
-}
-
-func (r *restorer) addNodeWith(d *destDir, n *Node, origLoc string) {
+func (r *restorer) addNode(d *destDir, n *Node, origLoc string) {
 	if n.System && !r.opt.IncludeSystem {
 		return
 	}
@@ -373,12 +415,31 @@ func (r *restorer) addNodeWith(d *destDir, n *Node, origLoc string) {
 			e.origPath = joinDisplay(origLoc, n.Name)
 		}
 		d.entries = append(d.entries, e)
+		inTrash := n.InTrash()
 		for _, k := range n.SortedChildren() {
-			if k.Trashed {
-				continue // trashed separately; it shows up in Restored trash
+			switch {
+			case !k.Trashed:
+				r.addNode(e.sub, k, "")
+			case inTrash:
+				r.addTrashed(e.sub, k, k.TrashParent)
 			}
-			r.addNodeWith(e.sub, k, "")
 		}
+		return
+	}
+	if r.opt.Version != 0 {
+		// Of several versions that one revision committed, the last is the
+		// one that the revision left current.
+		var v *Version
+		for _, x := range n.Versions {
+			if x.Committed.Number == r.opt.Version && !x.Purged {
+				v = x
+			}
+		}
+		if v == nil {
+			return // the revision did not touch this file
+		}
+		r.versions++
+		d.entries = append(d.entries, r.fileEntry(n, v, n.Name, origLoc))
 		return
 	}
 	if n.Current != nil {
@@ -629,6 +690,7 @@ func (r *restorer) writeFile(e *entry) {
 	if fi, err := r.root.Lstat(e.rel); err == nil {
 		if j, ok := r.done[e.rel]; ok && j.Version == vhex && fi.Mode().IsRegular() && uint64(fi.Size()) == m.Size && r.sameDigest(e.rel, m.FileDigest) {
 			r.same++
+			r.placed[e.rel] = true
 			return
 		}
 		if !(r.opt.Collision == "overwrite" && fi.Mode().IsRegular()) {
@@ -705,6 +767,7 @@ func (r *restorer) writeFile(e *entry) {
 	r.syncDir(dir)
 	r.done[e.rel] = journalLine{T: "done", Path: e.rel, Version: vhex, Digest: hex.EncodeToString(m.FileDigest[:])}
 	r.log(r.done[e.rel])
+	r.placed[e.rel] = true
 	r.changes++
 	r.files++
 	r.bytes += m.Size
@@ -837,20 +900,26 @@ func (r *restorer) salvage(e *entry, m *Manifest) {
 	r.changes++
 }
 
+// writeNameMap adds the mapped names of this run to the entries that earlier
+// restores into the same output recorded.
 func (r *restorer) writeNameMap() {
-	if len(r.nameMap) == 0 {
+	old, err := r.readNameMap()
+	if err != nil {
+		if len(r.nameMap) > 0 {
+			r.a.Report.Add(DestinationProblem, "%s is left as it is and the mapped names of this restore are not recorded: %v", nameMapFile, err)
+		}
 		return
 	}
-	doc := map[string]any{"format": "drive-restore-name-map/1", "entries": r.nameMap}
-	data, _ := json.MarshalIndent(doc, "", "  ")
+	merged := r.mergeNameMap(old)
+	if len(old) == 0 && len(merged) == 0 || reflect.DeepEqual(old, merged) {
+		return
+	}
+	data, err := json.MarshalIndent(map[string]any{"format": nameMapFormat, "entries": merged}, "", "  ")
+	if err != nil {
+		r.a.Report.Add(DestinationProblem, "cannot write the name map: %v", err)
+		return
+	}
 	data = append(data, '\n')
-	if old, err := r.root.ReadFile(nameMapFile); err == nil && bytes.Equal(old, data) {
-		return
-	}
-	if fi, err := r.root.Lstat(nameMapFile); err == nil && !fi.Mode().IsRegular() {
-		r.a.Report.Add(DestinationProblem, "%s exists and is not a regular file", nameMapFile)
-		return
-	}
 	tmp := partialStart + "name-map"
 	_ = r.root.Remove(tmp)
 	f, err := r.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollow, 0o644)
@@ -873,4 +942,73 @@ func (r *restorer) writeNameMap() {
 	}
 	r.syncDir("")
 	r.changes++
+}
+
+// readNameMap returns the entries of the name map in the output, with every
+// field that they have. An output without one gives none.
+func (r *restorer) readNameMap() ([]map[string]any, error) {
+	fi, err := r.root.Lstat(nameMapFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("it is not a regular file")
+	}
+	raw, err := r.root.ReadFile(nameMapFile)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Format  string           `json:"format"`
+		Entries []map[string]any `json:"entries"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("it is not a name map: %w", err)
+	}
+	if doc.Format != nameMapFormat {
+		return nil, fmt.Errorf("it has the format %q, not %q", doc.Format, nameMapFormat)
+	}
+	return doc.Entries, nil
+}
+
+// mergeNameMap replaces the earlier entry of a written path and keeps the
+// others in their order. An entry whose file this run did not write does not
+// replace an earlier one, which still describes the file that is there. An
+// earlier entry goes away when this run wrote its path under its own name.
+func (r *restorer) mergeNameMap(old []map[string]any) []map[string]any {
+	mine := map[string]map[string]any{}
+	for _, m := range r.nameMap {
+		e := map[string]any{}
+		for k, v := range m {
+			e[k] = v
+		}
+		mine[m["writtenPath"]] = e
+	}
+	var out []map[string]any
+	had := map[string]bool{}
+	for _, o := range old {
+		p, _ := o["writtenPath"].(string)
+		e := mine[p]
+		switch {
+		case e != nil && (r.placed[p] || r.dirs[p]):
+			if !had[p] {
+				out = append(out, e)
+			}
+		case e == nil && r.placed[p]:
+		default:
+			out = append(out, o)
+		}
+		had[p] = true
+	}
+	for _, m := range r.nameMap {
+		if p := m["writtenPath"]; !had[p] {
+			out = append(out, mine[p])
+		}
+	}
+	return out
 }

@@ -16,9 +16,9 @@ How people and devices authenticate to the service and how each operation is aut
 - The service reads the addresses and the signing keys of the provider from its discovery document. An address of the keys that the deployment configures replaces the one it reads.
 - The service holds the keys and fetches them again when a token names a key that it does not know, at most once in 30 seconds.
 - It accepts a token only when its signature, its issuer, its audience and its expiry verify. The audience is the client that asks: the audience of the desktop that the deployment configures, or the client identifier of the web client.
-- It judges the expiry at the time that the request arrived, so that a slow upload does not end a session in the middle. A request whose body takes more than an hour is refused.
+- It judges the expiry of an account session at the time that the request arrived, so that a slow upload does not end a session in the middle. The body may delay that judgement by at most an hour. A request that a device signed is refused when its body takes longer.
 - A request carries the account session as the bearer token of the desktop, or as the cookie of sessions with the CSRF proof of that session.
-- A provider that does not answer, or that gives no key for a token, makes the service answer identityProviderUnavailable, with a retry-after time.
+- A provider that does not answer, or whose keys cannot be read, makes the service answer identityProviderUnavailable, with a retry-after time. When the provider publishes no key for a token, the service answers unauthorized, because no later attempt can accept that token.
 
 ## Sessions
 
@@ -62,12 +62,12 @@ How people and devices authenticate to the service and how each operation is aut
 
 ## Rules
 
-- Every network path uses TLS.
+- Every network path uses TLS, except one on the loopback interface.
 - Every operation checks vault, scope, action, device, version and object as [CapabilityMatrix](./CapabilityMatrix.md#capability-matrix) allows; anything else is denied.
 - A vault belongs to the account that created it, so a request for a vault of another account answers not found.
-- A request that acts for a device names the device. The service verifies its signature with the signing keys of the grants that the device holds over the vault scope at the latest accepted revision and the current time, with the capabilities that the operation needs. A device that holds no such grant is refused with grantDenied, except the new device of a pairing request, which signs its request and the read of its outcome with the key that the request names.
+- A request that acts for a device names the device. The service verifies its signature with the signing keys of the grants that the device holds over the vault scope at the latest accepted revision and the current time, with the capabilities that the operation needs. A device that holds no such grant is refused with grantDenied, except the new device of a pairing request, which signs its request and the read of its outcome with the key that the request names, and a revoked device, which may read the history up to its own revocation as [Revocation](../keys/Revocation.md#revocation) states.
 - Each request that a device signs records the time the service last saw that device, for the device list.
-- Sign-out ends the session on the service; removing a device revokes its grant as well.
+- Sign-out ends the session. For a browser the service ends it. The desktop deletes its tokens and, where the provider publishes a revocation endpoint, has the provider revoke the refresh token. A provider that does not answer never makes a sign-out fail; the refresh token then stays valid at the provider until it ends. Removing a device revokes its grant as well.
 - The local interface of the desktop daemon is authenticated; no other user's process can use it.
 - An account reset, an identity-provider change or an administrator action never yields keys, grants or device enrolment.
 

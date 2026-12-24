@@ -20,11 +20,11 @@ The client has no enrolled vault, or the owner adds one.
 - The owner chooses to create a vault or to join an existing one. The suggested choice is to create while the account has no vault, and to join when it has one.
 - Creating asks for the name of the vault and proposes one.
 - What the operator sees: one screen that summarizes [ObservableMetadata](../trust/ObservableMetadata.md#observable-metadata) in plain words, including that sizes, timing and network addresses are visible and names and content are not.
-- Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to compare it on an owner device.
+- Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to type it on an owner device.
 - The device that joins shows the code and a control that copies it to the clipboard.
 - Recovery kit: explains in plain words that no operator or support can restore data without the kit or an enrolled device, exports the [RecoveryKit](../keys/RecoveryKit.md#recovery-kit), asks to reopen it from where it was saved, and recommends a second copy elsewhere.
 - Independent access: for the deployment profiles of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles) that have one, the owner gives the read path and the client runs the first check; otherwise the client explains the weaker guarantee and asks for confirmation.
-- The owner chooses whether transfers continue while locked, and the lock policy.
+- The owner chooses the lock policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock).
 
 ## Behaviour
 

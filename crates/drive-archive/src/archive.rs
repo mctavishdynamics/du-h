@@ -474,6 +474,8 @@ impl Archive {
                     Err(e) => damaged.push((source.name().to_string(), e.message)),
                 },
                 Ok(None) => missing += 1,
+                // A source that cannot be read says nothing about its copy.
+                Err(e) if e.kind == ErrorKind::Access => missing += 1,
                 Err(e) => damaged.push((source.name().to_string(), e.message)),
             }
         }

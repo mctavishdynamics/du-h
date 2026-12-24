@@ -37,6 +37,10 @@ for f in compose.yaml restore.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; 
 back() {
   echo "the new version is not healthy; its last lines:" >&2
   docker compose logs --no-log-prefix --tail 20 duh-service >&2 || true
+  if [ -z "$(ls -A .old)" ]; then
+    echo "the update failed; this folder had no files of $old to go back to, so $new stays in place" >&2
+    exit 1
+  fi
   echo "going back to $old" >&2
   cp -p .old/* . && version "$old" && start && echo "$old runs again" >&2
   exit 1
@@ -157,6 +161,61 @@ fn output(mut command: impl std::borrow::BorrowMut<Command>) -> Result<String, S
 
 #[cfg(test)]
 mod tests {
+    /// Runs the update in a folder with a docker that never becomes healthy,
+    /// and returns what it said and the folder's version after it.
+    fn failed_update(name: &str, files_before: &[&str]) -> (String, String) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("drive-deploy-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".new")).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join(".env"), "DRIVE_VERSION=aaaaaaa\n").unwrap();
+        for f in files_before {
+            fs::write(dir.join(f), "old").unwrap();
+        }
+        for f in ["compose.yaml", "restore.sh"] {
+            fs::write(dir.join(".new").join(f), "new").unwrap();
+        }
+        let docker = dir.join("bin/docker");
+        fs::write(
+            &docker,
+            "#!/bin/sh\ncase \"$*\" in\n*--services) echo duh-service;;\n\
+             *--wait*) grep -q aaaaaaa .env;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", super::UPDATE, "sh"])
+            .arg(&dir)
+            .arg("bbbbbbb")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let env = fs::read_to_string(dir.join(".env")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        (String::from_utf8_lossy(&out.stderr).into_owned(), env)
+    }
+
+    #[test]
+    fn a_failed_update_promises_a_return_only_when_there_is_one() {
+        let (said, env) = failed_update("first", &[]);
+        assert!(!said.contains("going back"), "{said}");
+        assert!(said.contains("no files of aaaaaaa to go back to"), "{said}");
+        assert_eq!(env, "DRIVE_VERSION=bbbbbbb\n");
+
+        let (said, env) = failed_update("later", &["compose.yaml"]);
+        assert!(said.contains("going back to aaaaaaa"), "{said}");
+        assert!(said.contains("aaaaaaa runs again"), "{said}");
+        assert_eq!(env, "DRIVE_VERSION=aaaaaaa\n");
+    }
+
     #[test]
     fn a_name_stays_one_word() {
         assert_eq!(super::quote("a b"), "'a b'");

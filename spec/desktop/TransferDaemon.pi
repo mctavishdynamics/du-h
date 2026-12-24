@@ -2,6 +2,7 @@ from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../protocol/DaemonIpc import DaemonIpc
 from ../transfer/DownloadContract import DownloadContract
+from ../transfer/TransferJob import TransferJob
 from ../transfer/TransferJournal import TransferJournal
 from ../transfer/TransferScheduling import TransferScheduling
 from ../transfer/UploadContract import UploadContract
@@ -22,6 +23,7 @@ export anchor TransferDaemon:
     rules:
         - It starts with the user session through the user service manager and
             keeps running when the GUI closes.
-        - It resumes every job after a crash, a suspend or a reboot through
-            reconciliation.
+        - After a crash or a reboot it resumes the jobs as @{TransferJob}
+            states. A machine that slept goes on with the next attempt of each
+            job.
         - It runs with the user's privileges only.

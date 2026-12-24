@@ -3,11 +3,13 @@ from ./Surface import Surface
 
 export anchor CollisionDialog extends Surface:
     description:
-        The dialog that resolves name collisions of uploads, moves, renames and
-        restores from trash, one at a time or for a whole batch.
+        The dialog that resolves name collisions of uploads and restores from
+        trash, one at a time or for several uploads together.
     entry:
-        An operation produced a name whose collision key under @{NodeNames}
-        equals a sibling's.
+        An upload or a restore from trash would produce a name whose collision
+        key under @{NodeNames} equals a sibling's. A rename or a move that
+        collides opens no dialog; it is refused with a message that names both
+        names.
     shows:
         - Both items with their names, sizes, modified times and evidence.
         - Whether the names are identical or only fold alike.
@@ -19,12 +21,12 @@ export anchor CollisionDialog extends Surface:
             brackets before the extension.
         newVersion:
             Adds the incoming file as a new version of the existing file. Not
-            offered for folders.
-        applyToAll: Applies the choice to the rest of the batch, explicitly.
+            offered for folders and for restores from trash.
+        applyToAll: Applies the choice to the rest of the uploads, explicitly.
     rules:
-        - Nothing is chosen by default for a batch; the dialog waits.
-        - For downloads and restores, the destination collision policy plays
-            this role and never overwrites without an explicit choice.
+        - Nothing is chosen by default for several uploads; the dialog waits.
+        - A download never opens it and never replaces an existing file. A
+            restore of the reader follows its own collision policy.
     states:
         failed:
             When the destination changed again while the dialog was open, it

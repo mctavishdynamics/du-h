@@ -2,7 +2,7 @@
 
 ## Description
 
-The starting sizes, rates and cache budgets of derivatives and playback. Each is a setting to measure, never an invariant.
+The starting sizes and rates of derivatives and playback. Each is a setting to measure, never an invariant.
 
 ## Level
 
@@ -32,25 +32,21 @@ starting default
 
 2
 
+## Direct Play Max Mbit
+
+4
+
 ## Proxy Audio Kbit
 
 128
 
-## Desktop Derivative Cache Mi B
+## Browser Preview Cache Entries
 
-2048
-
-## Browser Derivative Cache Mi B
-
-256
-
-## Service Ciphertext Cache Gi B
-
-10
+4000
 
 ## Author Defaults
 
-The placeholder size, keyframe interval, audio bitrate and cache budgets are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
+The placeholder size, keyframe interval, audio bitrate and the browser cache are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
 
 ## Illustration
 

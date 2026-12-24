@@ -25,13 +25,15 @@ export anchor CatalogRevision extends ArchiveRecord:
             Node creations, names, parents, moves, trash, restores from trash
             and purge markers.
         versions:
-            Current and retained versions of each file, version restores and
-            conflict siblings.
+            Current and retained versions of each file, and version restores.
         authority:
             Grants and revocations of @{Grants}, successor owner keys, recovery
-            recipient pins, storage root records, witness keys and the witness
-            policy of @{FreshnessWitness}.
-        replicas: References to replica inventories and signed location records.
+            recipient pins, witness keys and the witness policy of
+            @{FreshnessWitness}.
+        storageRoots:
+            Each storage root that the revision adds, with the identifier of its
+            target, its kind and a location hint without credentials. They lie
+            in the encrypted body, under the signature of the revision.
         continuation:
             When present, a declared continuation after a lost head, naming the
             lost head digest.
@@ -41,8 +43,14 @@ export anchor CatalogRevision extends ArchiveRecord:
             first revision has number one and follows the bootstrap; its
             predecessor digest is the digest of the bootstrap record.
         - A reader rejects a revision numbered zero.
-        - A revision is valid only when its signer held a grant with the
-            capabilities for every change in it at that point of the history.
+        - A revision is valid only when its signer held, at that point of the
+            history, a grant with the capabilities for every change in it. A
+            revision that adds a storage root needs the manage capability.
+            Without a capability that it needs, the revision is invalid as a
+            whole.
         - Authority changes are signed by an owner device. A worker or a viewer
             can never sign one.
+        - The access epoch of the first revision is any number from one on. The
+            epoch of each later revision equals that of its predecessor or is
+            one more. It never goes down.
         - Two valid revisions with the same predecessor are a fork.

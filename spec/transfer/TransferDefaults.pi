@@ -1,5 +1,6 @@
 from ../archive/FormatQualification import FormatQualification
 from ../conventions/Conventions import RequirementLevels
+from ../web/BrowserLoader import BrowserLoader
 
 export anchor TransferDefaults:
     description:
@@ -10,8 +11,6 @@ export anchor TransferDefaults:
     uploadWorkersPerDaemon: 4
     transferBufferBudgetMiBPerDaemon: 256
     pausedUploadGraceDays: 30
-    expiryWarningDaysBefore: 7
-    storageGrantLifetimeMinutes: 15
     reservationLifetimeSeconds: 30
     backoffBaseSeconds: 1
     backoffCapSeconds: 300
@@ -22,10 +21,13 @@ export anchor TransferDefaults:
     lowestLimitBytesPerSecond: 32768
     segmentSecondsAtLimit: 20
     authorDefaults:
-        The expiry warning, grant lifetime, reservation lifetime, backoff
-        values, integrity retries, preview share, service budget, concurrent
-        jobs, lowest limit and segment seconds at a limit are author defaults;
-        the rest come from the architecture brief.
+        The reservation lifetime, backoff values, integrity retries, preview
+        share, service budget, concurrent jobs, lowest limit and segment seconds
+        at a limit are author defaults; the rest come from the architecture
+        brief.
+    backoff:
+        The backoff values are for the daemon and the native client. A page has
+        the shorter ones of @{BrowserLoader.retries}.
     illustrations:
         - A 32 MiB retry costs about 2.68 seconds at 100 Mbit/s before overhead.
         - At 1 Gbit/s and 200 ms round-trip time, about 25 MB must be in flight

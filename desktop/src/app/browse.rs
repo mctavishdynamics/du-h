@@ -348,12 +348,17 @@ impl Drive {
 
     // -- rows and tiles -------------------------------------------------------------------
 
+    /// Whether the preview lies over the list instead of beside it.
+    pub(super) fn narrow(&self, window: &Window) -> bool {
+        f32::from(window.viewport_size().width) < NARROW
+    }
+
     /// How many items stand beside each other.
     pub(super) fn across(&self, window: &Window) -> usize {
         if !self.grid {
             return 1;
         }
-        let side = if self.panel { 340. } else { 0. };
+        let side = if self.panel && !self.narrow(window) { PANEL } else { 0. };
         let room = f32::from(window.viewport_size().width) - 240. - side - 16.;
         ((room / TILE.0) as usize).max(1)
     }
@@ -370,7 +375,7 @@ impl Drive {
             .aria_selected(on)
             .aria_position_in_set(i + 1)
             .aria_size_of_set(self.rows().len())
-            .border_1()
+            .border_2()
             .border_color(if focused && self.cursor == i { t.accent } else { gpui::transparent_black() })
             .when(on, |d| d.bg(t.selected()))
             .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
@@ -410,6 +415,7 @@ impl Drive {
             }))
             .child(div().flex().items_center().gap(px(8.))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(text(e, "name").to_string()))
+                .when_some(self.moving_words(e), |d, (words, stuck)| d.child(div().id("moving").max_w(px(80.)).truncate().text_size(px(12.)).text_color(if stuck { t.pending } else { t.text_2 }).child(words)))
                 .when(!folder, |d| d.child(ui::strip(t, &flags, false))))
             .into_any_element()
     }

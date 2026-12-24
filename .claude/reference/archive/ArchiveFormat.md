@@ -19,10 +19,9 @@ The one portable representation of a vault in storage. It is the normative contr
 ## Layout
 
 - Each storage root holds a stable discovery prefix with one bootstrap object per vault, a records area, an objects area and a derivatives area keyed by vault and source version. The exact prefix names are part of the published format and freeze with it.
-- Object keys are random and opaque, unique per write attempt, and never derived from names, paths, extensions or plaintext digests.
-- Every target that holds objects of a vault is a recovery root of
-- it: it receives the bootstrap and every exported revision,
-- snapshot and inventory, so any one surviving root describes the whole history and where each object lives.
+- The bootstrap object of a vault has one stable key, the discovery prefix followed by the vault identifier, so that every root holds it under the same key.
+- Every other object key is random and opaque, unique per write attempt, and never derived from names, paths, extensions or plaintext digests.
+- Every target that holds objects of a vault is a recovery root of it. It receives the bootstrap, every exported revision and every snapshot, so any one surviving root describes the whole history.
 - A server-local store uses the same keys as files below its root directory. An ordinary plaintext folder is only a user export.
 
 ## Identifiers
@@ -34,7 +33,7 @@ Vault, node, version, scope, object, operation and revision identifiers are opaq
 - Every reader reads every format version that ever shipped. A writer writes one production version.
 - A new format version is introduced by a signed catalog revision that announces it, and a reader that does not know it says which version it needs.
 - No client writes a private variant. Native, browser and independent readers pass the same fixtures.
-- The encoding, the exact bytes that each signature covers and the field bounds are published with known-answer fixtures.
+- The encoding and the exact bytes that each signature covers are published with known-answer fixtures. The published format document states the field bounds, and each reader tests them.
 
 ## Sparse Reads
 
@@ -46,4 +45,4 @@ Vault, node, version, scope, object, operation and revision identifiers are opaq
 
 ## Recovery Dependencies
 
-The recovery recipient can decrypt the catalog, snapshots, manifests, version keys, grant history and replica mapping of every scope, so a lost device never leaves names or folders unreadable. Ordinary scope holders get none of the vault-wide recovery capability.
+The recovery recipient can decrypt the catalog, snapshots, manifests, version keys and grant history of every scope, so a lost device never leaves names or folders unreadable. Ordinary scope holders get none of the vault-wide recovery capability.

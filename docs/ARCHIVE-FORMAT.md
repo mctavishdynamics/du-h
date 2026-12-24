@@ -243,6 +243,15 @@ recipient. A reader learns each catalog key from the first revision in the chain
 whose envelope its keys open, or from a key envelope record (type 7) whose owner
 digest is that revision.
 
+**Access epoch rotation.** A revision that records a revocation carries the next
+access epoch in field 9, one more than its predecessor, and its body is encrypted with
+the new catalog key. It carries two envelopes of that catalog key: one for the recovery
+recipient and one for the scope access key of the new epoch. Rotation adds no record
+type and no recipient kind. The grants that remain are not issued again: the access
+epoch in a grant is the epoch at which it was recorded and not a limit. The scope
+access keys of the new epoch travel to devices outside the archive, so a recovery
+reader needs only the recovery recipient.
+
 ### 6.3 Continuation
 
 1 abandoned head number (u64), 2 abandoned head digest (digest).
@@ -256,6 +265,9 @@ valid only when its signer holds the manage capability (section 7, rule 3).
 | --- | --- | --- |
 | 1 | operations | list of body |
 | 2 | storage roots, *optional*: each 1 target id (id), 2 kind `local` or `s3` (text), 3 location hint, never credentials (text) | list of body |
+
+A revision that adds a storage root needs a signer that holds the manage
+capability, as an operation that needs manage does.
 
 An operation:
 
@@ -289,8 +301,8 @@ Purging the current version leaves the file without a current version. A purged
 node is gone: no later operation may name it, and it never restores.
 
 Every manifest digest in an operation must be in header field 11. A revision that
-breaks this, or whose signer lacks the capability for one of its operations, is
-invalid as a whole. An operation that breaks a tree rule (unknown node, a cycle, a
+breaks this, or whose signer lacks the capability for one of its operations or for
+its storage roots, is invalid as a whole. An operation that breaks a tree rule (unknown node, a cycle, a
 reused identifier, an operation on the root) is skipped and reported as an anomaly;
 the rest of the revision applies.
 
@@ -299,10 +311,12 @@ the rest of the revision applies.
 1. The **initial authority** is: owner key = trust anchor; recovery pins = {bootstrap
    epoch: bootstrap recipient}; no grants; no witnesses.
 2. Revision 1 must have the revision id that the bootstrap names, and its predecessor
-   is the digest of the bootstrap record. Its scope id becomes the vault scope.
+   is the digest of the bootstrap record. Its scope id becomes the vault scope. Its
+   access epoch is any number of 1 or more.
 3. A candidate for revision n+1 on a verified revision n must:
    - name the same vault, number n+1 and the digest of revision n;
    - have the vault scope (folder scopes are not in version 1);
+   - have the access epoch of revision n or, at most, one more (section 6.2);
    - verify its one signature;
    - apply its authority entries in order, each with a valid signature by the owner
      key valid at that point (a successor owner key takes effect for the entries
@@ -403,12 +417,20 @@ device. Recovery key rotation writes them. A wrong envelope can only fail to dec
 
 1 vault id (id), 2 revision number (u64), 3 revision digest (digest), 4 time, Unix
 seconds (u64), 5 signer device (id). The first signature is by an owner device: a
-device whose grant holds manage. Each further signature is a cosignature over the
+device that holds manage over the vault scope at the verified head, under the rules
+of section 7, at the time in field 4. A revoked or expired grant does not count. Each
+further signature is a cosignature over the
 same message by a witness key that a signed revision pinned. A checkpoint with at
 least t valid cosignatures supports the claim *verified current as of revision R,
 cosigned by k of n at time T*. Fewer show freshness as unverified. A checkpoint
 whose revision is above the verified head shows that the sources lag or replay an old
 head: missing revision.
+
+A reader takes the claim only from the checkpoint that the owner saved and gives to
+it (`--checkpoint`, section 16). A checkpoint record in the records area of a source
+never supports the claim, because whoever controls the source chose to show it. It is
+counted at most and is no finding: one left over from an abandoned branch does not make
+a history conflicting.
 
 ## 12. Recovery kit
 
@@ -472,12 +494,20 @@ code is the one that comes first in this list: 2, then 10, 11, 12, 20, 21, 22, 2
 ## 15. Restore output
 
 - A restore of one path (`--path`) writes the selected folder or file at the output
-  root under its own name.
+  root under its own name, with everything below a folder inside it.
 - Retained versions restore next to the current version as `<base> (rev N)<ext>`,
   where N is the revision that first committed the version, also when a version
   restore made it current again later, and `<ext>` starts at the last period that is
   not the first character: `a.tar.gz` gives `a.tar (rev 3).gz`.
-- Trash restores into `Restored trash/` at the output root.
+- Trash restores into `Restored trash/` at the output root, only when it is asked for
+  (`--include-trash`). Beside a `--path` it holds the trashed nodes whose original
+  folder is the selected folder or lies below it.
+- A `--path` that names something in trash is written into `Restored trash/` and needs
+  `--include-trash`; without it the outcome is usage. When a live entry and an entry in
+  trash have the same path, the path names the live one.
+- When the destination did not prove that a path longer than 260 characters works, or
+  Windows rules are forced, the reader reports every longer full path before it writes
+  the first file.
 - Names that collide on the destination, or break its rules, get written names:
   under Windows rules each of `< > : " / \ | ? *` and controls 1–31 becomes `_`; a
   final character that is a period or a space becomes `_` (only that character); a reserved base name (`CON PRN AUX NUL
@@ -529,6 +559,11 @@ conventions are part of conformance.
 - `--branch <hex>` follows, at a fork, the branch whose path from the bootstrap holds
   a revision whose digest starts with these hex digits. The fixtures use 16 digits.
 - `--checkpoint <file>` names a saved head checkpoint (section 11).
+- `--version <N>` of a restore takes a revision number. The restore writes, of each
+  selected file, only the version that revision N committed, under the file's own name
+  without a revision number. When revision N committed several versions of one file, the
+  last one is written. A selected file without such a version is left out, and when no
+  selected file has one, the reader exits with the usage outcome.
 - The name key version names Unicode 16.0.0. NFC is stable, so the NFC tables of a
   later Unicode version give the same result for every character assigned in 16.0.0.
   Case folding uses the simple (C and S) mappings of CaseFolding.txt of 16.0.0

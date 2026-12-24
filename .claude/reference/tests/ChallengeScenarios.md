@@ -1,3 +1,25 @@
+# Renamed Moved Updated Trashed File Restores Without The Service
+
+## Expects
+
+After a file is renamed, moved into a folder on another storage target, updated twice and trashed, and the service disappears, a clean machine with only the reader, the recovery kit from vault creation and read access to both targets restores every retained version of that file with its correct names and exact bytes, with no application credential, database or endpoint.
+
+## Against
+
+spec
+
+## Context
+
+null
+
+## Description
+
+null
+
+## Tags
+
+- recovery
+
 # Revoked Worker Forged Pairing And Old Catalog Each Have An Outcome
 
 ## Expects

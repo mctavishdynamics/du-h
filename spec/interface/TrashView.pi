@@ -1,4 +1,5 @@
 from ../catalog/Trash import Trash
+from ./CollisionDialog import CollisionDialog
 from ./Surface import Surface
 
 export anchor TrashView extends Surface:
@@ -10,7 +11,9 @@ export anchor TrashView extends Surface:
         - Each trashed item with its original location, trash date and days
             left, and whether independent backups still hold it.
     actions:
-        - Restore, and purge with explicit confirmation.
+        - Restore, and purge with explicit confirmation. When the original
+            folder is gone, the view offers the root of the vault; when the name
+            is taken, it offers to keep both through the @{CollisionDialog}.
     states:
         empty: Trash is empty.
         offline: Cached; restore and purge disabled.

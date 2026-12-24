@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, Method};
 use drive_archive::history::{check_child, AuthorityState};
-use drive_archive::model::{Bootstrap, OpenedRevision, Revision};
+use drive_archive::model::{caps, AuthorityChange, Bootstrap, OpenedRevision, Revision};
 use drive_archive::{Digest, Id};
 use sqlx::{PgPool, Row};
 
@@ -25,6 +25,8 @@ pub struct VaultIndex {
     pub bootstrap_digest: Digest,
     pub accepted_number: u64,
     pub accepted_digest: Digest,
+    /// The access epoch of the latest accepted revision.
+    pub access_epoch: u64,
     pub authority: AuthorityState,
 }
 
@@ -38,6 +40,7 @@ impl VaultIndex {
             bootstrap_digest,
             accepted_number: 0,
             accepted_digest: bootstrap_digest,
+            access_epoch: 0,
         }
     }
 
@@ -58,6 +61,7 @@ impl VaultIndex {
         next.authority = state;
         next.accepted_number = opened.revision.number;
         next.accepted_digest = opened.digest;
+        next.access_epoch = opened.revision.access_epoch;
         Ok((next, caps))
     }
 
@@ -79,6 +83,49 @@ impl VaultIndex {
                 == need
         });
         keys
+    }
+
+    /// The revision that removed `device`, and the keys that it signed with
+    /// while it could read. None when it still holds any grant.
+    pub fn removed(&self, device: Id) -> Option<(u64, Vec<[u8; 32]>)> {
+        let mut at = 0;
+        let mut keys = Vec::new();
+        for g in self.authority.grants.values() {
+            if g.grant.device_id != device {
+                continue;
+            }
+            at = at.max(g.revoked_at?);
+            if g.grant.capabilities & caps::READ != 0
+                && Some(g.grant.scope_id) == self.authority.vault_scope
+                && !keys.contains(&g.grant.device_signing_key)
+            {
+                keys.push(g.grant.device_signing_key);
+            }
+        }
+        (!keys.is_empty()).then_some((at, keys))
+    }
+
+    /// The devices that lost the right to contribute through a revocation
+    /// in `opened`, which this index already includes.
+    pub fn revoked_by(&self, opened: &OpenedRevision) -> Vec<Id> {
+        let mut out = Vec::new();
+        for entry in &opened.revision.authority {
+            let AuthorityChange::Revocation { grant_id, .. } = &entry.change else {
+                continue;
+            };
+            let Some(g) = self.authority.grants.get(grant_id) else {
+                continue;
+            };
+            let device = g.grant.device_id;
+            if !out.contains(&device)
+                && self
+                    .device_keys(device, caps::CONTRIBUTE, crate::now())
+                    .is_empty()
+            {
+                out.push(device);
+            }
+        }
+        out
     }
 
     /// Loads a vault from the database and verifies its accepted history.
@@ -152,6 +199,28 @@ pub async fn index_of(
     slot.clone().ok_or_else(Problem::not_found)
 }
 
+/// Takes the lock of a vault in the database until `tx` ends. A commit, a
+/// new signed record and each deletion of a plan take it, so that none of
+/// them passes another, also when two processes run.
+pub async fn lock(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
+        .bind(vault.0.as_slice())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn no_grant() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::FORBIDDEN,
+        "grantDenied",
+        "this device holds no current grant for the operation",
+    )
+}
+
 /// Authenticates the account and the device of a request for a vault.
 /// The device must hold every capability of `need`. A vault of another
 /// account is not found.
@@ -170,45 +239,86 @@ pub async fn authorize(
         return Err(Problem::not_found());
     }
     let claim = DeviceClaim::from_headers(headers)?;
-    let now = crate::now();
-    let keys = index.device_keys(claim.device, need, now);
+    let keys = index.device_keys(claim.device, need, crate::now());
     if keys.is_empty() {
-        return Err(Problem::new(
-            axum::http::StatusCode::FORBIDDEN,
-            "grantDenied",
-            "this device holds no current grant for the operation",
-        ));
+        return Err(no_grant());
     }
+    signed(state, &claim, &keys, method, path_and_query, body).await?;
+    sqlx::query(
+        "INSERT INTO devices_seen (vault_id, device_id, last_seen) VALUES ($1, $2, now()) \
+         ON CONFLICT (vault_id, device_id) DO UPDATE SET last_seen = now()",
+    )
+    .bind(index.vault.0.as_slice())
+    .bind(claim.device.0.as_slice())
+    .execute(&state.db)
+    .await?;
+    Ok(Authorized {
+        account,
+        device: claim.device,
+    })
+}
+
+/// Checks the signature of a request with any of `keys`.
+async fn signed(
+    state: &AppState,
+    claim: &DeviceClaim,
+    keys: &[[u8; 32]],
+    method: &Method,
+    path_and_query: &str,
+    body: &[u8],
+) -> Result<()> {
     let mut last = Problem::unauthorized("the device signature does not verify");
     for key in keys {
         match claim
             .verify(
                 &state.db,
-                &key,
+                key,
                 method,
                 path_and_query,
                 body,
-                now,
+                crate::now(),
                 state.limits.signature_skew_seconds,
             )
             .await
         {
-            Ok(()) => {
-                sqlx::query(
-                    "INSERT INTO devices_seen (vault_id, device_id, last_seen) VALUES ($1, $2, now()) \
-                     ON CONFLICT (vault_id, device_id) DO UPDATE SET last_seen = now()",
-                )
-                .bind(index.vault.0.as_slice())
-                .bind(claim.device.0.as_slice())
-                .execute(&state.db)
-                .await?;
-                return Ok(Authorized {
-                    account,
-                    device: claim.device,
-                });
-            }
+            Ok(()) => return Ok(()),
             Err(e) => last = e,
         }
     }
     Err(last)
+}
+
+/// Authorizes a read of the signed history. A device that a revision
+/// removed may still read up to that revision, so that it learns of its
+/// removal from the history and not from the word of the service: the
+/// answer is then the number of that revision.
+pub async fn authorize_history(
+    state: &AppState,
+    index: &VaultIndex,
+    headers: &HeaderMap,
+    method: &Method,
+    path_and_query: &str,
+    body: &[u8],
+) -> Result<Option<u64>> {
+    let device = DeviceClaim::from_headers(headers).map(|c| c.device);
+    let removed = device.ok().and_then(|d| index.removed(d));
+    let Some((at, keys)) = removed else {
+        authorize(
+            state,
+            index,
+            headers,
+            method,
+            path_and_query,
+            body,
+            caps::READ,
+        )
+        .await?;
+        return Ok(None);
+    };
+    if state.oidc.account(headers).await?.key != index.account {
+        return Err(Problem::not_found());
+    }
+    let claim = DeviceClaim::from_headers(headers)?;
+    signed(state, &claim, &keys, method, path_and_query, body).await?;
+    Ok(Some(at))
 }

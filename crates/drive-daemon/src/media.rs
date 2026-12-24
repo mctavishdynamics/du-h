@@ -550,7 +550,10 @@ impl Daemon {
                 }
                 Ok(false) if catching_up => me.catching_up.store(false, Ordering::SeqCst),
                 Ok(false) => {}
-                Err(e) => eprintln!("worker: {e}"),
+                Err(e) => {
+                    eprintln!("worker: {e}");
+                    me.refused(&e);
+                }
             }
         });
     }
@@ -677,7 +680,16 @@ impl Daemon {
                     if details.vault_id != vault {
                         continue;
                     }
-                    let spec = match details.open(&s.keys.scope_access) {
+                    // The details of an older version are sealed for the key
+                    // of its access epoch.
+                    let mut spec = details.open(&s.keys.scope_access);
+                    for key in s.keys.earlier.iter().rev().map(|k| &k.scope_access) {
+                        if spec.is_ok() {
+                            break;
+                        }
+                        spec = details.open(key);
+                    }
+                    let spec = match spec {
                         Ok(spec) => spec,
                         Err(e) => {
                             skip(&format!("the details do not open: {}", e.message));

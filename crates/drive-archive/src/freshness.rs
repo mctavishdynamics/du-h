@@ -69,17 +69,15 @@ pub fn freshness(archive: &Archive, history: &History, checkpoint: Option<&[u8]>
             "the checkpoint names another vault".into(),
         );
     }
-    // The checkpoint signer must be an owner device of this history.
+    // The checkpoint signer must be an owner device at the verified head.
     let state = history
         .head()
         .map(|h| &h.state)
         .unwrap_or(&history.nodes[0].state);
-    let signer_ok = state.grants.values().any(|g| {
-        g.grant.device_id == c.signer_device
-            && g.grant.device_signing_key == opened.signer_key
-            && g.grant.capabilities & caps::MANAGE != 0
-    });
-    if !signer_ok {
+    // A revoked or expired grant, or one of another scope, counts for
+    // nothing.
+    let held = state.capabilities(c.signer_device, &opened.signer_key, head, c.time);
+    if held & caps::MANAGE == 0 {
         return Freshness::problem(
             basic,
             CheckpointProblem::Damaged,

@@ -210,9 +210,99 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    // Signed out: the service is out of reach, the vault stays unlocked.
-    assert_eq!(d.cli(&["sign-out"]).0, 0);
+    // Signed out: the provider takes the refresh token back, the service is
+    // out of reach, the vault stays unlocked.
+    let (token, client) = (kept("refreshToken"), kept("clientId"));
+    let (code, r) = d.cli(&["sign-out"]);
+    assert_eq!((code, &r["revoked"]), (0, &Value::Bool(true)), "{r}");
+    let again = ureq::post(&format!("{}/token", w.idp.issuer)).send_form(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", token.as_str().unwrap()),
+        ("client_id", client.as_str().unwrap()),
+    ]);
+    assert!(matches!(again, Err(ureq::Error::Status(400, _))));
     assert!(!file.exists());
     assert_ne!(d.cli(&["mkdir", "/Three"]).0, 0);
     assert_eq!(d.cli(&["status"]).1["locked"], false);
+}
+
+/// A daemon with an account session that is written as given.
+fn with_session(session: Value) -> (tempfile::TempDir, DaemonProc) {
+    use std::os::unix::fs::DirBuilderExt;
+    let bin = workspace_bin("drive-daemon", "drive");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("device");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home.join("state"))
+        .unwrap();
+    fs::write(home.join("state/account.json"), session.to_string()).unwrap();
+    fs::write(home.join("state/account.token"), "a token").unwrap();
+    let d = DaemonProc::spawn(&bin, &home, "");
+    (dir, d)
+}
+
+fn session(endpoint: &str) -> Value {
+    serde_json::json!({
+        "service": endpoint, "tokenEndpoint": format!("{endpoint}/token"),
+        "clientId": "drive-desktop", "audience": "a", "refreshToken": "r",
+        "expiresAt": clock() + 3600,
+    })
+}
+
+const DAY: u64 = 86400;
+
+#[test]
+fn a_desktop_session_ends_ninety_days_after_the_sign_in() {
+    // A session of an older version counts from the upgrade.
+    let (dir, d) = with_session(session("http://127.0.0.1:9"));
+    let file = dir.path().join("device/state/account.json");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let at = read()["signedInAt"].as_u64().unwrap();
+    assert!(clock().abs_diff(at) < 60);
+    let account = d.cli(&["status"]).1["account"].clone();
+    assert_eq!(account["signedIn"], true);
+    assert_eq!(account["endsAt"], at + 90 * DAY);
+
+    // Just before the end it goes on; after it, it is over, although the
+    // token itself would still be good.
+    let mut s = read();
+    s["signedInAt"] = (clock() - 90 * DAY + 3600).into();
+    s["revocationEndpoint"] = "".into();
+    fs::write(&file, s.to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(d.cli(&["status"]).1["account"]["signedIn"], true);
+    s["signedInAt"] = (clock() - 90 * DAY - 1).into();
+    fs::write(&file, s.to_string()).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while file.exists() {
+        assert!(Instant::now() < end, "the session did not end");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let account = d.cli(&["status"]).1["account"].clone();
+    assert_eq!(account["signedIn"], false);
+    assert!(account["error"].as_str().unwrap().contains("sign in again"));
+    assert!(!dir.path().join("device/state/account.token").exists());
+}
+
+#[test]
+fn a_sign_out_does_not_wait_for_a_silent_provider() {
+    // It accepts connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", silent.local_addr().unwrap());
+    for endpoint in [Some(format!("{at}/revoke")), None] {
+        let mut s = session(&at);
+        if let Some(e) = endpoint {
+            s["revocationEndpoint"] = e.into();
+        }
+        let (dir, d) = with_session(s);
+        let start = Instant::now();
+        let (code, r) = d.cli(&["sign-out"]);
+        assert_eq!((code, &r["revoked"]), (0, &Value::Bool(false)), "{r}");
+        assert!(start.elapsed() < Duration::from_secs(8));
+        assert!(!dir.path().join("device/state/account.json").exists());
+        assert!(!dir.path().join("device/state/account.token").exists());
+    }
 }

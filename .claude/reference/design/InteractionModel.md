@@ -26,17 +26,17 @@ Simple means fewer decisions and less duplication on each screen. It does not me
 - What a single owner does often in v1 stays on the first view of a surface. The choice follows how often the task occurs, not taste.
 - What leaves the first view is reached through one visible, labelled control, and lies at most one level below it. There is no third level, and no path that only hover or a shortcut reaches.
 - A list row holds one line, and a tile its thumbnail and one line: what identifies the item, the compact evidence strip and the few facts that its surface names. The details of one item, such as evidence times, versions and full errors, live in the PreviewPanel or the details of a job, and the row does not repeat them. The short reason of a stalled or failed state is the exception and stays in the row. A transfer that is not finished takes a second line for its state, whose reason is never cut; a finished one goes back to one line.
-- Problems always stay on the first view: security warnings, stalled and failed reasons, failed checks, conflict and similar names markers, and the shared surface states. Each shows its cause and the action that resolves it. No problem sits behind a disclosure, and no warning appears without its cause and its action.
+- Problems always stay on the first view: security warnings, stalled and failed reasons, failed checks, similar names markers, and the shared surface states. Each shows its cause and the action that resolves it. No problem sits behind a disclosure, and no warning appears without its cause and its action.
 - An element that the restraint keeps out of v1 altogether stays in the specification with a later or deferred phase of [Phases](../conventions/Conventions.md#phases), so that a v1 review ignores it and that phase can restore it. An element that only leaves the first view stays in v1 at the second level.
 
 ## Evidence Strip
 
-- Every file row, tile, preview header and transfer row shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
+- Every file row, tile and preview header shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
 - The preview header shows the full strip, where each mark has its own evidence colour of [Theme](./Theme.md#theme).
 - Rows and tiles show the compact strip. It keeps the six marks in the same order and shapes, but draws filled and hollow marks in the secondary text colour, and only pending marks in the pending colour and failed or cleared marks in the failure colour. A healthy row is quiet, and the worst state of the item is visible at a glance.
 - The accessible name of a row starts with its worst evidence state, and screen readers read the flags as text.
-- A mark never shows a success that is stale. Offline, the strip shows as cached with the time of the last refresh. A flag that waits, as in a paused transfer or a paused check, shows pending. A failed check shows the mark failed until a later check passes.
-- Hovering or focusing a mark shows its time, replica and covered revision. The PreviewPanel names each flag in words with what was checked and when, so no label exists only in a tooltip.
+- A mark never shows a success that is stale. Offline, the surface and not the strip says that the content is cached. A flag that waits, as in a paused transfer or a paused check, shows pending. A failed check shows the mark failed until a later check passes.
+- The marks of a strip have no details of their own. The PreviewPanel names each flag in words with its time, replica and covered revision, so no label exists only in a tooltip.
 - Nothing combines them into one success mark.
 
 ## Transfer State
@@ -57,7 +57,7 @@ The secondary mouse button opens the actions of the selection where the pointer 
 
 ## Touch
 
-- On a narrow window or a coarse pointer every control is at least 44 pixels high.
+- In a browser, on a narrow window or a coarse pointer, every control is at least 44 pixels high. The desktop window keeps its row heights. In both, the preview covers the list in a narrow window.
 - One tap opens an item. Each row has a visible control for its actions, because a finger has no secondary button and no hover.
 - The sidebar over the content closes on a tap beside it, on Escape and after a choice.
 

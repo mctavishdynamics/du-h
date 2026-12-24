@@ -71,6 +71,9 @@ enum Command {
         /// Unlock with the keyring of the desktop session from now on.
         #[arg(long)]
         keyring: bool,
+        /// The name of the vault, which every client shows.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Test a saved recovery kit: it must restore a probe from storage by
     /// itself. Until then recovery is not ready.
@@ -115,6 +118,10 @@ enum Command {
         /// Wait until the job ends.
         #[arg(long)]
         wait: bool,
+        /// When the folder already holds this name, upload under another
+        /// one, such as `name (2).ext`, instead of adding a version.
+        #[arg(long)]
+        keep_both: bool,
     },
     /// Queue the download of a vault file, or of everything in a vault
     /// folder, into a local folder.
@@ -237,11 +244,36 @@ enum Command {
     Mv { path: String, folder: String },
     /// Move a vault file or folder to the trash.
     Trash { path: String },
-    /// Restore a file or folder from the trash, by its former path.
-    Untrash { path: String },
+    /// List the trash: what is in it, where it was and the days left.
+    TrashList,
+    /// Restore a file or folder from the trash, by its former path or by
+    /// the identifier that `drive trash-list` shows.
+    Untrash {
+        path: String,
+        /// The folder to restore it into, such as / when the original one
+        /// is gone.
+        #[arg(long)]
+        to: Option<String>,
+        /// When the folder already holds this name, restore it beside, as
+        /// `name (2).ext`.
+        #[arg(long)]
+        keep_both: bool,
+    },
+    /// List the versions of a file, the newest first.
+    Versions { path: String },
+    /// Make an earlier version of a file current again. The versions after
+    /// it stay in the history.
+    RestoreVersion {
+        path: String,
+        /// The revision that committed it, as `drive versions` shows.
+        revision: u64,
+    },
+    /// Show how far each storage target covers the history.
+    Coverage,
     /// On an owner device: purge a file or folder with its whole history, or
     /// one retained version, from the vault. This cannot be undone; copies
-    /// on independent backups stay until their own retention ends.
+    /// on independent backups stay until their own retention ends, and copies
+    /// that others already hold cannot be erased.
     Purge {
         path: String,
         /// Purge only the version committed at this revision.
@@ -267,9 +299,25 @@ enum Command {
     Jobs,
     /// Pause a job, or all jobs.
     Pause { job: Option<i64> },
-    /// Resume a job, or all jobs.
-    Resume { job: Option<i64> },
-    /// Cancel a job before its signature.
+    /// Resume a job, or all jobs. A blocked job can take a choice that fits
+    /// its reason; `drive jobs` shows which do.
+    Resume {
+        job: Option<i64>,
+        /// Upload as a new version of the file that has this name.
+        #[arg(long, group = "choice", requires = "job")]
+        new_version: bool,
+        /// Upload beside the file that has this name.
+        #[arg(long, group = "choice", requires = "job")]
+        keep_both: bool,
+        /// Download into this folder instead.
+        #[arg(long, group = "choice", requires = "job")]
+        to: Option<PathBuf>,
+        /// Upload the changed file from the start.
+        #[arg(long, group = "choice", requires = "job")]
+        restart: bool,
+    },
+    /// Cancel an upload before its signature, or a download before its file
+    /// is in place.
     Cancel { job: i64 },
     /// Wait until a job ends. Exit status: 0 complete, 3 failed, 4
     /// canceled, 5 blocked.
@@ -414,6 +462,88 @@ fn print(v: &Value, json_out: bool) {
                 j["size"],
                 reason(j)
             );
+            let note = |what: String| println!("{:>4}  {what}", "");
+            if let Some(at) = j["expiresAt"].as_u64() {
+                note(format!(
+                    "starts over unless it resumes in {}",
+                    days_until(at)
+                ));
+            }
+            if let Some(what) = j["incident"].as_str() {
+                note(what.to_string());
+            }
+            for r in j["resolutions"].as_array().into_iter().flatten() {
+                let option = match r.as_str().unwrap_or("") {
+                    "newVersion" => "--new-version",
+                    "keepBoth" => "--keep-both",
+                    "folder" => "--to <folder>",
+                    "restart" => "--restart",
+                    _ => continue,
+                };
+                note(format!("drive resume {} {option}", j["job"]));
+            }
+        }
+        return;
+    }
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    if let Some(items) = v["items"].as_array() {
+        for i in items {
+            println!(
+                "{}  {:<6} {}  from {}  {} days left",
+                text(&i["id"]),
+                text(&i["kind"]),
+                text(&i["name"]),
+                text(&i["from"]),
+                i["daysLeft"]
+            );
+        }
+        return;
+    }
+    if let Some(targets) = v["targets"].as_array() {
+        for t in targets {
+            let behind = match t["lag"].as_u64() {
+                Some(0) => "covers the head".into(),
+                _ => format!(
+                    "{} revisions and {} bytes behind",
+                    t["lag"], t["pendingBytes"]
+                ),
+            };
+            println!(
+                "{}  {}  revision {} of {}, {behind}{}{}",
+                text(&t["targetId"]),
+                text(&t["role"]),
+                t["covered"],
+                v["head"],
+                if t["provisional"] == true {
+                    ", not confirmed by a device"
+                } else {
+                    ""
+                },
+                t["lastError"]
+                    .as_str()
+                    .map(|e| format!("; last error: {e}"))
+                    .unwrap_or_default()
+            );
+        }
+        return;
+    }
+    if let Some(versions) = v["versions"].as_array() {
+        for x in versions {
+            let size = match (x["purged"] == true, x["size"].as_u64()) {
+                (true, _) => "purged".into(),
+                (_, Some(n)) => format!("{n} bytes"),
+                _ => "size unknown".into(),
+            };
+            let current = if x["current"] == true {
+                "  current"
+            } else {
+                ""
+            };
+            println!(
+                "{:>6}  {size}  {}{current}",
+                x["revision"],
+                text(&x["device"])
+            );
         }
         return;
     }
@@ -424,6 +554,15 @@ fn print(v: &Value, json_out: bool) {
             "{k}: {}",
             val.as_str().map(str::to_string).unwrap_or(val.to_string())
         );
+    }
+}
+
+/// Whole days until a time, upward.
+fn days_until(at: u64) -> String {
+    let now = drive_client::system_clock();
+    match at.saturating_sub(now).div_ceil(86400) {
+        1 => "1 day".into(),
+        n => format!("{n} days"),
     }
 }
 
@@ -439,6 +578,10 @@ fn switched(paths: &Paths, to: Value) -> Result<Value, String> {
         }
     }
     Err("the daemon did not start again".into())
+}
+
+fn view(paths: &Paths, view: &str, params: Value) -> Result<Value, String> {
+    ipc::call(paths, json!({"op": "view", "view": view, "params": params}))
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
@@ -466,12 +609,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             passphrase_file,
             kit_out,
             keyring,
+            name,
         } => out(ipc::call(
             &paths,
             json!({"op": "create-vault", "service": service,
                    "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
-                   "keyring": keyring,
+                   "keyring": keyring, "name": name,
                    "kitOut": std::path::absolute(&kit_out).map_err(|e| e.to_string())?}),
         )?),
         Command::SignIn {
@@ -553,12 +697,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             source,
             dest,
             wait: w,
+            keep_both,
         } => {
             let source = std::path::absolute(&source).map_err(|e| e.to_string())?;
-            let r = ipc::call(
-                &paths,
-                json!({"op": "upload", "source": source, "dest": dest}),
-            )?;
+            let mut r = json!({"op": "upload", "source": source, "dest": dest});
+            if keep_both {
+                r["collision"] = json!("keepBoth");
+            }
+            let r = ipc::call(&paths, r)?;
             let job = r["job"].as_i64().ok_or("no job")?;
             if w {
                 wait(&paths, job, None, cli.json)
@@ -669,7 +815,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Purge { path, version, yes } => {
             if !yes {
                 return Err("a purge removes the version history and cannot be undone; \
-                    independent backups keep their copies until their own retention ends. \
+                    independent backups keep their copies until their own retention ends, \
+                    and copies already held by others cannot be erased. \
                     Confirm with --yes"
                     .into());
             }
@@ -739,10 +886,34 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             &paths,
             json!({"op": "tree", "change": "trash", "path": path}),
         )?),
-        Command::Untrash { path } => out(ipc::call(
+        Command::TrashList => out(view(&paths, "trashList", json!({}))?),
+        Command::Untrash {
+            path,
+            to,
+            keep_both,
+        } => out(ipc::call(
             &paths,
-            json!({"op": "tree", "change": "untrash", "path": path}),
+            json!({"op": "tree", "change": "untrash", "path": path, "arg": to,
+                   "keepBoth": keep_both}),
         )?),
+        Command::Versions { path } => out(view(&paths, "versions", json!({"path": path}))?),
+        Command::RestoreVersion { path, revision } => {
+            let r = view(&paths, "versions", json!({"path": path}))?;
+            let version = r["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| v["revision"] == revision && v["purged"] != true)
+                .ok_or_else(|| {
+                    format!("{path} has no retained version from revision {revision}")
+                })?;
+            out(view(
+                &paths,
+                "restoreItemVersion",
+                json!({"id": r["id"], "version": version["version"]}),
+            )?)
+        }
+        Command::Coverage => out(ipc::call(&paths, json!({"op": "coverage"}))?),
         Command::Revoke { device } => out(ipc::call(
             &paths,
             json!({"op": "revoke", "device": device}),
@@ -785,7 +956,29 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         },
         Command::Jobs => out(ipc::call(&paths, json!({"op": "jobs"}))?),
         Command::Pause { job } => out(ipc::call(&paths, json!({"op": "pause", "job": job}))?),
-        Command::Resume { job } => out(ipc::call(&paths, json!({"op": "resume", "job": job}))?),
+        Command::Resume {
+            job,
+            new_version,
+            keep_both,
+            to,
+            restart,
+        } => {
+            let mut r = json!({"op": "resume", "job": job});
+            if let Some(to) = to {
+                r["resolution"] = json!("folder");
+                r["folder"] = json!(std::path::absolute(&to).map_err(|e| e.to_string())?);
+            }
+            for (chosen, how) in [
+                (new_version, "newVersion"),
+                (keep_both, "keepBoth"),
+                (restart, "restart"),
+            ] {
+                if chosen {
+                    r["resolution"] = json!(how);
+                }
+            }
+            out(ipc::call(&paths, r)?)
+        }
         Command::Cancel { job } => out(ipc::call(&paths, json!({"op": "cancel", "job": job}))?),
         Command::Wait { job, timeout } => wait(&paths, job, timeout, cli.json),
     }
@@ -846,7 +1039,11 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             if json_out {
-                println!("{}", json!({"ok": false, "error": e}));
+                let mut r = json!({"ok": false, "error": e});
+                if let Some(code) = ipc::error_code(&e) {
+                    r["code"] = json!(code);
+                }
+                println!("{r}");
             } else {
                 eprintln!("drive: {e}");
             }

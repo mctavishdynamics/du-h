@@ -14,7 +14,7 @@ The search field has a query.
 
 ## Shows
 
-- Matches with their folder path, and the index coverage of the scope. The view says how many matches it has, and how many items of the scope are not indexed yet.
+- Matches with their folder path. The view says how many matches it has, and how many items of the scope the search covers.
 
 ## Behaviour
 
@@ -23,7 +23,6 @@ The search field has a query.
 ## States
 
 ```
-empty: No matches, with the coverage line when the index is incomplete.
-partial: Coverage below complete, said with the count of unindexed items.
+empty: No matches.
 locked: Search is unavailable while locked.
 ```

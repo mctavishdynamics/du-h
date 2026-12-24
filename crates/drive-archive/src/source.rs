@@ -17,6 +17,25 @@ pub trait Source: Send + Sync {
     fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>>;
 }
 
+/// A source that could not be opened. Every read of it is an access
+/// problem of this source, and the reader goes on with the others.
+pub struct Unopened {
+    pub name: String,
+    pub reason: String,
+}
+
+impl Source for Unopened {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn list(&self, _prefix: &str) -> Result<Vec<String>> {
+        Err(ArchiveError::access(self.reason.clone()))
+    }
+    fn get(&self, _key: &str, _limit: usize) -> Result<Option<Vec<u8>>> {
+        Err(ArchiveError::access(self.reason.clone()))
+    }
+}
+
 /// A directory that holds a copy of a storage root, or a server-local
 /// store.
 pub struct LocalDir {

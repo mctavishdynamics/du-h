@@ -7,7 +7,7 @@ How clients and the reader authenticate history from the pinned trust anchor, de
 ## Client State
 
 - Each client keeps, per vault, the pinned trust anchor and its last verified head: the revision number and its digest, with the time it verified it.
-- The desktop keeps this state in its journal. A browser keeps it in browser storage, which can be lost, so a browser is the weakest observer.
+- A client keeps this state with its keys, sealed. The desktop keeps it in the file of its keystore. A browser keeps it in browser storage, with a second copy of the head beside it that [LockAndUnlock.browserDevice](../keys/LockAndUnlock.md#browser-device) describes. Browser storage can be lost, so a browser is the weakest observer.
 
 ## Rules
 
@@ -36,5 +36,5 @@ How clients and the reader authenticate history from the pinned trust anchor, de
 ```
 withoutWitness: Latest visible verified revision, consistent with what this device saw before.
 withWitness: As [FreshnessWitness](./FreshnessWitness.md#freshness-witness) states.
-reader: Latest visible verified revision in the given sources, unless a checkpoint proves more.
+reader: Latest visible verified revision in the given sources, unless the checkpoint that the owner saved and gives to the reader proves more. A checkpoint record that a source holds is counted at most. It is no such proof, because whoever controls the source chose to show it, and it is no finding either.
 ```

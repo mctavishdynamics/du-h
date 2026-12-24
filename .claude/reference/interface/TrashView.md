@@ -18,7 +18,7 @@ Opened from the sidebar.
 
 ## Actions
 
-- Restore, and purge with explicit confirmation.
+- Restore, and purge with explicit confirmation. When the original folder is gone, the view offers the root of the vault; when the name is taken, it offers to keep both through the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 
 ## States
 

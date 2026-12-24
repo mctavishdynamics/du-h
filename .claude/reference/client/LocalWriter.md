@@ -18,9 +18,10 @@ drive-local
 
 ## Interface
 
-- The commands are `create`, `verify-kit`, `status`, `ls`, `upload`, `mkdir`, `rename`, `mv`, `trash`, `restore-trash`, `restore-version` and `checkpoint`.
+- The commands are `create`, `export-kit`, `verify-kit`, `status`, `ls`, `upload`, `mkdir`, `rename`, `mv`, `trash`, `restore-trash`, `restore-version` and `checkpoint`.
 - Every command takes the options `--store` for the directory of [LocalStore](./LocalStore.md#local-store), `--state` for the file of the device state and `--unlock-file` for a file whose first line is the unlock passphrase. Without an unlock file the program asks for the passphrase on the terminal, and a file that holds no passphrase is refused.
 - `create` takes `--kit-out` for the file that receives the recovery kit, an optional `--label` for the device, which is `first device` unless the owner gives another, and an optional `--kit-passphrase-file` for a protected kit.
+- `export-kit` takes `--kit-out` and writes the kept kit again, to a new file. It works until a kit was tested, and says so afterwards.
 - `verify-kit` takes `--kit` and an optional `--kit-passphrase-file`. A protected kit without that file asks for its passphrase on the terminal.
 - `upload` takes one or more sources and an optional `--to` that names the destination folder, the root by default.
 - `mkdir` and `trash` take a path, `rename` a path and a new name, `mv` a path and a destination folder, `restore-trash` an original path or a node identifier, `restore-version` a path and a revision number, and `checkpoint` the file to write with `--out`.
@@ -38,7 +39,7 @@ drive-local
 ## Recovery
 
 - `create` makes the vault as [VaultCreation](../keys/VaultCreation.md#vault-creation) describes, with no sign-in, no deployment and no service: its one recovery root is the directory of [LocalStore](./LocalStore.md#local-store). It refuses before it changes anything when the state file or the kit file exists.
-- It writes the recovery kit of [RecoveryKit](../keys/RecoveryKit.md#recovery-kit) to the file that the owner names, newly and never over another file, with or without the passphrase that the owner gives, and reports the vault and its first revision. It recommends two copies in separate places and warns when the kit file is on the same file system as the state of the device.
+- It writes the recovery kit of [RecoveryKit](../keys/RecoveryKit.md#recovery-kit) to the file that the owner names, newly and never over another file, with or without the passphrase that the owner gives, and reports the vault and its first revision. The state of the device keeps the kit sealed until it is tested, and the successful test deletes it. It recommends two copies in separate places and warns when the kit file is on the same file system as the state of the device.
 - It says, as [FormatQualification](../archive/FormatQualification.md#format-qualification) requires, that the protocol has not had its external review and that another copy of irreplaceable files must be kept.
 - `verify-kit` reopens the kit from the file that the owner gives, unlocks it when it has a passphrase, and checks that it opens this vault by decrypting a fresh challenge, as [VaultCreation](../keys/VaultCreation.md#vault-creation) states.
 - It then writes the probe version into the system area when the vault has none, runs the reading and restoring code of [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader) over the store alone, and compares the restored probe bytes with the probe.

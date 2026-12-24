@@ -204,7 +204,7 @@ fn a_browser_uses_a_vault_behind_the_service() {
 
     // Collisions: preflight names them, and each choice does what it says.
     let pre = call(
-        json!({"op": "preflight", "id": docs, "names": ["big.bin", "BIG.bin", "new.txt", "a/b", ""]}),
+        json!({"op": "preflight", "id": docs, "names": ["big.bin", "BIG.bin", "new.txt", "New.txt", "new.txt", "a/b", ""]}),
     );
     let states: Vec<&str> = pre["names"]
         .as_array()
@@ -214,8 +214,17 @@ fn a_browser_uses_a_vault_behind_the_service() {
         .collect();
     assert_eq!(
         states,
-        ["identical", "duplicate", "ok", "invalid", "invalid"]
+        [
+            "identical",
+            "similar",
+            "ok",
+            "ok",
+            "duplicate",
+            "invalid",
+            "invalid"
+        ]
     );
+    assert_eq!(pre["names"][2]["alike"], json!(["New.txt"]));
     assert!(upload(&docs, "big.bin", b"second", "ask")
         .unwrap_err()
         .contains("name collision"));

@@ -32,6 +32,8 @@ pub struct AuthorityState {
     pub witness_policy: Option<(u64, u64)>,
     /// The vault scope, from the first revision.
     pub vault_scope: Option<Id>,
+    /// The access epoch of the last revision, 0 before the first.
+    pub access_epoch: u64,
 }
 
 impl AuthorityState {
@@ -48,6 +50,7 @@ impl AuthorityState {
             witness_keys: Vec::new(),
             witness_policy: None,
             vault_scope: None,
+            access_epoch: 0,
         }
     }
 
@@ -470,6 +473,16 @@ pub fn check_child(
             rev.number
         )));
     }
+    // A new access epoch follows the one before it, and none comes back.
+    let epoch = state.access_epoch;
+    let follows = rev.access_epoch == epoch || rev.access_epoch == epoch.saturating_add(1);
+    if rev.access_epoch == 0 || (epoch != 0 && !follows) {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} names access epoch {} after epoch {epoch}",
+            rev.number, rev.access_epoch
+        )));
+    }
+    state.access_epoch = rev.access_epoch;
     state
         .apply(cand)
         .map_err(|reason| ArchiveError::invalid(format!("revision {}: {reason}", rev.number)))?;

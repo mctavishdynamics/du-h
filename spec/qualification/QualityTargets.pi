@@ -21,7 +21,7 @@ export anchor QualityTargets:
     resources:
         - Daemon memory stays within its transfer budget plus a fixed overhead
             that the first benchmark records.
-        - Spool and cache disk use stay within their quotas.
+        - Cache disk use stays within its bound.
     accessibility:
         - Every main journey completes by keyboard alone in both clients.
         - Both clients meet WCAG 2.2 AA in an audit, and a screen reader run on

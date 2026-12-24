@@ -25,6 +25,7 @@ Anyone. It holds no secret.
 - An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.
 - A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.
 - The first signature is the signer device's. A reader refuses a checkpoint whose first signature does not verify.
+- A checkpoint counts only when its signer device holds the manage capability over the vault scope at the verified head, under the rules of [Grants](../keys/Grants.md#grants), at the time that the checkpoint names. A revoked or expired grant, or one over another scope, does not count.
 - Each further signature is a cosignature over the same bytes. A reader counts one only when it verifies, ignores one that does not, and counts each witness key once.
 - A witness cosigns only a checkpoint that extends the last one it cosigned for that vault.
 - A checkpoint kept outside the archive, such as a file the owner saved, is an optional input of the reader, never a required one.

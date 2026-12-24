@@ -1,5 +1,6 @@
 from ../archive/CatalogRevision import CatalogRevision
 from ../keys/Grants import Grants
+from ../keys/LockAndUnlock import LockAndUnlock
 from ./FreshnessWitness import FreshnessWitness
 from ./HistoryContinuation import HistoryContinuation
 
@@ -12,9 +13,11 @@ export anchor HistoryVerification:
         - Each client keeps, per vault, the pinned trust anchor and its last
             verified head: the revision number and its digest, with the time it
             verified it.
-        - The desktop keeps this state in its journal. A browser keeps it in
-            browser storage, which can be lost, so a browser is the weakest
-            observer.
+        - A client keeps this state with its keys, sealed. The desktop keeps it
+            in the file of its keystore. A browser keeps it in browser storage,
+            with a second copy of the head beside it that
+            @{LockAndUnlock.browserDevice} describes. Browser storage can be
+            lost, so a browser is the weakest observer.
     rules:
         - A client accepts a new head only after it verified every
             @{CatalogRevision} from its last head to the new one: the chain of
@@ -83,5 +86,8 @@ export anchor HistoryVerification:
             saw before.
         withWitness: As @{FreshnessWitness} states.
         reader:
-            Latest visible verified revision in the given sources, unless a
-            checkpoint proves more.
+            Latest visible verified revision in the given sources, unless the
+            checkpoint that the owner saved and gives to the reader proves more.
+            A checkpoint record that a source holds is counted at most. It is no
+            such proof, because whoever controls the source chose to show it,
+            and it is no finding either.

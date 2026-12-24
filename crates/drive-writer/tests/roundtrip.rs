@@ -253,3 +253,67 @@ fn restore_resumes_from_durable_segments() {
     assert_eq!(report.changes(), 0);
     assert_eq!(report.unchanged, 1);
 }
+
+/// A source that does not open is a finding, and the others still restore.
+#[test]
+fn one_unreadable_source_does_not_stop_the_reader() {
+    use drive_recover::outcome::Outcome;
+    let mut v = vault("sources");
+    fs::write(v.dir.join("a.txt"), b"a").unwrap();
+    v.session.upload(&v.dir.join("a.txt"), "/").unwrap();
+    let kit = v.dir.join("vault.kit");
+    fs::write(&kit, v.kit.render(None, None)).unwrap();
+    let store = v.dir.join("store").display().to_string();
+    let gone = v.dir.join("gone").display().to_string();
+    let mut common = drive_recover::CommonOptions {
+        key_file: kit,
+        sources: vec![gone.clone(), store],
+        ..Default::default()
+    };
+    let opened = drive_recover::open(&common).unwrap();
+    assert!(opened.catalog.lookup("/a.txt").is_some());
+    let found: Vec<Outcome> = opened.outcomes.items.iter().map(|(o, _)| *o).collect();
+    assert!(
+        !found.is_empty() && found.iter().all(|o| *o == Outcome::InsufficientAccess),
+        "{found:?}"
+    );
+    common.sources = vec![gone];
+    let none = drive_recover::open(&common).err().unwrap();
+    assert_eq!(none.exit_code(), 11);
+}
+
+fn local(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_drive-local"))
+        .current_dir(dir)
+        .args(["--store", "store", "--state", "device.state"])
+        .args(["--unlock-file", "unlock", "--unlock-work-factor", "10"])
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    (
+        out.status.success(),
+        text + &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+/// The device keeps the kit until a saved copy passed the test.
+#[test]
+fn a_lost_kit_file_can_be_saved_again_until_one_is_tested() {
+    let dir = scratch("kept-kit");
+    fs::write(dir.join("unlock"), "local passphrase\n").unwrap();
+    let (ok, said) = local(&dir, &["create", "--kit-out", "a.kit"]);
+    assert!(ok, "{said}");
+    let kept = fs::read(dir.join("device.state.kit")).unwrap();
+    assert!(!String::from_utf8_lossy(&kept).contains("AGE-SECRET-KEY"));
+    fs::remove_file(dir.join("a.kit")).unwrap();
+    let (ok, said) = local(&dir, &["status"]);
+    assert!(ok && said.contains("export-kit"), "{said}");
+    let (ok, said) = local(&dir, &["export-kit", "--kit-out", "b.kit"]);
+    assert!(ok, "{said}");
+    let (ok, said) = local(&dir, &["verify-kit", "--kit", "b.kit"]);
+    assert!(ok && said.contains("recovery is ready"), "{said}");
+    assert!(!dir.join("device.state.kit").exists());
+    let (ok, said) = local(&dir, &["export-kit", "--kit-out", "c.kit"]);
+    assert!(!ok && said.contains("keeps no copy"), "{said}");
+}

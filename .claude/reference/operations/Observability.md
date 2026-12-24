@@ -6,7 +6,8 @@ What the service measures and logs, and what it never records, so an administrat
 
 ## Metrics
 
-- Throughput per target, throttling, job age, time to preview, recovery export lag, independent coverage lag, verification age, replica lag, failed restores, free disk and capacity per target.
+- V1 exposes no metrics. The coverage of each target gives its last answer, its last error, its last complete check, its lag and what is still to copy.
+- When metrics are built, they cover throughput per target, throttling, job age, time to preview, recovery export lag, independent coverage lag, verification age, replica lag, failed restores, free disk and capacity per target.
 
 ## Channel
 
@@ -22,7 +23,7 @@ ntfy
 - A message names a target and a count, never a vault, a file or a key. A message about the primary target says that uploads wait. The address is a secret and never appears in a log.
 - The address is a topic of ntfy. A message is published to it, with the text of the message as the body, a title that names the kind of message, and a high priority for a problem, a default priority for its end and for a test.
 - The operator can send a test message. A configuration without an address refuses it.
-- The backups, the containers and the server itself are watched from outside the service. The silence of the server is a message too.
+- The silence of the server is a problem that the service cannot tell. The deployment gives health checks of the service, the database and the backups, and the operator watches them from outside with a tool of their own. Nothing in the deployment sends that message.
 
 ## Redaction
 

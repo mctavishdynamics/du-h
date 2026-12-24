@@ -21,6 +21,11 @@ use crate::paths::{write_private, Paths};
 const WAIT: Duration = Duration::from_secs(600);
 /// A token is replaced when it ends within this time.
 const EARLY: u64 = 120;
+/// A session ends this long after its sign-in, in seconds
+/// (AccessControl.desktopRefreshDays).
+const LIFETIME: u64 = 90 * 86400;
+/// How long a sign-out waits for the identity provider.
+const REVOKE_WAIT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +37,36 @@ struct Session {
     refresh_token: Option<String>,
     /// Unix seconds.
     expires_at: u64,
+    /// When the person signed in. Sessions of older versions have none and
+    /// count from the first start of a version that asks.
+    #[serde(default)]
+    signed_in_at: Option<u64>,
+    /// Where the provider revokes tokens; empty when it names no such
+    /// address, and none when an older version did not ask.
+    #[serde(default)]
+    revocation_endpoint: Option<String>,
+}
+
+impl Session {
+    fn read(paths: &Paths) -> Option<Self> {
+        let b = std::fs::read(session_file(paths)).ok()?;
+        serde_json::from_slice(&b).ok()
+    }
+
+    fn write(&self, paths: &Paths) -> Result<(), String> {
+        write_private(
+            &session_file(paths),
+            &serde_json::to_vec(self).expect("a session"),
+        )
+    }
+
+    fn ends_at(&self) -> Option<u64> {
+        self.signed_in_at.map(|t| t + LIFETIME)
+    }
+
+    fn over(&self, now: u64) -> bool {
+        self.ends_at().is_some_and(|t| t <= now)
+    }
 }
 
 /// How the last sign-in of this process went.
@@ -120,10 +155,14 @@ fn fetch(http: &Native, url: &str, body: Option<&str>) -> Result<Value, String> 
     })?;
     let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
     if r.status != 200 {
-        return Err(v["error_description"]
-            .as_str()
-            .or(v["error"].as_str())
-            .map_or(format!("status {}", r.status), str::to_string));
+        // The code comes first: `renew` ends the session on it.
+        return Err(
+            match (v["error"].as_str(), v["error_description"].as_str()) {
+                (Some(code), Some(text)) => format!("{code}: {text}"),
+                (Some(one), None) | (None, Some(one)) => one.to_string(),
+                (None, None) => format!("status {}", r.status),
+            },
+        );
     }
     Ok(v)
 }
@@ -139,6 +178,65 @@ fn claims(token: &str) -> Value {
         .and_then(|p| drive_protocol::b64::decode(&p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null)
+}
+
+/// Gives the session of an older version its time of sign-in.
+pub(crate) fn upgrade(paths: &Paths) -> Result<(), String> {
+    match Session::read(paths) {
+        Some(mut s) if s.signed_in_at.is_none() => {
+            s.signed_in_at = Some(now());
+            s.write(paths)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The service's identity provider, as its discovery document says.
+fn discover(http: &Native, issuer: &str) -> Result<Value, String> {
+    let issuer = issuer.trim_end_matches('/');
+    fetch(
+        http,
+        &format!("{issuer}/.well-known/openid-configuration"),
+        None,
+    )
+}
+
+/// Ends the refresh token at the provider, when it has an address for
+/// that. The local sign-out never depends on it: it stops waiting soon.
+fn revoke(s: Session) -> bool {
+    let Some(token) = s.refresh_token.clone() else {
+        return false;
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let http = Native::default();
+        let r = (|| {
+            let at = match s.revocation_endpoint {
+                Some(at) => at,
+                None => {
+                    let c = fetch(&http, &format!("{}/v1/client-config", s.service), None)?;
+                    let issuer = c["issuer"].as_str().ok_or("no identity provider")?;
+                    let d = discover(&http, issuer)?;
+                    d["revocation_endpoint"].as_str().unwrap_or("").to_string()
+                }
+            };
+            if at.is_empty() {
+                return Ok(false);
+            }
+            let fields = [
+                ("token", token.as_str()),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", s.client_id.as_str()),
+            ];
+            fetch(&http, &at, Some(&form(&fields))).map(|_| true)
+        })();
+        if let Err(e) = &r {
+            let e: &String = e;
+            eprintln!("account: the provider did not revoke the session: {e}");
+        }
+        let _ = tell.send(r.unwrap_or(false));
+    });
+    told.recv_timeout(REVOKE_WAIT).unwrap_or(false)
 }
 
 /// Keeps the tokens of an answer.
@@ -162,10 +260,7 @@ fn keep(paths: &Paths, mut s: Session, answer: &Value, now: u64) -> Result<(), S
         s.refresh_token = Some(r.to_string());
     }
     write_private(&token_file(paths), token.as_bytes())?;
-    write_private(
-        &session_file(paths),
-        &serde_json::to_vec(&s).expect("a session"),
-    )
+    s.write(paths)
 }
 
 impl Daemon {
@@ -181,15 +276,8 @@ impl Daemon {
         let audience = text(&c, "audience").ok_or("the service names no audience")?;
         let client = text(&c, "desktopClientId")
             .ok_or("this service has no sign-in for the desktop configured")?;
-        let d = fetch(
-            &http,
-            &format!(
-                "{}/.well-known/openid-configuration",
-                issuer.trim_end_matches('/')
-            ),
-            None,
-        )
-        .map_err(|e| format!("the identity provider does not answer: {e}"))?;
+        let d = discover(&http, &issuer)
+            .map_err(|e| format!("the identity provider does not answer: {e}"))?;
         let authorize =
             text(&d, "authorization_endpoint").ok_or("the identity provider is incomplete")?;
         let token_endpoint =
@@ -225,6 +313,8 @@ impl Daemon {
             audience,
             refresh_token: None,
             expires_at: 0,
+            signed_in_at: None,
+            revocation_endpoint: Some(text(&d, "revocation_endpoint").unwrap_or_default()),
         };
         std::thread::spawn(move || {
             let r = wait_for_code(&listener, &state).and_then(|code| {
@@ -245,7 +335,9 @@ impl Daemon {
                         return Err("the answer belongs to another sign-in".into());
                     }
                 }
-                keep(&me.paths, session.clone(), &answer, now())
+                let mut session = session.clone();
+                session.signed_in_at = Some(now());
+                keep(&me.paths, session, &answer, now())
             });
             *me.sign_in_state() = SignIn {
                 waiting: false,
@@ -262,17 +354,26 @@ impl Daemon {
     /// sign-in went.
     pub fn account(&self) -> Value {
         let s = self.sign_in_state().clone();
-        let kept: Option<Session> = std::fs::read(session_file(&self.paths))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+        let kept = Session::read(&self.paths);
+        let valid =
+            |k: &Session| !k.over(now()) && (k.expires_at > now() || k.refresh_token.is_some());
         json!({
-            "signedIn": kept.as_ref().is_some_and(|k| k.expires_at > now() || k.refresh_token.is_some()),
+            "signedIn": kept.as_ref().is_some_and(valid),
+            "endsAt": kept.as_ref().and_then(Session::ends_at),
             "service": kept.map(|k| k.service),
             "waiting": s.waiting, "error": s.error,
         })
     }
 
+    /// Removes the account session from this computer, then ends it at the
+    /// identity provider as far as that answers.
     pub fn sign_out(&self) -> Result<Value, String> {
+        let kept = Session::read(&self.paths);
+        self.forget_account()?;
+        Ok(json!({ "signedIn": false, "revoked": kept.is_some_and(revoke) }))
+    }
+
+    fn forget_account(&self) -> Result<(), String> {
         for f in [session_file(&self.paths), token_file(&self.paths)] {
             match std::fs::remove_file(&f) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -282,18 +383,27 @@ impl Daemon {
             }
         }
         self.drop_session();
-        Ok(json!({ "signedIn": false }))
+        Ok(())
+    }
+
+    fn session_ended(&self) {
+        *self.sign_in_state() = SignIn {
+            waiting: false,
+            error: Some("the account session ended; sign in again".into()),
+        };
     }
 
     /// Replaces the token before it ends. An unreachable provider is asked
-    /// again later; a refused refresh token ends the session.
+    /// again later; a refused refresh token ends the session, and so does
+    /// its age.
     pub fn renew_account(&self) {
-        let Some(s) = std::fs::read(session_file(&self.paths))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
-        else {
+        let Some(s) = Session::read(&self.paths) else {
             return;
         };
+        if s.over(now()) {
+            let _ = self.sign_out();
+            return self.session_ended();
+        }
         if s.expires_at > now() + EARLY {
             return;
         }
@@ -312,18 +422,20 @@ impl Daemon {
         );
         match answer {
             Ok(a) => {
+                // A sign-out in the meantime stays one.
+                let kept = Session::read(&self.paths).and_then(|k| k.refresh_token);
+                if kept.as_deref() != Some(refresh.as_str()) {
+                    return;
+                }
                 if let Err(e) = keep(&self.paths, s, &a, now()) {
                     eprintln!("account: {e}");
                 }
                 // Open sessions and running transfers go on with it.
                 self.use_token();
             }
-            Err(e) if e == "invalid_grant" => {
-                let _ = self.sign_out();
-                *self.sign_in_state() = SignIn {
-                    waiting: false,
-                    error: Some("the account session ended; sign in again".into()),
-                };
+            Err(e) if e.split(':').next() == Some("invalid_grant") => {
+                let _ = self.forget_account();
+                self.session_ended();
             }
             Err(e) => eprintln!("account: the session was not renewed: {e}"),
         }

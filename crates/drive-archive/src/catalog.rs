@@ -267,6 +267,13 @@ impl Catalog {
                 }
             }
         }
+        // A storage root is the owner's word on where the archive lives.
+        if !body.storage_roots.is_empty() && signer_caps & caps::MANAGE == 0 {
+            return Err(ArchiveError::invalid(format!(
+                "revision {} adds a storage root but its signer lacks the manage capability",
+                r.number
+            )));
+        }
         // Nothing from here on makes the whole revision invalid.
         for op in &body.operations {
             if let Err(reason) = self.apply_op(r.number, op) {
@@ -295,6 +302,10 @@ impl Catalog {
                 let parent = op.parent_id.ok_or("no parent")?;
                 self.require_folder(parent)?;
                 let name = op.name.clone().ok_or("no name")?;
+                if op.kind == OpKind::CreateFile {
+                    self.require_new_version(op.version_id.ok_or("no version")?)?;
+                    op.manifest_digest.ok_or("no manifest")?;
+                }
                 let kind = if op.kind == OpKind::CreateFolder {
                     NodeKind::Folder
                 } else {
@@ -317,13 +328,7 @@ impl Catalog {
             OpKind::AddVersion => {
                 let version_id = op.version_id.ok_or("no version")?;
                 let digest = op.manifest_digest.ok_or("no manifest")?;
-                if self
-                    .nodes
-                    .values()
-                    .any(|n| n.versions.iter().any(|v| v.version_id == version_id))
-                {
-                    return Err("the version identifier is reused".into());
-                }
+                self.require_new_version(version_id)?;
                 let node = self.file_mut(op.node_id)?;
                 node.versions.push(VersionEntry {
                     version_id,
@@ -357,16 +362,19 @@ impl Catalog {
                 });
             }
             OpKind::RestoreFromTrash => {
-                let new_parent = op.parent_id;
-                if let Some(p) = new_parent {
-                    self.require_folder(p)?;
+                let trashed = self
+                    .live_mut(op.node_id)?
+                    .trashed
+                    .clone()
+                    .ok_or("the node is not in trash")?;
+                let parent = op.parent_id.unwrap_or(trashed.original_parent);
+                self.require_folder(parent)?;
+                if self.is_ancestor_or_self(op.node_id, parent) {
+                    return Err("the restore would make a folder its own descendant".into());
                 }
-                let node = self.nodes.get_mut(&op.node_id).ok_or("unknown node")?;
-                if node.purged {
-                    return Err("the node is purged".into());
-                }
-                let trashed = node.trashed.take().ok_or("the node is not in trash")?;
-                node.parent = new_parent.unwrap_or(trashed.original_parent);
+                let node = self.live_mut(op.node_id)?;
+                node.trashed = None;
+                node.parent = parent;
             }
             OpKind::RestoreVersion => {
                 let version_id = op.version_id.ok_or("no version")?;
@@ -383,10 +391,7 @@ impl Catalog {
                 node.current_since = number;
             }
             OpKind::Purge => {
-                let node = self.nodes.get(&op.node_id).ok_or("unknown node")?;
-                if node.purged {
-                    return Err("the node is purged".into());
-                }
+                self.live_mut(op.node_id)?;
                 match op.version_id {
                     Some(v) => {
                         let node = self.nodes.get_mut(&op.node_id).expect("found");
@@ -458,6 +463,15 @@ impl Catalog {
                 placement: None,
             },
         );
+        Ok(())
+    }
+
+    /// A version identifier is used once in a vault.
+    fn require_new_version(&self, version_id: Id) -> std::result::Result<(), String> {
+        let used = |n: &Node| n.versions.iter().any(|v| v.version_id == version_id);
+        if self.nodes.values().any(used) {
+            return Err("the version identifier is reused".into());
+        }
         Ok(())
     }
 
@@ -616,6 +630,36 @@ impl Catalog {
         }
         parts.reverse();
         format!("/{}", parts.join("/"))
+    }
+
+    /// True when a node or a folder above it carries the system mark.
+    pub fn in_system(&self, id: Id) -> bool {
+        let mut at = Some(id);
+        for _ in 0..=self.nodes.len() {
+            let Some(n) = at.and_then(|i| self.nodes.get(&i)) else {
+                return false;
+            };
+            if n.is_system() {
+                return true;
+            }
+            at = Some(n.parent);
+        }
+        false
+    }
+
+    /// Finds a node by a path of names from the root, also in trash. A live
+    /// entry goes before one in trash that has the same name.
+    pub fn lookup_with_trash(&self, path: &str) -> Option<Id> {
+        let mut at = self.root?;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            at = self
+                .children(at)
+                .into_iter()
+                .filter(|n| n.name == part.as_bytes() && !n.purged)
+                .min_by_key(|n| n.trashed.is_some())?
+                .id;
+        }
+        Some(at)
     }
 
     /// Finds a live node by a path of names from the root.

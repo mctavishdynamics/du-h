@@ -2,7 +2,7 @@
 
 ## Description
 
-The view of where the vault is stored, what the service keeps there and which deletion plans wait. An owner device plans and cancels a deletion here.
+The view of where the vault is stored, what the service keeps there and which deletion plans wait. An owner device cancels a deletion here, and plans one on the desktop.
 
 ## Entry
 
@@ -18,7 +18,12 @@ Opened from the sidebar.
 - Each storage target with its identifier, its role, the revisions behind it, its last error, the time it has been failing, and the result of its last check: objects intact, objects repaired, or objects that no copy has.
 - The owner's own read paths of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles), each with the time, the covered revision and the count of objects of its last check, a control that checks them now, and controls that add a read path and remove one.
 - The deletion plans of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection): the count of objects and the bytes of each, its state, the time it runs or the reason it waits, a halt of the vault with its reason, and a control that cancels a plan that is pending or stale.
-- On an owner device, the control that plans a cleanup. It expires the trash of the vault as [RetentionDefaults](../storage/RetentionDefaults.md#retention-defaults) says, and then signs the plan.
+- On an owner device on the desktop, the control that plans a cleanup. It expires the trash of the vault as [RetentionDefaults](../storage/RetentionDefaults.md#retention-defaults) says, and then signs the plan.
+
+## Browser
+
+- In a browser the view belongs to an owner device; other devices have no entry for it.
+- It cancels a plan and plans none, and says that the desktop does. It shows no read paths, because a browser cannot reach storage without the service.
 
 ## States
 

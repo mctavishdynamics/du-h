@@ -52,7 +52,6 @@ CREATE TABLE IF NOT EXISTS reservations (
     device_id BYTEA NOT NULL,
     predecessor_number BIGINT NOT NULL,
     predecessor_digest BYTEA NOT NULL,
-    expected_versions JSONB NOT NULL,
     versions JSONB NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('active', 'consumed', 'released')),
     expires_at TIMESTAMPTZ NOT NULL,
@@ -62,6 +61,16 @@ CREATE TABLE IF NOT EXISTS reservations (
 -- reservation per vault.
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_reservation
     ON reservations (vault_id) WHERE state = 'active';
+-- An older service wrote the versions that a writer expected, and nothing
+-- read them. The column of an older database stays, but needs no value: an
+-- update that fails can then still go back to the service before.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'reservations'
+        AND column_name = 'expected_versions' AND is_nullable = 'NO') THEN
+        ALTER TABLE reservations ALTER COLUMN expected_versions DROP NOT NULL;
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS upload_sessions (
     session_id BYTEA PRIMARY KEY,
@@ -74,6 +83,9 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     last_activity TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (vault_id, operation_id)
 );
+-- A fenced session whose writes in flight have not settled yet: it still
+-- holds its capacity.
+ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS settling BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS segment_attempts (
     session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
@@ -140,6 +152,20 @@ CREATE TABLE IF NOT EXISTS pairings (
     envelope BYTEA
 );
 CREATE INDEX IF NOT EXISTS pairings_by_vault ON pairings (vault_id, state);
+
+-- The scope access keys of new access epochs, wrapped for the devices that
+-- keep their grants. Rows are only ever added: after a lost answer an owner
+-- device sends envelopes of fresh keys, and only the devices know which of
+-- them the history then used.
+CREATE TABLE IF NOT EXISTS device_envelopes (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    grant_id BYTEA NOT NULL,
+    access_epoch BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    envelope BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, grant_id, access_epoch, digest)
+);
 
 -- The copy of each vault to each target other than the primary: revisions
 -- 1..covered have their objects, manifests and records there. A
@@ -209,11 +235,13 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 
 -- Signed records of owner devices other than revisions and manifests:
--- snapshots and head checkpoints, in every recovery root.
+-- snapshots, head checkpoints and key envelopes, in every recovery root.
+-- The number of a key envelope is the visible revision when it was stored.
 CREATE TABLE IF NOT EXISTS extra_records (
     vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
     digest BYTEA NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint')),
+    kind TEXT NOT NULL CONSTRAINT extra_records_kind
+        CHECK (kind IN ('snapshot', 'checkpoint', 'envelope')),
     number BIGINT NOT NULL,
     record_key TEXT NOT NULL,
     bytes BYTEA NOT NULL,
@@ -221,6 +249,15 @@ CREATE TABLE IF NOT EXISTS extra_records (
     stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (vault_id, digest)
 );
+-- An older database knows no key envelopes.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'extra_records_kind_check'
+        AND conrelid = 'extra_records'::regclass) THEN
+        ALTER TABLE extra_records DROP CONSTRAINT extra_records_kind_check;
+        ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind
+            CHECK (kind IN ('snapshot', 'checkpoint', 'envelope'));
+    END IF;
+END $$;
 
 -- Deletion plans of owner devices, with their dry run or last result.
 CREATE TABLE IF NOT EXISTS deletion_plans (

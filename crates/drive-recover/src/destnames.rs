@@ -13,6 +13,8 @@ pub struct Probe {
     pub case_sensitive: bool,
     pub normalization_sensitive: bool,
     pub windows_names_accepted: bool,
+    /// True when a path longer than [`LONG_PATH`] characters worked.
+    pub long_paths: bool,
     /// True when the probe ran; false means the strictest rules apply.
     pub ran: bool,
     /// True when the owner forced Windows rules.
@@ -25,6 +27,7 @@ impl Probe {
             case_sensitive: false,
             normalization_sensitive: false,
             windows_names_accepted: false,
+            long_paths: false,
             ran: false,
             forced_windows: false,
         }
@@ -82,10 +85,11 @@ impl Probe {
 
     pub fn journal_line(&self) -> String {
         format!(
-            "probe case={} nfc={} windows={} ran={} forced={}",
+            "probe case={} nfc={} windows={} long={} ran={} forced={}",
             self.case_sensitive as u8,
             self.normalization_sensitive as u8,
             self.windows_names_accepted as u8,
+            self.long_paths as u8,
             self.ran as u8,
             self.forced_windows as u8
         )
@@ -131,6 +135,7 @@ pub fn probe(dir: &Path, forced_windows: bool) -> Probe {
             case_sensitive,
             normalization_sensitive,
             windows_names_accepted,
+            long_paths: long_path_works(&tmp),
             ran: true,
             forced_windows,
         })
@@ -143,6 +148,16 @@ pub fn probe(dir: &Path, forced_windows: bool) -> Probe {
             ..Probe::strictest()
         },
     }
+}
+
+/// The longest path, in characters, that every destination takes.
+pub const LONG_PATH: usize = 260;
+
+/// Tries a path longer than [`LONG_PATH`] characters below `dir`.
+fn long_path_works(dir: &Path) -> bool {
+    let deep = dir.join("p".repeat(120)).join("q".repeat(120));
+    let file = deep.join("r".repeat(60));
+    fs::create_dir_all(&deep).is_ok() && fs::write(file, b"").is_ok()
 }
 
 const FORBIDDEN: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];

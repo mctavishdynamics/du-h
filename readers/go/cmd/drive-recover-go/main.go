@@ -35,7 +35,8 @@ common options:
   --checkpoint <path>        a saved head checkpoint
   --include-system           include the reserved system area
 restore options:
-  --output <dir> --path </a/b> --version <hex> --current-only --include-trash
+  --version restores, of the selected files, the versions that revision n committed
+  --output <dir> --path </a/b> --version <n> --current-only --include-trash
   --collision skip|keep-both|overwrite --windows-names --salvage
 verify options:
   --path </a/b> --full
@@ -68,13 +69,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.Checkpoint, "checkpoint", "", "")
 	fs.BoolVar(&c.IncludeSystem, "include-system", false, "")
 	var opt reader.RestoreOptions
-	var path string
+	var path, version string
 	var full bool
 	switch cmd {
 	case "restore":
 		fs.StringVar(&opt.Output, "output", "", "")
 		fs.StringVar(&opt.Path, "path", "", "")
-		fs.StringVar(&opt.Version, "version", "", "")
+		fs.StringVar(&version, "version", "", "")
 		fs.BoolVar(&opt.CurrentOnly, "current-only", false, "")
 		fs.BoolVar(&opt.IncludeTrash, "include-trash", false, "")
 		fs.StringVar(&opt.Collision, "collision", "skip", "")
@@ -113,6 +114,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return bad("--revision needs a revision number of 1 or more")
 		}
 		c.Revision = n
+	}
+	if version != "" {
+		n, err := strconv.ParseUint(version, 10, 64)
+		if err != nil || n == 0 {
+			return bad("--version needs the number of the revision that committed the version")
+		}
+		opt.Version = n
 	}
 	switch cmd {
 	case "inspect":

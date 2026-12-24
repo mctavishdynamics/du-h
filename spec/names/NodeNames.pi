@@ -1,3 +1,5 @@
+from ../interface/CollisionDialog import CollisionDialog
+
 export anchor NodeNames:
     description:
         What a file or folder name is in the vault, which bytes identify it, and
@@ -30,8 +32,10 @@ export anchor NodeNames:
             brings both from a source folder that holds both, such as file.txt
             and FILE.txt from a Linux folder. Clients show such siblings with a
             similar names marker.
-        - Any other new name, rename or move whose collision key equals that of
-            a sibling is a name collision and goes to the collision dialog.
+        - Any other new name whose collision key equals that of a sibling is a
+            name collision. For an upload or a restore from trash the person
+            decides, as @{CollisionDialog} states. A rename, a move or a new
+            folder is refused with a message that names both names.
         - Clients validate names; the service cannot. An authorized writer can
             still write an invalid name, so a reader that restores refuses a
             node whose name breaks a rule, with its subtree, and reports the

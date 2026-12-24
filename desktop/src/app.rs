@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
+use drive_archive::kit::{Kit, KitFile};
 use drive_daemon::{ipc, paths::Paths};
 use gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, ImageFormat,
@@ -86,7 +87,26 @@ enum Modal {
     /// Another server, or a vault that was set aside.
     Leave { to: Option<Value> },
     Note { title: String, lines: Vec<String> },
+    /// The new vault still needs its saved kit opened again.
+    Prove { kit: PathBuf },
+    /// A kit with a passphrase, for the request that needs it.
+    KitPass { request: Value, done: Done },
+    /// A restore from the trash that needs a choice: its folder is gone, or
+    /// its name is taken there.
+    Restore { params: Value, name: String, gone: bool, why: String },
 }
+
+/// What follows a request about a kit that went well.
+#[derive(Clone)]
+enum Done {
+    Say(String),
+    /// The kit of a new vault, now proved.
+    Proved(PathBuf),
+}
+
+/// Below this width the preview lies over the list.
+const NARROW: f32 = 1000.;
+const PANEL: f32 = 360.;
 
 struct Fields {
     unlock: Entity<TextInput>,
@@ -103,6 +123,7 @@ struct Fields {
     endpoint: Entity<TextInput>,
     send: Entity<TextInput>,
     receive: Entity<TextInput>,
+    kit: Entity<TextInput>,
 }
 
 pub struct Drive {
@@ -125,6 +146,8 @@ pub struct Drive {
     /// The daemon starts again with another vault.
     moving: Option<std::time::Instant>,
     found: Option<Value>,
+    /// The text that `found` answers.
+    found_for: String,
     facts: HashMap<String, Value>,
     asked: HashSet<String>,
     selected: HashSet<String>,
@@ -200,10 +223,12 @@ impl Drive {
             endpoint: field("Storage endpoint", "https://fsn1.your-objectstorage.com", false, cx),
             send: field("Most to send, in MB per second", "No limit", false, cx),
             receive: field("Most to receive, in MB per second", "No limit", false, cx),
+            kit: field("Passphrase of the kit", "", true, cx),
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
             (&fields.name, Self::confirm_name),
+            (&fields.kit, |this, _, cx| this.confirm_kit(cx)),
             (&fields.again, |this, _, cx| {
                 if !this.busy {
                     this.enroll(this.setup == Setup::Create, cx);
@@ -213,7 +238,11 @@ impl Drive {
                 let service = this.fields.service.read(cx).text().trim().to_string();
                 this.sign_in(service, cx);
             }),
-            (&fields.vault, |this, _, cx| this.name_vault(cx)),
+            (&fields.vault, |this, _, cx| {
+                if this.phase == Phase::Open {
+                    this.name_vault(cx)
+                }
+            }),
             (&fields.send, |this, _, cx| this.set_limits(cx)),
             (&fields.receive, |this, _, cx| this.set_limits(cx)),
             (&fields.search, |this, window, cx| window.focus(&this.list.clone(), cx)),
@@ -256,6 +285,7 @@ impl Drive {
             menu_focus: cx.focus_handle(),
             moving: None,
             found: None,
+            found_for: String::new(),
             facts: HashMap::new(),
             asked: HashSet::new(),
             selected: HashSet::new(),
@@ -669,7 +699,7 @@ impl Drive {
         self.error.clear();
         let service = text(&self.status["account"], "service").to_string();
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim())] {
+        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim()), (&self.fields.vault, "My files")] {
             f.update(cx, |f, cx| {
                 if f.text().is_empty() && !value.is_empty() {
                     f.set(value, None, cx)
@@ -735,6 +765,8 @@ impl Drive {
             });
             return cx.notify();
         }
+        let mut base = base;
+        base["name"] = json!(self.fields.vault.read(cx).text().trim());
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let chosen = cx.prompt_for_new_path(Path::new(&home), Some("drive-recovery-kit.txt"));
         cx.spawn(async move |this, cx| {
@@ -756,7 +788,17 @@ impl Drive {
                 request["op"] = json!("create-vault");
                 request["kitOut"] = json!(kit);
                 this.ask(request, cx, move |this, r, cx| match r {
-                    Ok(_) => this.prove_kit(kit, cx),
+                    Ok(_) => {
+                        this.busy = false;
+                        this.setup = Setup::Choose;
+                        this.refocus = true;
+                        for f in [&this.fields.pass, &this.fields.again] {
+                            f.update(cx, |f, cx| f.set("", None, cx));
+                        }
+                        this.modal = Some(Modal::Prove { kit: kit.clone() });
+                        this.load(cx);
+                        this.prove_kit(kit, cx);
+                    }
                     Err(e) => {
                         this.busy = false;
                         this.error = ui::sentence(&e);
@@ -773,29 +815,82 @@ impl Drive {
         matches!(text(&self.status["keyring"], "state"), "open" | "locked")
     }
 
-    /// Reopens the new kit from where it was saved: it must restore a
-    /// probe from storage by itself.
+    /// The owner opens the new kit again from where it was saved. It must
+    /// restore a probe from storage by itself.
     fn prove_kit(&mut self, kit: PathBuf, cx: &mut Context<Self>) {
-        { self.setup = Setup::Choose; self.refocus = true; }
-        for f in [&self.fields.pass, &self.fields.again] {
-            f.update(cx, |f, cx| f.set("", None, cx));
-        }
-        self.ask(json!({"op": "test-kit", "path": kit}), cx, move |this, r, cx| {
-            this.busy = false;
-            let (title, proof) = match r {
-                Ok(_) => ("The vault is ready", "The kit was opened again and restored a test file from storage by itself.".to_string()),
-                Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
-            };
-            this.modal = Some(Modal::Note {
-                title: title.into(),
-                lines: vec![
-                    format!("The recovery kit is at {}.", kit.display()),
-                    proof,
-                    "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
-                ],
-            });
-            this.load(cx);
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open the kit you saved".into()),
         });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(p))) => this.with_kit(json!({"op": "test-kit", "path": p[0]}), Done::Proved(kit), cx),
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sends a request about a kit file. A kit with a passphrase asks for
+    /// it first.
+    fn with_kit(&mut self, request: Value, done: Done, cx: &mut Context<Self>) {
+        let protected = std::fs::read_to_string(text(&request, "path"))
+            .is_ok_and(|t| matches!(Kit::parse(&t), Ok(KitFile::Protected(_))));
+        self.error.clear();
+        if protected {
+            self.fields.kit.update(cx, |f, cx| f.set("", None, cx));
+            self.modal = Some(Modal::KitPass { request, done });
+            return cx.notify();
+        }
+        self.send_kit(request, done, cx);
+    }
+
+    fn confirm_kit(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::KitPass { request, done }) = &self.modal else { return };
+        let pass = self.fields.kit.read(cx).text();
+        if pass.is_empty() || self.busy {
+            return;
+        }
+        let (mut request, done) = (request.clone(), done.clone());
+        request["passphrase"] = json!(pass);
+        self.error.clear();
+        self.send_kit(request, done, cx);
+    }
+
+    fn send_kit(&mut self, request: Value, done: Done, cx: &mut Context<Self>) {
+        let kit = match done {
+            Done::Say(words) => return self.change(request, words, cx),
+            Done::Proved(kit) => kit,
+        };
+        self.busy = true;
+        self.ask(request, cx, move |this, r, cx| {
+            this.busy = false;
+            match r {
+                Ok(_) => {
+                    this.modal = Some(Modal::Note {
+                        title: "The vault is ready".into(),
+                        lines: vec![
+                            format!("The recovery kit is at {}.", kit.display()),
+                            "The kit was opened again and restored a test file from storage by itself.".into(),
+                            "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
+                        ],
+                    });
+                    this.load(cx);
+                }
+                Err(e) => {
+                    if !matches!(this.modal, Some(Modal::KitPass { .. })) {
+                        this.modal = Some(Modal::Prove { kit });
+                    }
+                    this.error = ui::sentence(&e);
+                }
+            }
+        });
+        cx.notify();
     }
 
     fn poll_pairing(&mut self, cx: &mut Context<Self>) {
@@ -886,6 +981,7 @@ impl Drive {
         self.view_of("search", json!({"query": q}), cx, move |this, r, cx| {
             // An answer to older text does not replace a newer one.
             if this.fields.search.read(cx).text() == q {
+                this.found_for = q;
                 this.found = r.ok();
                 this.arrange();
             }
@@ -1095,10 +1191,7 @@ impl Drive {
         }
         if choice != "skip" {
             for c in now {
-                let mut r = json!({"op": "upload", "source": c.path, "dest": c.dest});
-                if choice == "keepBoth" {
-                    r["collision"] = json!("keepBoth");
-                }
+                let r = json!({"op": "upload", "source": c.path, "dest": c.dest, "collision": choice});
                 self.ask(r, cx, |this, r, cx| {
                     if let Err(e) = r {
                         this.say(ui::sentence(&e), cx);
@@ -1299,7 +1392,8 @@ fn queue(paths: &Paths, chosen: Vec<PathBuf>, id: String, dest: String) -> (usiz
             }
         }
         let names: Vec<&str> = named.iter().map(|(_, n)| n.as_str()).collect();
-        let checked = match view("preflight", json!({"id": id, "names": names})) {
+        let sources: Vec<String> = named.iter().map(|(p, _)| p.parent().map(|d| d.display().to_string()).unwrap_or_default()).collect();
+        let checked = match view("preflight", json!({"id": id, "names": names, "sources": sources})) {
             Ok(v) => v["names"].as_array().cloned().unwrap_or_default(),
             Err(e) => {
                 problems.push(ui::sentence(&e));
@@ -1321,7 +1415,7 @@ fn queue(paths: &Paths, chosen: Vec<PathBuf>, id: String, dest: String) -> (usiz
                 "duplicate" => problems.push(format!("{name}: another chosen item has this name")),
                 _ if meta.is_dir() => {
                     let inner = if state == "ok" {
-                        view("newFolder", json!({"id": id, "name": name})).map(|v| text(&v, "id").to_string())
+                        view("newFolder", json!({"id": id, "name": name, "alike": c["alike"]})).map(|v| text(&v, "id").to_string())
                     } else if state == "identical" && there["kind"] == "folder" {
                         Ok(text(there, "id").to_string())
                     } else {
@@ -1339,7 +1433,7 @@ fn queue(paths: &Paths, chosen: Vec<PathBuf>, id: String, dest: String) -> (usiz
                     }
                 }
                 _ if !meta.is_file() => problems.push(format!("{name}: a link or a special file is not uploaded")),
-                "ok" => match ipc::call(paths, json!({"op": "upload", "source": path, "dest": dest})) {
+                "ok" => match ipc::call(paths, json!({"op": "upload", "source": path, "dest": dest, "collision": "ask", "alike": c["alike"]})) {
                     Ok(_) => queued += 1,
                     Err(e) => problems.push(format!("{name}: {e}")),
                 },
@@ -1422,6 +1516,8 @@ impl Drive {
             ]),
             _ => match self.setup.clone() {
                 Setup::Choose => self.card(t, "Set up this computer", [vec![
+                    div().when(self.status["removed"] == true, |d| d.child(div().id("removed").role(Role::Alert).text_color(t.pending)
+                        .child("An owner device removed this computer from its vault. Its keys and cached data were deleted here; files that you downloaded stay."))).into_any_element(),
                     line("Create a vault, or join the one you already have."),
                     line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
                     line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
@@ -1459,6 +1555,7 @@ impl Drive {
                             .child(button(t, "sign-in", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx))))
                             .child(div().flex_1().text_color(t.text_2).child(words))
                             .into_any_element(),
+                        div().when(create, |d| d.child(self.field(t, "Name of the vault", &f.vault))).into_any_element(),
                         self.field(t, "Name of this computer", &f.device),
                         self.field(t, "Unlock passphrase for this computer", &f.pass),
                         self.field(t, "Repeat it", &f.again),
@@ -1466,7 +1563,7 @@ impl Drive {
                             this.keyring = !this.keyring;
                             cx.notify();
                         })))).into_any_element(),
-                        line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
+                        line(if create { "Next you choose where to save the recovery kit, and then open it again from there. That restores a test file with the kit alone, to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
                         row()
                             .child(button(t, "go", if self.busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.busy, cx.listener(move |this, _, _, cx| this.enroll(create, cx))))
                             .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { { this.setup = Setup::Choose; this.refocus = true; } this.error.clear(); cx.notify() })))
@@ -1621,6 +1718,8 @@ impl Drive {
         } else {
             let across = self.across(window);
             let grid = self.grid;
+            // Older results stay, dimmed, until those of the present text come.
+            let old = self.found.is_some() && self.fields.search.read(cx).text() != self.found_for;
             uniform_list(if grid { "tiles" } else { "rows" }, n.div_ceil(across), cx.processor(move |this, range: Range<usize>, _, cx| {
                 let n = this.rows().len();
                 this.want(range.start * across..range.end * across, cx);
@@ -1634,6 +1733,7 @@ impl Drive {
             }))
             .track_scroll(&self.scroll)
             .flex_1()
+            .when(old, |d| d.opacity(0.5))
             .into_any_element()
         };
         let head = |s: &str| div().text_color(t.text_2).text_size(px(12.)).child(s.to_string());
@@ -1665,6 +1765,22 @@ impl Drive {
             .into_any_element()
     }
 
+    /// The latest transfer of an item, unless it ended well: its state, with
+    /// the reason when it is stalled, and whether it is. Jobs come oldest
+    /// first, and what a later one did replaces an earlier failure.
+    fn moving_words(&self, e: &Value) -> Option<(String, bool)> {
+        let path = self.path_of(e);
+        let j = self.jobs.iter().rev().find(|j| j["vaultPath"].as_str() == Some(&path))?;
+        let state = text(j, "state");
+        if matches!(state, "complete" | "canceled") {
+            return None;
+        }
+        let stuck = matches!(state, "blocked" | "failed" | "waitingForNetwork");
+        let word = job_word(state);
+        let reason = text(j, "reason");
+        Some((if stuck && !reason.is_empty() { format!("{word}: {reason}") } else { word }, stuck))
+    }
+
     /// What a screen reader says of an item: its worst state first.
     fn spoken(&self, e: &Value, flags: &[Flag]) -> String {
         let name = text(e, "name");
@@ -1675,7 +1791,8 @@ impl Drive {
         let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
         let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
         let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
-        format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+        let transfer = self.moving_words(e).map(|(w, _)| format!("{w}. ")).unwrap_or_default();
+        format!("{transfer}{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
     }
 
     fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
@@ -1701,6 +1818,7 @@ impl Drive {
                     }))
                     .child(div().truncate().child(name))
                     .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(px(12.)).child("Saving")))
+                    .when_some(self.moving_words(e), |d, (words, stuck)| d.child(div().truncate().text_color(if stuck { t.pending } else { t.text_2 }).text_size(px(12.)).child(words)))
                     .when(self.found.is_some(), |d| {
                         let p = text(e, "path");
                         d.child(div().truncate().text_color(t.text_2).text_size(px(12.)).child(p[..p.len() - text(e, "name").len()].to_string()))
@@ -1734,7 +1852,7 @@ impl Drive {
         });
     }
 
-    fn side(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
+    fn side(&mut self, t: Theme, narrow: bool, cx: &mut Context<Self>) -> El {
         let picked = self.picked();
         let one = (picked.len() == 1).then(|| picked[0].clone());
         let title = one.as_ref().map_or("Preview".to_string(), |e| text(e, "name").into());
@@ -1767,7 +1885,7 @@ impl Drive {
                             this.play(&whole, true, cx);
                         }))))
                         .child(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
-                        .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
+                        .child(button(t, "versions", match e["versions"].as_u64() { Some(n) if n > 1 => format!("{n} versions"), _ => "Versions".into() }, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
                     .child(facts(t, vec![
                         ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
@@ -1783,7 +1901,8 @@ impl Drive {
                     }));
             }
         }
-        div().id("panel").role(Role::Complementary).aria_label("Preview").w(px(340.)).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
+        div().id("panel").role(Role::Complementary).aria_label("Preview").h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
+            .map(|d| if narrow { d.occlude().absolute().inset_0() } else { d.w(px(PANEL)).flex_none() })
             .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .when_some(marks, |d, m| d.child(ui::strip(t, &m, true)))
                 .child(icon_button(t, "close-panel", "close", "Close the preview", cx.listener(|this, _, _, cx| { this.panel = false; cx.notify() }))))
@@ -1807,6 +1926,41 @@ impl Drive {
                 }
             })
         }))
+    }
+
+    /// Resumes a blocked job with the choice that fits its reason.
+    fn resolve_job(&mut self, id: i64, how: &'static str, cx: &mut Context<Self>) {
+        let request = json!({"op": "resume", "job": id, "resolution": how});
+        let send = |this: &mut Self, request: Value, cx: &mut Context<Self>| {
+            this.ask(request, cx, |this, r, cx| {
+                if let Err(e) = r {
+                    this.say(ui::sentence(&e), cx)
+                }
+            })
+        };
+        if how != "folder" {
+            return send(self, request, cx);
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Download here".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(dir))) => {
+                    let mut request = request;
+                    request["folder"] = json!(dir[0]);
+                    send(this, request, cx)
+                }
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn prioritize(id: i64, to: i64, cx: &mut Context<Self>) -> Handler {
@@ -1849,14 +2003,18 @@ impl Drive {
             let (size, done) = (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0));
             let part = if s == "complete" { 1. } else if size > 0 { (done as f32 / size as f32).min(1.) } else { 0. };
             let color = match s.as_str() { "failed" => t.failure, "blocked" | "waitingForNetwork" => t.pending, _ => t.text_2 };
-            let word = match s.as_str() {
-                "waitingForNetwork" => "Waiting for network".into(), "blocked" => "Needs you".into(), other => ui::sentence(other),
-            };
+            let word = job_word(&s);
             let reason = text(j, "reason");
             let mut note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
             let speed = j["bytesPerSecond"].as_u64().unwrap_or(0);
             if s == "transferring" && speed > 0 {
                 note += &format!(", {} per second, {} left", ui::size(speed), ui::lasts(size.saturating_sub(done) / speed));
+            }
+            if let Some(at) = j["expiresAt"].as_i64() {
+                note += &format!(". Starts over unless it resumes by {}", ui::when(at));
+            }
+            if let Some(what) = j["incident"].as_str() {
+                note += &format!(". {}", ui::sentence(what));
             }
             let first = j["priority"].as_i64().unwrap_or(0);
             if first != 0 && !matches!(s.as_str(), "complete" | "canceled" | "failed") {
@@ -1874,7 +2032,7 @@ impl Drive {
                 })
                 .when(g != 2 && s != "failed", |d| d.child(div().w(px(150.)).h(px(4.)).rounded(px(2.)).bg(t.press()).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part)))))
                 .child(div().w(px(150.)).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) }))
-                .child(div().w(px(150.)).flex().justify_end().gap(px(4.))
+                .child(div().min_w(px(150.)).flex_none().flex().justify_end().gap(px(4.))
                     .when(!matches!(s.as_str(), "complete" | "canceled" | "failed" | "publishing") && self.jobs.len() > 1, |d| {
                         let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
                         d.when(first < 1, |d| d.child(button(t, ("first", id as usize), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(px(6.))))
@@ -1882,7 +2040,19 @@ impl Drive {
                     })
                     .when(matches!(s.as_str(), "queued" | "preparing" | "transferring" | "waitingForNetwork"), |d| d.child(icon_button(t, ("pause", id as usize), "pause", format!("Pause {name}"), op("pause", cx))))
                     .when(s == "paused", |d| d.child(icon_button(t, ("resume", id as usize), "play", format!("Resume {name}"), op("resume", cx))))
-                    .when(s == "blocked", |d| d.child(button(t, ("retry", id as usize), "Try again", Kind::Plain, true, op("resume", cx))))
+                    .when(s == "waitingForNetwork", |d| d.child(icon_button(t, ("now", id as usize), "play", format!("Try {name} now"), op("resume", cx))))
+                    .when(s == "blocked", |d| {
+                        d.children(j["resolutions"].as_array().into_iter().flatten().filter_map(|r| {
+                            let (how, label) = match r.as_str()? {
+                                "newVersion" => ("newVersion", "New version"),
+                                "keepBoth" => ("keepBoth", "Keep both"),
+                                "restart" => ("restart", "Upload the changed file"),
+                                "folder" => ("folder", "Another folder"),
+                                _ => return None,
+                            };
+                            Some(button(t, (how, id as usize), label, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.resolve_job(id, how, cx))))
+                        })).child(button(t, ("retry", id as usize), "Try again", Kind::Plain, true, op("resume", cx)))
+                    })
                     .when(!matches!(s.as_str(), "complete" | "canceled" | "failed" | "publishing"), |d| d.child(icon_button(t, ("cancel", id as usize), "close", format!("Cancel {name}"), op("cancel", cx)))))
                 .into_any_element());
         }
@@ -1920,7 +2090,7 @@ impl Drive {
                 .child(icon(if is_folder(x) { "folder" } else { "file" }, t.text))
                 .child(two(t, name.clone(), note))
                 .when(self.can_write(), |d| d.child(button(t, ("restore", i), "Restore", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
-                    this.change(Self::view_change("untrashItem", json!({"id": id})), format!("{name} is back."), cx)
+                    this.untrash(json!({"id": id}), name.clone(), cx)
                 }))))
                 .when(self.owner(), |d| d.child(button(t, ("purge", i), "Purge", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     this.error.clear();
@@ -1930,6 +2100,32 @@ impl Drive {
                 .into_any_element());
         }
         self.page(t, "Trash", vec![], body)
+    }
+
+    /// Brings an item back from the trash. A gone folder or a taken name
+    /// asks the owner; the item never goes elsewhere without that.
+    fn untrash(&mut self, params: Value, name: String, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.ask(Self::view_change("untrashItem", params.clone()), cx, move |this, r, cx| {
+            this.busy = false;
+            match r {
+                Ok(_) => {
+                    this.refocus = this.modal.take().is_some();
+                    this.load(cx);
+                    this.say(format!("{name} is back."), cx);
+                }
+                Err(e) => match ipc::error_code(&e) {
+                    Some(code) => {
+                        this.error.clear();
+                        let why = e.split_once(": ").map_or(e.as_str(), |x| x.1);
+                        this.modal = Some(Modal::Restore { params, name, gone: code == "folderGone", why: ui::sentence(why) });
+                    }
+                    None if this.modal.is_some() => this.error = ui::sentence(&e),
+                    None => this.say(ui::sentence(&e), cx),
+                },
+            }
+        });
+        cx.notify();
     }
 
     fn devices_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
@@ -2094,7 +2290,7 @@ impl Drive {
         cx.spawn(async move |this, cx| {
             let r = chosen.await;
             this.update(cx, |this, cx| match r {
-                Ok(Ok(Some(p))) => this.change(json!({"op": "test-kit", "path": p[0]}), "The kit works: it restored a test file from storage.", cx),
+                Ok(Ok(Some(p))) => this.with_kit(json!({"op": "test-kit", "path": p[0]}), Done::Say("The kit works: it restored a test file from storage.".into()), cx),
                 Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
                 _ => {}
             })
@@ -2119,7 +2315,7 @@ impl Drive {
                     let name = p[0].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let out = p[0].with_file_name(format!("{name}-renewed.txt"));
                     let done = format!("The new kit is at {}. Test it, then replace your copies with it.", out.display());
-                    this.change(json!({"op": "refresh-kit", "path": p[0], "out": out}), &done, cx)
+                    this.with_kit(json!({"op": "refresh-kit", "path": p[0], "out": out}), Done::Say(done), cx)
                 }
                 Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
                 _ => {}
@@ -2325,6 +2521,30 @@ impl Drive {
                     dim("To open this vault again you need its unlock passphrase, so make sure that you know it."),
                 ], vec![cancel("Stay here", cx), button(t, "modal-ok", go, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| this.switch(target.clone(), cx))).into_any_element()])
             }
+            Modal::Prove { kit } => {
+                let kit = kit.clone();
+                ("Open the kit that you saved".into(), vec![
+                    p(format!("The recovery kit is at {}.", kit.display())),
+                    p("Open it again from there. It must restore a test file from storage by itself before you rely on it.".into()),
+                    dim("You can do this later under Settings. Until then the vault says that its kit is not tested."),
+                ], vec![cancel("Later", cx), button(t, "modal-ok", if busy { "Testing" } else { "Open the kit" }, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| this.prove_kit(kit.clone(), cx))).into_any_element()])
+            }
+            Modal::KitPass { .. } => ("This kit has a passphrase".into(), vec![
+                self.field(t, "Passphrase of the kit", &self.fields.kit),
+            ], vec![cancel("Cancel", cx), button(t, "modal-ok", if busy { "Opening" } else { "Open the kit" }, Kind::Primary, !busy, cx.listener(|this, _, _, cx| this.confirm_kit(cx))).into_any_element()]),
+            Modal::Restore { params, name, gone, why } => {
+                let mut params = params.clone();
+                let name = name.clone();
+                let label = if *gone {
+                    params["folder"] = self.vault["root"].clone();
+                    "Restore to the top of the vault"
+                } else {
+                    params["keepBoth"] = json!(true);
+                    "Keep both"
+                };
+                (if *gone { "Its folder is gone" } else { "This name is taken" }.into(), vec![p(why.clone())],
+                 vec![cancel("Leave it in the trash", cx), button(t, "modal-ok", label, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| this.untrash(params.clone(), name.clone(), cx))).into_any_element()])
+            }
             Modal::Note { title, lines } => (title.clone(), lines.iter().map(|l| p(l.clone())).collect(), vec![cancel("Close", cx)]),
         };
         Some(
@@ -2358,6 +2578,15 @@ impl Drive {
         Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(div().flex_1().child(words))
             .when(ended, |d| d.child(button(t, "sign-in-again", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx)))))
             .into_any_element())
+    }
+}
+
+/// The state of a job in words.
+fn job_word(state: &str) -> String {
+    match state {
+        "waitingForNetwork" => "Waiting for network".into(),
+        "blocked" => "Needs you".into(),
+        other => ui::sentence(other),
     }
 }
 
@@ -2454,7 +2683,7 @@ fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool) -> gpu
     div().id(id).role(Role::Button).aria_label(label).tab_index(0).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
         .when(on, |d| d.bg(t.selected()))
         .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(move |s| ui::ring(s, t.accent))
 }
 
 impl Render for Drive {
@@ -2473,7 +2702,7 @@ impl Render for Drive {
                     let files = self.files(t, window, cx);
                     div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
                         .child(self.toolbar(t, cx))
-                        .child(div().flex_1().min_h(px(0.)).flex().child(files).when(self.panel, |d| d.child(self.side(t, cx))))
+                        .child(div().relative().flex_1().min_h(px(0.)).flex().child(files).when(self.panel, |d| d.child(self.side(t, self.narrow(window), cx))))
                         .into_any_element()
                 }
                 View::Transfers => self.transfers(t, cx),

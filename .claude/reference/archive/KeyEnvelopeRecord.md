@@ -2,7 +2,7 @@
 
 ## Description
 
-A supplementary signed envelope that wraps an existing version key or catalog key for another recipient, written by recovery key rotation and access epoch rotation.
+A supplementary signed envelope that wraps an existing version key or catalog key for another recipient, written by recovery key rotation only.
 
 ## Record Type
 
@@ -25,3 +25,4 @@ The recipient of the envelope.
 - An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.
 - A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.
 - The record that owns the key is named by its digest.
+- An access epoch rotation writes no such record. Its catalog key envelopes travel in the revision that carries the new epoch, as [Revocation.rotation](../keys/Revocation.md#rotation) states.

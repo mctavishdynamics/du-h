@@ -112,9 +112,15 @@ fn base_button(
                 .hover(move |s| {
                     if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(t.press()) }
                 })
-                .focus_visible(move |s| s.border_color(if kind == Kind::Primary { t.text } else { t.accent }))
+                .focus_visible(move |s| ring(s, if kind == Kind::Primary { t.text } else { t.accent }))
                 .on_click(on_click)
         })
+}
+
+/// Keyboard focus: the border and one more pixel around it.
+pub fn ring<S: Styled>(s: S, color: gpui::Hsla) -> S {
+    let around = gpui::BoxShadow::new(px(0.), px(0.), color).spread_radius(px(1.));
+    s.border_color(color).shadow(vec![around])
 }
 
 /// A choice that is on or off.
@@ -139,7 +145,7 @@ pub fn check(
         .border_color(gpui::transparent_black())
         .tab_index(0)
         .cursor_pointer()
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(move |s| ring(s, t.accent))
         .on_click(on_click)
         .child(
             div()

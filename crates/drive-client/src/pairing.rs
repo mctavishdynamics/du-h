@@ -16,10 +16,11 @@ use drive_archive::archive::Archive;
 use drive_archive::catalog::KeyRing;
 use drive_archive::crypto::{self, Identity, Recipient, SigningKey};
 use drive_archive::history::BranchSelector;
-use drive_archive::model::{caps, AuthorityChange, Grant, RecipientKind, FLAG_SYSTEM};
+use drive_archive::model::{caps, AuthorityChange, Grant, FLAG_SYSTEM};
 use drive_archive::{ArchiveError, Id};
 
-use crate::state::{DeviceState, RecoveryStatus};
+use crate::epoch;
+use crate::state::{key_text, DeviceState, EarlierKeys, RecoveryStatus};
 use crate::store::Store;
 use crate::{Clock, Result, Session, SYSTEM_FOLDER_NAME};
 
@@ -127,7 +128,8 @@ pub struct PairingRequest {
 pub struct Approval {
     pub grant_id: Id,
     pub access_epoch: u64,
-    /// The scope access key, sealed for the unwrap key of the new device.
+    /// The scope access key and those of earlier epochs, sealed for the
+    /// unwrap key of the new device.
     pub envelope: Vec<u8>,
 }
 
@@ -193,35 +195,56 @@ impl Session {
         Ok(Approval {
             grant_id,
             access_epoch: self.state.access_epoch,
-            envelope: crypto::seal(&self.keys.scope_access.secret_bytes(), &[&recipient]),
+            envelope: epoch::seal(
+                &self.keys.scope_access,
+                &self
+                    .keys
+                    .earlier
+                    .iter()
+                    .map(|k| (k.access_epoch, &k.scope_access))
+                    .collect::<Vec<_>>(),
+                &recipient,
+            ),
         })
     }
 
-    /// Revokes every current grant of `device` in one revision.
+    /// Revokes every current grant of `device` in one revision, which is
+    /// also the first of a new access epoch: the removed device holds no key
+    /// of anything written from here on. What it could read before stays
+    /// readable to it.
     pub fn revoke_device(&mut self, device: Id) -> Result<usize> {
         let state = self
             .history
             .head()
             .map(|h| h.state.clone())
             .ok_or_else(|| ArchiveError::invalid("no verified head"))?;
-        let changes: Vec<AuthorityChange> = state
+        if device == self.state.device() {
+            return Err(ArchiveError::invalid("a device does not revoke itself"));
+        }
+        let (removed, remaining): (Vec<_>, Vec<_>) = state
             .grants
             .values()
-            .filter(|g| g.grant.device_id == device && g.revoked_at.is_none())
+            .filter(|g| g.revoked_at.is_none())
+            .partition(|g| g.grant.device_id == device);
+        if removed.is_empty() {
+            return Err(ArchiveError::missing("the device holds no current grant"));
+        }
+        let changes = removed
+            .iter()
             .map(|g| AuthorityChange::Revocation {
                 vault_id: self.state.vault(),
                 grant_id: g.grant.grant_id,
             })
             .collect();
-        if changes.is_empty() {
-            return Err(ArchiveError::missing("the device holds no current grant"));
-        }
-        if device == self.state.device() {
-            return Err(ArchiveError::invalid("a device does not revoke itself"));
-        }
-        let n = changes.len();
-        self.commit_authority(changes)?;
-        Ok(n)
+        let remaining = remaining
+            .iter()
+            .map(|g| {
+                let recipient = Recipient::parse(&g.grant.device_unwrap_recipient)?;
+                Ok((g.grant.grant_id, recipient))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.commit_rotation(changes, &remaining)?;
+        Ok(removed.len())
     }
 
     fn trust_anchor(&self) -> Result<[u8; 32]> {
@@ -277,36 +300,48 @@ pub fn complete_pairing(
     if g.revoked_at.is_some() {
         return Err(refused("the grant is revoked"));
     }
-    if Some(grant.scope_id) != head.state.vault_scope || grant.access_epoch != head_rev.access_epoch
-    {
-        return Err(refused(
-            "the grant is not for the current epoch of the vault scope",
+    let epoch = head_rev.access_epoch;
+    if Some(grant.scope_id) != head.state.vault_scope || grant.access_epoch > epoch {
+        return Err(refused("the grant is not for the vault scope"));
+    }
+    // Each key proves itself: it opens the catalog key that a signed
+    // revision of its epoch carries.
+    let open = |envelope: &[u8]| {
+        epoch::open(
+            envelope,
+            &keys.unwrap,
+            epoch,
+            0,
+            grant.scope_id,
+            &archive,
+            &history,
+        )
+    };
+    let mut keys_by_epoch = if grant.access_epoch == epoch {
+        open(envelope).map_err(|e| refused(&e.message))?
+    } else {
+        // A device was removed after the approval. The rotation left the
+        // grant as it is and gave it an envelope for the new epoch.
+        store
+            .envelopes(vault)?
+            .iter()
+            .filter(|e| e.grant_id == grant_id && e.access_epoch == epoch)
+            .find_map(|e| open(&e.envelope).ok())
+            .ok_or_else(|| {
+                ArchiveError::access(
+                    "the vault has a new key since the approval, and this device has not received it; open the drive on an owner device",
+                )
+            })?
+    };
+    let newest = keys_by_epoch.pop().expect("the epoch of the head");
+    let mut keyring = KeyRing::default();
+    for k in keys_by_epoch.iter().chain([&newest]) {
+        keyring.scope_access.push((
+            grant.scope_id,
+            k.access_epoch,
+            k.scope_access.clone_identity(),
         ));
     }
-    let scope_access = Identity::parse(
-        std::str::from_utf8(&crypto::open(envelope, &[&keys.unwrap], 1024)?)
-            .map_err(|_| ArchiveError::malformed("the envelope is not key text"))?,
-    )?;
-    // The catalog key comes from a revision envelope for the scope access
-    // key, which also proves that the envelope holds the right key.
-    let catalog = history
-        .chain
-        .iter()
-        .map(|&i| &archive.revisions[&history.nodes[i].digest].revision)
-        .flat_map(|r| r.catalog_keys.iter())
-        .filter(|k| {
-            k.scope_id == grant.scope_id
-                && k.access_epoch == grant.access_epoch
-                && k.envelope.recipient_kind == RecipientKind::ScopeAccess
-        })
-        .find_map(|k| k.envelope.unwrap(&scope_access).ok())
-        .ok_or_else(|| refused("the envelope does not open the catalog key"))?;
-    let mut keyring = KeyRing::default();
-    keyring.scope_access.push((
-        grant.scope_id,
-        grant.access_epoch,
-        scope_access.clone_identity(),
-    ));
     let (catalog_view, stop) = archive.catalog(&history, &keyring, None);
     if let Some(stop) = stop {
         return Err(stop.error);
@@ -326,7 +361,6 @@ pub fn complete_pairing(
         .get(&head_rev.recovery_epoch)
         .cloned()
         .ok_or_else(|| ArchiveError::invalid("no recovery recipient is pinned"))?;
-    use age::secrecy::ExposeSecret;
     Ok(DeviceState {
         vault_id: vault.hex(),
         device_id: keys.device_id.hex(),
@@ -335,15 +369,15 @@ pub fn complete_pairing(
         scope_id: grant.scope_id.hex(),
         root_node: root.hex(),
         system_folder: system.hex(),
-        access_epoch: grant.access_epoch,
+        access_epoch: epoch,
         recovery_epoch: head_rev.recovery_epoch,
         recovery_recipient,
         trust_anchor: hex::encode(trust_anchor),
         owner_seed: String::new(),
         device_seed: hex::encode(*keys.signing.seed()),
-        device_unwrap: keys.unwrap.secret().expose_secret().to_string(),
-        scope_access: scope_access.secret().expose_secret().to_string(),
-        catalog_key: catalog.secret().expose_secret().to_string(),
+        device_unwrap: key_text(&keys.unwrap),
+        scope_access: key_text(&newest.scope_access),
+        catalog_key: key_text(&newest.catalog),
         last_head_number: head.number,
         last_head_digest: head.digest.hex(),
         last_verified_at: clock(),
@@ -351,6 +385,14 @@ pub fn complete_pairing(
         probe_node: catalog_view
             .lookup(&Session::probe_path())
             .map(|id| id.hex()),
+        earlier_keys: keys_by_epoch
+            .iter()
+            .map(|k| EarlierKeys {
+                access_epoch: k.access_epoch,
+                scope_access: key_text(&k.scope_access),
+                catalog_key: key_text(&k.catalog),
+            })
+            .collect(),
     })
 }
 

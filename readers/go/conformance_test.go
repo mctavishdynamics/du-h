@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -56,7 +59,9 @@ type fixtureCase struct {
 			OriginalName string `json:"originalName"`
 			WrittenPath  string `json:"writtenPath"`
 		} `json:"nameMap"`
-		OutsideEmpty bool `json:"outsideEmpty"`
+		OutsideEmpty   bool                       `json:"outsideEmpty"`
+		StdoutExcludes string                     `json:"stdoutExcludes"`
+		JSON           map[string]json.RawMessage `json:"json"`
 	} `json:"expect"`
 }
 
@@ -133,6 +138,18 @@ func TestConformance(t *testing.T) {
 			if s := c.Expect.StdoutContains; s != "" && !strings.Contains(text, s) {
 				t.Errorf("output lacks %q\n%s", s, text)
 			}
+			if s := c.Expect.StdoutExcludes; s != "" && strings.Contains(text, s) {
+				t.Errorf("output holds %q\n%s", s, text)
+			}
+			for p, want := range c.Expect.JSON {
+				got, err := os.ReadFile(filepath.Join(output, p))
+				if err == nil {
+					err = sameJSON(got, want)
+				}
+				if err != nil {
+					t.Errorf("%s: %v\n%s", p, err, text)
+				}
+			}
 			if c.Expect.Files != nil {
 				got := regularFiles(t, output)
 				var want []string
@@ -176,6 +193,40 @@ func TestConformance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sameJSON compares two JSON documents without their top-level freshness
+// field, which is text for people. Numbers compare by their exact digits.
+func sameJSON(got, want []byte) error {
+	parse := func(raw []byte) (any, error) {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, errors.New("data after the JSON document")
+		}
+		if m, ok := v.(map[string]any); ok {
+			delete(m, "freshness")
+		}
+		return v, nil
+	}
+	g, err := parse(got)
+	if err != nil {
+		return err
+	}
+	w, err := parse(want)
+	if err != nil {
+		return fmt.Errorf("the expected document: %w", err)
+	}
+	if !reflect.DeepEqual(g, w) {
+		gt, _ := json.MarshalIndent(g, "", " ")
+		wt, _ := json.MarshalIndent(w, "", " ")
+		return fmt.Errorf("the JSON documents differ\n got  %s\n want %s", gt, wt)
+	}
+	return nil
 }
 
 // regularFiles lists every regular file below root, excluding the journal

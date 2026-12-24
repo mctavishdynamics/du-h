@@ -32,8 +32,9 @@ export anchor ServiceSchema:
     contents:
         vaults:
             The vault, the account that owns it, the operation that created it,
-            and the bootstrap record with its digest. The creating operation is
-            unique, so a repeated request finds the vault that exists.
+            the bootstrap record with its digest, and the reason that halts its
+            deletions, if any. The creating operation is unique, so a repeated
+            request finds the vault that exists.
         revisions:
             Each accepted revision with its number, digest, exact signed bytes,
             operation, reservation, storage key, signer device and the times it
@@ -43,11 +44,11 @@ export anchor ServiceSchema:
             end of its lease, its attempts and its last error.
         reservations:
             The reservation of a vault with its operation, device, predecessor
-            revision and digest, expected versions, referenced version
-            identifiers, state and expiry. The database allows one active
-            reservation for each vault and keeps the reservation of an operation
-            once, so a second writer waits and a repeat of an operation answers
-            the reservation that exists.
+            revision and digest, referenced version identifiers, state and
+            expiry. The database allows one active reservation for each vault
+            and keeps the reservation of an operation once, so a second writer
+            waits and a repeat of an operation answers the reservation that
+            exists.
         uploads:
             One session for each operation of a vault, with its device,
             geometry, target, state and last activity. For each segment index it
@@ -63,14 +64,19 @@ export anchor ServiceSchema:
             bytes, when the bytes match the digest.
         ownerRecords:
             The signed records of owner devices that are neither revisions nor
-            manifests, such as snapshots and head checkpoints, with their kind,
-            number, storage key, exact bytes, signer and time of store.
+            manifests, such as snapshots, head checkpoints and key envelope
+            records, with their kind, number, storage key, exact bytes, signer
+            and time of store.
         pairings:
             Each pairing request with its vault, device, public signing key and
             unwrap recipient, platform, the capabilities that it asks for, its
             state of pending, approved or rejected, the end of its lifetime, its
             decision, the grant that approved it, the access epoch and the
             envelope for the new device.
+        keyEnvelopes:
+            The opaque envelopes of the scope access keys, with the grant, the
+            access epoch and the time of store. A grant can have several for one
+            epoch. A row is never changed.
         deviceNonces:
             The nonce of each signed request of a device, with the time until
             which the service refuses a second use of it, as @{ProtocolMessages}

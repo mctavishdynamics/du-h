@@ -162,6 +162,21 @@ interface Trashed { id: string; name: string; kind: string; from: string; at: nu
 export function Trash(p: { onMenu: () => void }) {
   const [items, { refetch }] = createResource(epoch, async () => (await core.call("trashList")).items as Trashed[]);
   const [purge, setPurge] = createSignal<Trashed | null>(null);
+  /** A restore that needs a choice: its folder is gone, or its name is taken. */
+  const [choice, setChoice] = createSignal<{ item: Trashed; gone: boolean; why: string; params: Record<string, unknown> } | null>(null);
+  const restore = (t: Trashed, params: Record<string, unknown> = {}) =>
+    attempt(async () => {
+      try {
+        await change("untrashItem", { id: t.id, ...params });
+      } catch (e) {
+        const [, code, why] = /^(folder gone|name collision): (.*)$/s.exec((e as Error).message) ?? [];
+        if (!code) throw e;
+        const gone = code === "folder gone";
+        return void setChoice({ item: t, gone, why, params: { ...params, ...(gone ? { folder: vault()!.root } : { keepBoth: true }) } });
+      }
+      setChoice(null);
+      say(`${t.name} is back.`);
+    });
   const [busy, setBusy] = createSignal(false);
   const copies = () => coverage()?.targets.filter((t) => t.role !== "primary").length ?? 0;
   return (
@@ -178,7 +193,7 @@ export function Trash(p: { onMenu: () => void }) {
                     <span class="small dim">From {t.from === "/" ? "the top of the vault" : t.from}, {when(t.at * 1000)}; {t.daysLeft ? `${plural(t.daysLeft, "day")} left` : "past its 30 days, waiting for a cleanup by an owner device"}</span>
                   </span>
                   <Show when={vault()?.contribute}>
-                    <button class="btn" disabled={offline()} onClick={() => void attempt(async () => { await change("untrashItem", { id: t.id }); say(`${t.name} is back.`); })}>Restore</button>
+                    <button class="btn" disabled={offline()} onClick={() => void restore(t)}>Restore</button>
                   </Show>
                   <Show when={vault()?.owner}><button class="btn danger" disabled={offline()} onClick={() => setPurge(t)}>Purge</button></Show>
                 </li>
@@ -187,6 +202,20 @@ export function Trash(p: { onMenu: () => void }) {
           </ul>
         </Show>
       </Loaded>
+      <Show when={choice()}>
+        {(c) => (
+          <Dialog title={c().gone ? "Its folder is gone" : "This name is taken"} onClose={() => setChoice(null)} footer={
+            <>
+              <button class="btn" onClick={() => setChoice(null)}>Leave it in the trash</button>
+              <button class="btn primary" onClick={() => void restore(c().item, c().params)}>
+                {c().gone ? "Restore to the top of the vault" : "Keep both"}
+              </button>
+            </>
+          }>
+            <p>{c().why[0].toUpperCase() + c().why.slice(1)}.</p>
+          </Dialog>
+        )}
+      </Show>
       <Show when={purge()}>
         {(t) => (
           <Dialog title={`Purge ${t().name}?`} alert onClose={() => setPurge(null)} footer={

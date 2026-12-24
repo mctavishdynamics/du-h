@@ -17,3 +17,5 @@ serde_json.workspace = true
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 ureq = "2"
+# The parser that ureq uses too, so that both see the same host.
+url = "2"

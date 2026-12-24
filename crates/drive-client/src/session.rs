@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use drive_archive::archive::Archive;
-use drive_archive::catalog::{Catalog, KeyRing, NodeKind};
+use drive_archive::catalog::{Catalog, NodeKind};
 use drive_archive::crypto::{Identity, SigningKey};
 use drive_archive::history::{BranchSelector, History};
 use drive_archive::kit::Kit;
@@ -13,10 +13,11 @@ use drive_archive::model::{
     caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant, OpKind,
     Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
 };
-use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
+use drive_archive::{crypto, names, ArchiveError, Digest, ErrorKind, Id, FORMAT_VERSION};
 
-use crate::state::{DeviceState, Keys, RecoveryStatus};
-use crate::store::{Reservation, Store};
+use crate::epoch;
+use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus};
+use crate::store::{DeviceEnvelope, Reservation, Store};
 use crate::{Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 
 /// What vault creation returns.
@@ -173,6 +174,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         last_verified_at: created_at,
         status: RecoveryStatus::Created,
         probe_node: None,
+        earlier_keys: Vec::new(),
     };
     let kit = Kit {
         vault_id,
@@ -184,6 +186,27 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         created_at,
     };
     Ok(Created { state, kit })
+}
+
+/// Whether the verified history revokes every grant that a device had.
+fn removed(history: &History, device: Id) -> bool {
+    let Some(head) = history.head() else {
+        return false;
+    };
+    let mut own = head
+        .state
+        .grants
+        .values()
+        .filter(|g| g.grant.device_id == device)
+        .peekable();
+    own.peek().is_some() && own.all(|g| g.revoked_at.is_some())
+}
+
+fn removed_error() -> ArchiveError {
+    ArchiveError::new(
+        ErrorKind::Removed,
+        "an owner device removed this device from the vault",
+    )
 }
 
 /// A staged version: its manifest is in the store, and a revision that
@@ -219,16 +242,33 @@ impl Session {
     /// and replayed is not done again; every rule is still checked.
     fn open_after(
         store: Arc<dyn Store>,
-        state: DeviceState,
+        mut state: DeviceState,
         clock: Clock,
         before: Option<&Session>,
     ) -> Result<Self> {
-        let keys = state.keys()?;
-        let source = store.source()?;
+        let mut keys = state.keys()?;
         let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or_else(|| ArchiveError::malformed("state trust anchor"))?;
+        let source = match store.source() {
+            Ok(s) => s,
+            // The service can refuse a removed device. Its word alone proves
+            // nothing, so the refusal stands unless the history confirms it.
+            Err(e) if e.kind == ErrorKind::Authentication => {
+                let proof = store
+                    .history(state.vault())
+                    .ok()
+                    .flatten()
+                    .and_then(|s| Archive::load(vec![s], state.vault(), &trust_anchor).ok());
+                let gone = proof.is_some_and(|a| {
+                    let h = a.history(&BranchSelector::None);
+                    !h.unresolved_fork && removed(&h, state.device())
+                });
+                return Err(if gone { removed_error() } else { e });
+            }
+            Err(e) => return Err(e),
+        };
         let archive = Archive::load_after(
             vec![source],
             state.vault(),
@@ -260,12 +300,21 @@ impl Session {
                 drive_archive::kit::format_time(state.last_verified_at)
             )));
         }
-        let mut keyring = KeyRing::default();
-        keyring.scope_access.push((
-            state.scope(),
-            state.access_epoch,
-            keys.scope_access.clone_identity(),
-        ));
+        // Only the signed history removes a device, never the word of a
+        // service.
+        if removed(&history, state.device()) {
+            return Err(removed_error());
+        }
+        if epoch::follow(
+            store.as_ref(),
+            &mut state,
+            &keys.device_unwrap,
+            &archive,
+            &history,
+        )? {
+            keys = state.keys()?;
+        }
+        let keyring = epoch::keyring(state.scope(), state.access_epoch, &keys);
         let (catalog, stop) = match before {
             Some(b) => archive.catalog_after(&history, &keyring, &b.catalog, &b.head().1),
             None => archive.catalog(&history, &keyring, None),
@@ -392,12 +441,49 @@ impl Session {
             staged,
             continuation,
             Vec::new(),
+            None,
         )
     }
 
     /// Signs the authority changes with the owner key and commits them in
     /// one revision on the current head. Only an owner device can.
     pub fn commit_authority(&mut self, changes: Vec<AuthorityChange>) -> Result<u64> {
+        self.commit_changes(changes, None)
+    }
+
+    /// Commits authority changes in the first revision of a new access
+    /// epoch. The new keys reach every remaining device, this one included,
+    /// before the revision that needs them.
+    pub(crate) fn commit_rotation(
+        &mut self,
+        changes: Vec<AuthorityChange>,
+        remaining: &[(Id, crypto::Recipient)],
+    ) -> Result<u64> {
+        let new = epoch::next(self.state.access_epoch);
+        let mut held: Vec<(u64, &crypto::Identity)> = self
+            .keys
+            .earlier
+            .iter()
+            .map(|k| (k.access_epoch, &k.scope_access))
+            .collect();
+        held.push((self.state.access_epoch, &self.keys.scope_access));
+        let envelopes: Vec<DeviceEnvelope> = remaining
+            .iter()
+            .map(|(grant_id, device)| DeviceEnvelope {
+                grant_id: *grant_id,
+                access_epoch: new.access_epoch,
+                envelope: epoch::seal(&new.scope_access, &held, device),
+            })
+            .collect();
+        self.store.put_envelopes(self.state.vault(), &envelopes)?;
+        self.commit_changes(changes, Some(new))
+    }
+
+    fn commit_changes(
+        &mut self,
+        changes: Vec<AuthorityChange>,
+        rotation: Option<EpochKeys>,
+    ) -> Result<u64> {
         let owner = self.keys.owner.as_ref().ok_or_else(|| {
             ArchiveError::auth("only an owner device signs grants and revocations")
         })?;
@@ -406,9 +492,10 @@ impl Session {
             .map(|c| SignedAuthority::sign(c, owner))
             .collect();
         let (number, digest) = self.head();
-        self.commit_full(number, digest, Vec::new(), &[], None, authority)
+        self.commit_full(number, digest, Vec::new(), &[], None, authority, rotation)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_full(
         &mut self,
         predecessor_number: u64,
@@ -417,6 +504,7 @@ impl Session {
         staged: &[StagedVersion],
         continuation: Option<Continuation>,
         authority: Vec<SignedAuthority>,
+        rotation: Option<EpochKeys>,
     ) -> Result<u64> {
         let vault = self.state.vault();
         // The service cannot see operations, and every reader refuses a
@@ -459,8 +547,13 @@ impl Session {
             &reservation,
             &self.keys.device,
             self.state.device(),
-        );
+            rotation.as_ref(),
+        )?;
         self.store.publish(vault, &reservation, &bytes)?;
+        if let Some(new) = &rotation {
+            self.state.rotate_to(new);
+            self.keys = self.state.keys()?;
+        }
         self.reload()?;
         Ok(predecessor_number + 1)
     }
@@ -488,7 +581,9 @@ impl Session {
             &Reservation::local(),
             signer,
             signer_device,
+            None,
         )
+        .expect("a revision without a rotation always builds")
     }
 
     /// Builds and signs a revision for a reservation.
@@ -504,7 +599,8 @@ impl Session {
         reservation: &Reservation,
         signer: &SigningKey,
         signer_device: Id,
-    ) -> Vec<u8> {
+        rotation: Option<&EpochKeys>,
+    ) -> Result<Vec<u8>> {
         let mut manifest_digests: Vec<Digest> = Vec::new();
         for d in operations
             .iter()
@@ -519,7 +615,24 @@ impl Session {
             operations,
             storage_roots: Vec::new(),
         };
-        Revision {
+        let (access_epoch, catalog, catalog_keys) = match rotation {
+            Some(new) => (
+                new.access_epoch,
+                new.catalog.recipient(),
+                epoch::catalog_envelopes(
+                    new,
+                    self.state.scope(),
+                    self.state.recovery_epoch,
+                    &crypto::Recipient::parse(&self.state.recovery_recipient)?,
+                ),
+            ),
+            None => (
+                self.state.access_epoch,
+                self.keys.catalog.recipient(),
+                Vec::new(),
+            ),
+        };
+        Ok(Revision {
             vault_id: self.state.vault(),
             revision_id: Id::random(),
             number: predecessor_number + 1,
@@ -528,16 +641,16 @@ impl Session {
             reservation_id: reservation.reservation_id,
             signer_device,
             scope_id: self.state.scope(),
-            access_epoch: self.state.access_epoch,
+            access_epoch,
             recovery_epoch: self.state.recovery_epoch,
             manifest_digests,
             authority,
-            catalog_keys: Vec::new(),
+            catalog_keys,
             continuation,
             created_at: (self.clock)(),
-            body: crypto::seal(&body.encode(), &[&self.keys.catalog.recipient()]),
+            body: crypto::seal(&body.encode(), &[&catalog]),
         }
-        .seal(signer)
+        .seal(signer))
     }
 
     /// Reads the store again and verifies the new head.

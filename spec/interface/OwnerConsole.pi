@@ -15,8 +15,8 @@ export anchor OwnerConsole extends Surface:
     sections:
         accounts: Accounts and quotas.
         storage:
-            @{StorageTargets} with health, capacity, capability report and
-            credential state, and @{Placement} rules.
+            @{StorageTargets} with their health and credential state, and
+            @{Placement} rules.
         backups: Backup destinations and their coverage and lag.
         workers: Job queues and lease states by opaque identifier.
         recovery:
@@ -28,7 +28,6 @@ export anchor OwnerConsole extends Surface:
             Metrics and failed transfers by opaque identifier, as
             @{Observability} allows.
     rules:
-        - Capability warnings show before direct transfers are enabled.
         - The console never shows a name, path, preview or plaintext digest,
             because the service has none.
     states:

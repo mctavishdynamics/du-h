@@ -10,14 +10,13 @@ A signed-in account with the administrator role opens it in the web client.
 
 ## Rules
 
-- Capability warnings show before direct transfers are enabled.
 - The console never shows a name, path, preview or plaintext digest, because the service has none.
 
 ## Sections
 
 ```
 accounts: Accounts and quotas.
-storage: [StorageTargets](../storage/StorageTargets.md#storage-targets) with health, capacity, capability report and credential state, and [Placement](../storage/Placement.md#placement) rules.
+storage: [StorageTargets](../storage/StorageTargets.md#storage-targets) with their health and credential state, and [Placement](../storage/Placement.md#placement) rules.
 backups: Backup destinations and their coverage and lag.
 workers: Job queues and lease states by opaque identifier.
 recovery: Pending export and independent coverage per vault, by revision.

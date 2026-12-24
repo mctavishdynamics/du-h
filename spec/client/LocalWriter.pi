@@ -40,9 +40,9 @@ export anchor LocalWriter:
         - A device keeps its own state: `create` refuses when the state file
             exists.
     interface:
-        - The commands are `create`, `verify-kit`, `status`, `ls`, `upload`,
-            `mkdir`, `rename`, `mv`, `trash`, `restore-trash`, `restore-version`
-            and `checkpoint`.
+        - The commands are `create`, `export-kit`, `verify-kit`, `status`, `ls`,
+            `upload`, `mkdir`, `rename`, `mv`, `trash`, `restore-trash`,
+            `restore-version` and `checkpoint`.
         - Every command takes the options `--store` for the directory of
             @{LocalStore}, `--state` for the file of the device state and
             `--unlock-file` for a file whose first line is the unlock
@@ -53,6 +53,8 @@ export anchor LocalWriter:
             kit, an optional `--label` for the device, which is `first device`
             unless the owner gives another, and an optional
             `--kit-passphrase-file` for a protected kit.
+        - `export-kit` takes `--kit-out` and writes the kept kit again, to a new
+            file. It works until a kit was tested, and says so afterwards.
         - `verify-kit` takes `--kit` and an optional `--kit-passphrase-file`. A
             protected kit without that file asks for its passphrase on the
             terminal.
@@ -97,8 +99,10 @@ export anchor LocalWriter:
         - It writes the recovery kit of @{RecoveryKit} to the file that the
             owner names, newly and never over another file, with or without the
             passphrase that the owner gives, and reports the vault and its first
-            revision. It recommends two copies in separate places and warns when
-            the kit file is on the same file system as the state of the device.
+            revision. The state of the device keeps the kit sealed until it is
+            tested, and the successful test deletes it. It recommends two copies
+            in separate places and warns when the kit file is on the same file
+            system as the state of the device.
         - It says, as @{FormatQualification} requires, that the protocol has not
             had its external review and that another copy of irreplaceable files
             must be kept.

@@ -7,27 +7,40 @@ export anchor ProtocolConventions:
         The rules shared by every network operation between clients and the
         service, so that independently built clients and services agree.
     transport:
-        - HTTPS only, with TLS verification on.
+        - HTTPS only, with TLS verification on. A native client refuses a
+            service address that is not an https address and says so. An http
+            address is allowed for the loopback interface alone.
         - A client follows no redirect, so that the account session never goes
             to another host.
         - Control messages are JSON; ciphertext bodies are raw bytes.
         - Operations live under a versioned path prefix, starting with v1. The
-            service publishes a machine-readable schema of each protocol
-            version, and conformance tests of clients run against it.
+            version request names the protocol versions that the service speaks.
+            The wire types that the client and the service share are the
+            contract of version 1; there is no separate schema.
     authentication:
-        - Every request carries an account session as @{AccessControl}
-            describes.
+        - Every operation of the catalog, transfer, device and job protocols
+            carries an account session as @{AccessControl} describes.
+        - A few requests belong to no operation and carry no session: the
+            version request, the health request, the page of the web client with
+            its program files, and the steps of the web sign-in. The health
+            request names each storage target by its identifier and says whether
+            it answers.
         - A request that acts for a device also carries a device signature over
             the method, the path, the digest of the body and a fresh nonce, so a
             stolen session alone cannot act as a device. @{ProtocolMessages}
             states all that the signature binds.
     idempotency:
-        - Every state-changing request carries the operation identifier of its
-            logical operation, created once before the first attempt, and an
-            attempt identifier where attempts differ.
-        - A repeated request with the same identifiers returns the original
-            result. The same identifiers with different content return a
-            conflict.
+        - A state-changing request carries the operation identifier of its
+            logical operation, created once before the first attempt, where that
+            operation has no other identity.
+        - The other requests settle a repeat by their own identity, such as the
+            job key, the digest of a plan or a record, the lease epoch or the
+            pairing request.
+        - A repeated request does nothing twice and answers the state that its
+            operation has now, which may be later than the state of the first
+            answer. The same identifiers with different content return a
+            conflict. A repeat of a result that was already published answers
+            stale.
         - An unknown outcome after a timeout is resolved by a status query of
             the operation, never by sending other content.
     retries:
@@ -42,16 +55,22 @@ export anchor ProtocolConventions:
             length or integrity failure, is never repeated.
     errors:
         Errors use problem details with a stable machine code, a message for
-        people, and a retry-after time where retrying helps. Codes are listed
-        with each operation.
+        people, and a retry-after time where retrying helps. Every refusal has
+        this form, also for an unknown path, a method that a path does not serve
+        and a body over its bound. Codes are listed with each operation.
     versioning:
-        - A client sends the protocol versions it supports; the service answers
-            with the one it chose or with unsupported version and the minimum
-            version it needs.
+        - A client sends the protocol versions it supports. The path prefix
+            names the version of an answer. A request that names no version that
+            the service speaks is refused with unsupportedVersion and the
+            minimum version it needs, and a request that names no version at all
+            is served the version of the prefix.
         - A service supports the previous protocol version for at least one
             release after a new one ships.
     limits:
-        - Every list is paginated by an opaque cursor.
+        - A long list comes in pages, and each page names its next position by a
+            value of the data, such as the next revision number, the next
+            segment index or the last job. The devices, the pending pairings and
+            the deletion plans of a vault come whole in one answer.
         - Request bodies are bounded before reading; a segment body is at most
             the maximum segment size plus the container overhead.
         - A client bounds the answer body that it reads, and refuses an answer

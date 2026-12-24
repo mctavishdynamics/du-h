@@ -2,25 +2,19 @@
 
 ## Description
 
-The operations that move ciphertext between clients and storage, on the relay and direct routes of [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes), under [ProtocolConventions](./ProtocolConventions.md#protocol-conventions).
+The operations that move ciphertext between clients and storage, on the routes of [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes), under [ProtocolConventions](./ProtocolConventions.md#protocol-conventions).
 
 ## Operations
 
 ```
 startUpload:
-  needs: Operation identifier, vault, geometry with the largest ciphertext lengths, routing instruction.
+  needs: Operation identifier, vault, geometry with the largest ciphertext lengths, routing instruction. In v1 the instruction names the relay.
   returns: The [UploadSession](../transfer/UploadSession.md#upload-session), new or existing.
-  errors: quotaExceeded, targetUnavailable, grantDenied, operationConflict.
+  errors: quotaExceeded, targetUnavailable for a route other than the relay, grantDenied, operationConflict.
 putSegment:
-  needs: Session, segment index, attempt and object identifiers, ciphertext length and digest, and the bytes on the relay.
+  needs: Session, segment index, attempt and object identifiers, ciphertext length and digest, and the bytes.
   returns: The receipt after durable verification.
   errors: lengthMismatch, digestMismatch, conflictingBytes, sessionFenced, notCiphertext, attemptRetired, targetUnavailable.
-requestWriteGrant:
-  needs: Session, segment index, attempt and object identifiers, length and checksum.
-  returns: A grant for one staging key, with its expiry.
-confirmDirect:
-  needs: Session, segment index and attempt identifier.
-  returns: The receipt after the service verified and promoted the bytes.
 queryReceipts:
   needs: Session and cursor.
   returns: Confirmed segments and pages of missing ranges.
@@ -32,17 +26,15 @@ cancelUpload:
   needs: Session and operation identifier.
   returns: Fenced, once outstanding writes settled.
 readRange:
-  needs: Version, object identifier, provider version pin and a byte range.
-  returns: Ciphertext with 206, or 416 for an invalid range.
-  errors: invalidRange, notFound, objectMissing, targetUnavailable.
-requestReadGrant:
-  needs: Version, object identifier and range.
-  returns: A read grant for that object, with its expiry.
+  needs: Version, object identifier, an optional replica number and an optional byte range.
+  returns: The whole object with 200, or the range with 206, or 416 for an invalid range. The replica number counts from 0 in the order in which the service tries its targets, and the answer then comes from that holder alone. Without a number the service answers from the first target that has the object.
+  errors: invalidRange, notFound, also for a replica number past the last holder, objectMissing, targetUnavailable.
 ```
 
 ## Rules
 
 - A late putSegment of a retired attempt is rejected and never replaces the receipt of the winner.
-- An expired grant is renewed without a new session; the session keeps its identity.
+- The clients of v1 read whole objects and seek in the bytes that they verified. The range stays for a reader that needs it.
 - startUpload, putSegment, queryReceipts, putManifest and cancelUpload need a current grant of the device with contribute; readRange needs read. A device whose grant does not hold the capability is refused with grantDenied, and a request on a session of another device is not found.
 - readRange serves only an object that a visible version of the vault names.
+- The write grants, the read grants and the confirmation of a direct segment belong to the direct route, which v1 does not have. [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes) states what they must keep when it is built.

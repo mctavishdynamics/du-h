@@ -15,7 +15,7 @@ use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, GetRange, ObjectStore, PutMode, PutOptions, PutPayload};
 
-use crate::config::Target;
+use crate::config::{Secret, Target};
 
 /// What a storage operation failed with.
 #[derive(Debug)]
@@ -86,8 +86,9 @@ pub trait StorageAdapter: Send + Sync {
         after: Option<&str>,
         page: usize,
     ) -> StorageResult<Vec<String>>;
-    /// Deletes one object at one locator and version, only for an executed
-    /// deletion plan.
+    /// Deletes one object at one locator and version: for an executed
+    /// deletion plan, the cleanup of staging, a dropped derivative or the
+    /// check of the target. Nothing else uses the identity that deletes.
     async fn delete_exact_replica(&self, key: &str, version: Option<&str>) -> StorageResult<()>;
 }
 
@@ -118,24 +119,42 @@ pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
             prefix,
             access_key,
             secret_key,
+            delete_access_key,
+            delete_secret_key,
             conditional_writes,
             ..
         } => {
-            let store = AmazonS3Builder::new()
-                .with_endpoint(endpoint)
-                .with_region(region)
-                .with_bucket_name(bucket)
-                .with_access_key_id(access_key.value()?)
-                .with_secret_access_key(secret_key.value()?)
-                .with_allow_http(endpoint.starts_with("http://"))
-                .with_virtual_hosted_style_request(false)
-                .build()
-                .map_err(|e| format!("target {id}: {e}"))?;
+            let client =
+                |access: &Secret, secret: &Secret| -> Result<Arc<dyn ObjectStore>, String> {
+                    let store = AmazonS3Builder::new()
+                        .with_endpoint(endpoint)
+                        .with_region(region)
+                        .with_bucket_name(bucket)
+                        .with_access_key_id(access.value()?)
+                        .with_secret_access_key(secret.value()?)
+                        .with_allow_http(endpoint.starts_with("http://"))
+                        .with_virtual_hosted_style_request(false)
+                        .build()
+                        .map_err(|e| format!("target {id}: {e}"))?;
+                    Ok(Arc::new(store))
+                };
+            let store = client(access_key, secret_key)?;
+            let deleter = match (delete_access_key, delete_secret_key) {
+                (Some(access), Some(secret)) => client(access, secret)?,
+                _ => {
+                    tracing::info!(
+                        "target {id} has no credentials of its own for deletions; \
+                         the ordinary ones delete too"
+                    );
+                    store.clone()
+                }
+            };
             Ok(Arc::new(S3Target {
                 id: id.clone(),
                 location: format!("s3://{bucket}/{prefix}"),
                 prefix: prefix.trim_matches('/').to_string(),
-                store: Arc::new(store),
+                store,
+                deleter,
                 conditional_writes: *conditional_writes,
             }))
         }
@@ -375,6 +394,8 @@ pub struct S3Target {
     location: String,
     prefix: String,
     store: Arc<dyn ObjectStore>,
+    /// The client that deletes, with its own identity where one is set.
+    deleter: Arc<dyn ObjectStore>,
     conditional_writes: bool,
 }
 
@@ -545,7 +566,7 @@ impl StorageAdapter for S3Target {
     }
 
     async fn delete_exact_replica(&self, key: &str, _version: Option<&str>) -> StorageResult<()> {
-        self.store
+        self.deleter
             .delete(&self.path(key)?)
             .await
             .map_err(Self::failed)

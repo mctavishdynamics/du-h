@@ -15,7 +15,9 @@ and these, which stay yours:
   Keep a copy of `pocket-id-key`: Pocket ID cannot read its data without it.
   For S3 targets also `s3-access-key` and `s3-secret-key`, with
   `S3_ACCESS_KEY_FILE=./secrets/s3-access-key` and
-  `S3_SECRET_KEY_FILE=./secrets/s3-secret-key` in `.env`.
+  `S3_SECRET_KEY_FILE=./secrets/s3-secret-key` in `.env`. A second identity that only
+  deletes comes the same way, as `S3_DELETE_ACCESS_KEY_FILE` and
+  `S3_DELETE_SECRET_KEY_FILE`; [Copies](../README.md#copies) says what it is for.
 - `Caddyfile`: the two sites for the proxy, with the limits that uploads need.
 
 Pocket ID lets its first visitor become its administrator. Make that account, for example

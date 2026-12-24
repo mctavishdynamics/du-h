@@ -101,12 +101,12 @@ const SEES = [
 
 type Step = "choose" | "sees" | "pass" | "kit" | "test" | "join" | "joinpass";
 
-export function Setup(p: { at?: Step }) {
+export function Setup(p: { at?: Step; said?: string }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
   const [name, setName] = createSignal("My files");
   const [label, setLabel] = createSignal(guess());
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [error, setError] = createSignal(p.said ?? "");
   const [saved, setSaved] = createSignal("");
   const [kitPass, setKitPass] = createSignal("");
   const [protect, setProtect] = createSignal(false);
@@ -426,7 +426,7 @@ export function Launch() {
         </Card>
       </Match>
       <Match when={phase() === "setup"}>
-        <Setup />
+        <Setup said={problem()} />
       </Match>
       <Match when={phase() === "kit"}>
         <Setup at="kit" />

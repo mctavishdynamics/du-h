@@ -50,7 +50,8 @@ export anchor Drive:
         reader: @{RecoveryReader}
     communication:
         - Clients and the headless client talk to the service over HTTPS, and to
-            storage only through ciphertext grants or the relay.
+            storage only through the relay. Ciphertext grants belong to a direct
+            route that v1 does not have.
         - The desktop GUI and CLI talk to their daemon over local IPC.
         - The reader talks to nothing but storage.
         - All parts live in one repository and share the Rust client core.
@@ -76,8 +77,7 @@ export anchor Drive:
             Apache object_store, private S3-compatible targets and server-local
             files, Hetzner first
         processing:
-            libvips and FFmpeg on native endpoints, browser media APIs where
-            supported
+            FFmpeg on native endpoints, browser media APIs where supported
         integrity:
             BLAKE3 on clients, authenticated encryption and signatures from
             maintained libraries

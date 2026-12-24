@@ -18,7 +18,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 ## Browser Device
 
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
-- Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback.
+- Beside the sealed state, the browser keeps the last verified head and the state of an unfinished upload, signed by the device and sealed for its unwrapping key. Nobody else can read or make them, so a service that shows an older history after a reload is a rollback. They stay readable when the access epoch rotates.
 - The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again. The page asks for the passphrase twice when it sets or changes it, and refuses a new one shorter than 10 characters.
 - On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time.
 - Browser storage that the browser evicts loses the device. Nothing else is lost, because no browser holds the only copy of a key.
@@ -26,13 +26,13 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 ## Lock Effects
 
 - Lock evicts decrypted keys, decoded previews, decrypted catalog pages and search indexes from memory, and deletes decrypted temporary files that the client created.
-- Work that needs plaintext or keys pauses in the locked transfer state and resumes after unlock. Ciphertext-only work, such as receipt queries, continues.
-- With background transfers enabled explicitly, the desktop daemon keeps a limited unlock: the version keys and source access of transfers already queued. It cannot browse, decrypt names for display, sign grants or start new transfers while locked.
+- Every transfer and job pauses in the locked transfer state and resumes after unlock. Nothing goes on while the device is locked.
 
 ## Distinctions
 
 ```
 lock: Keys leave memory; the device stays enrolled and signed in.
 signOut: The account session ends; keys stay protected on the device.
-removeDevice: The owner revokes the grant and the device deletes its keys and caches.
+removeDevice: An owner device revokes the grant in the list of devices. The removed device then deletes its keys and caches as [Revocation](./Revocation.md#revocation) states.
+forgetBrowser: A browser deletes its own keys, saved uploads and cached previews. Its grant stays until an owner device removes it, and the browser says so.
 ```

@@ -38,7 +38,8 @@ export anchor ServiceConfiguration:
                 the primary target of objects.
             - Each target is a directory on the server with its root directory,
                 or an S3-compatible bucket with its endpoint, region, bucket, an
-                optional prefix and its credentials.
+                optional prefix, its credentials and optional separate
+                credentials for deletions.
             - A target is marked as a replica when it never counts as a recovery
                 root of publication, as @{Replication} states.
             - An S3-compatible target states whether its provider refuses a
@@ -83,9 +84,9 @@ export anchor ServiceConfiguration:
         - A secret is the content of a secret file that the configuration names,
             or a value written in the file itself for a development deployment.
             Whitespace around the content of a secret file does not count.
-        - The connection string of the database, the credentials of the storage
-            targets, the client secret of the web client and the address of the
-            alerts are secrets.
+        - The connection string of the database, the credentials and deletion
+            credentials of the storage targets, the client secret of the web
+            client and the address of the alerts are secrets.
     rules:
         - The service refuses to start when the configuration names no storage
             target, when the first target is marked as a replica, or when two

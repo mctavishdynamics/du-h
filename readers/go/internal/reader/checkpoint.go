@@ -11,7 +11,7 @@ import (
 
 // Checkpoint is a decoded head checkpoint (section 11).
 type Checkpoint struct {
-	Where   string
+	Vault   wire.ID
 	Number  uint64
 	Digest  wire.Digest
 	Time    uint64
@@ -32,8 +32,7 @@ func parseCheckpoint(rec *wire.Record) (*Checkpoint, error) {
 	}
 	c := &Checkpoint{}
 	var e1, e2, e3, e4, e5 error
-	var vid wire.ID
-	vid, e1 = body.ID(1)
+	c.Vault, e1 = body.ID(1)
 	c.Number, e2 = body.U64(2)
 	c.Digest, e3 = body.Digest(3)
 	c.Time, e4 = body.U64(4)
@@ -41,104 +40,120 @@ func parseCheckpoint(rec *wire.Record) (*Checkpoint, error) {
 	if err := errors.Join(e1, e2, e3, e4, e5); err != nil {
 		return nil, err
 	}
-	_ = vid
 	return c, nil
 }
 
-// CheckFreshness evaluates every checkpoint, the saved one given with
-// --checkpoint and those in the records area, against the selected head,
-// and states the freshness basis.
+// CheckFreshness judges the checkpoint that the owner gave with --checkpoint
+// and states the freshness basis. A checkpoint record that a source holds is
+// only counted: whoever controls the source chose to show it, so it supports
+// no claim and causes no finding.
 func (a *Archive) CheckFreshness(h *History, savedPath string) {
-	type cand struct {
-		rec   *wire.Record
-		where string
-	}
-	var cands []cand
 	if savedPath != "" {
-		raw, err := os.ReadFile(savedPath)
-		if err != nil {
-			a.Report.Add(Usage, "cannot read the checkpoint file: %v", err)
-		} else if rec, err := wire.ParseRecord(raw); err != nil {
-			a.Report.AddErr(recordFail(err, "the checkpoint file"))
+		a.checkSaved(h, savedPath)
+	}
+}
+
+func (a *Archive) checkSaved(h *History, savedPath string) {
+	raw, err := os.ReadFile(savedPath)
+	if err != nil {
+		a.Report.Add(Usage, "cannot read the checkpoint file: %v", err)
+		return
+	}
+	rec, err := wire.ParseRecord(raw)
+	if err != nil {
+		a.Report.AddErr(recordFail(err, "the checkpoint file"))
+		return
+	}
+	where := "saved checkpoint " + savedPath
+	cp, err := a.judgeCheckpoint(h, rec, where)
+	if err != nil {
+		var u *wire.UnsupportedError
+		if errors.As(err, &u) {
+			a.Report.Add(Unsupported, "%v", err)
 		} else {
-			cands = append(cands, cand{rec, "saved checkpoint " + savedPath})
+			a.Report.AddErr(err)
 		}
+		return
 	}
-	for _, st := range a.RecordsOfType(wire.TypeCheckpoint) {
-		cands = append(cands, cand{st.Rec, fmt.Sprintf("checkpoint record %x", st.Rec.Digest[:8])})
+	if cp == nil || h.Selected == nil {
+		return
 	}
-	var head *Revision
+	head, au := h.Selected, h.Selected.Auth
+	if !au.HasPolicy || au.PolicyT == 0 || uint64(cp.Cosigns) < au.PolicyT {
+		h.Checkpoint = append(h.Checkpoint, fmt.Sprintf("%s at revision %d has %d witness cosignatures, fewer than the threshold: freshness unverified", where, cp.Number, cp.Cosigns))
+		return
+	}
+	s := fmt.Sprintf("verified current as of revision %d, cosigned by %d of %d at %s", cp.Number, cp.Cosigns, len(au.Witnesses), unixText(cp.Time))
+	if cp.Number < head.Number {
+		s += fmt.Sprintf("; revisions %d to %d after it: freshness unverified", cp.Number+1, head.Number)
+	} else {
+		h.Fresh = true
+	}
+	h.Checkpoint = append(h.Checkpoint, s)
+}
+
+// judgeCheckpoint verifies a checkpoint against the selected head, or at a
+// fork against the heads that remain. It returns nil without an error when no
+// revision verifies, so that nothing can judge the checkpoint.
+func (a *Archive) judgeCheckpoint(h *History, rec *wire.Record, where string) (*Checkpoint, error) {
+	cp, err := parseCheckpoint(rec)
+	if err != nil {
+		var u *wire.UnsupportedError
+		if errors.As(err, &u) {
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+		return nil, Fail(DamagedCiphertext, "%s is damaged: %v", where, err)
+	}
+	if !rec.VerifySig(0) {
+		return nil, Fail(DamagedCiphertext, "%s does not verify: its first signature is not valid", where)
+	}
+	if cp.Vault != a.Boot.VaultID {
+		return nil, Fail(Conflicting, "%s names another vault %x", where, cp.Vault)
+	}
+	heads := h.Remaining
 	if h.Selected != nil {
-		head = h.Selected
+		heads = []*Revision{h.Selected}
 	}
-	best := ""
-	for _, c := range cands {
-		cp, err := parseCheckpoint(c.rec)
-		if err != nil {
-			var u *wire.UnsupportedError
-			if errors.As(err, &u) {
-				a.Report.Add(Unsupported, "%s: %v", c.where, err)
-			} else {
-				a.Notes = append(a.Notes, fmt.Sprintf("%s is invalid and ignored: %v", c.where, err))
+	if len(heads) == 0 {
+		return nil, nil
+	}
+	// The signer and the witnesses are judged under the authority of the
+	// verified head.
+	var top uint64
+	owner, held := false, false
+	for _, hd := range heads {
+		if hd.Number > top {
+			top = hd.Number
+		}
+		if hd.Auth.SignerCaps(cp.Device, rec.Sigs[0].Key, hd.Number, cp.Time)&CapManage != 0 {
+			owner = true
+		}
+		for r := hd; r != nil; r = r.Parent {
+			if r.Number == cp.Number && r.Digest == cp.Digest {
+				held = true
 			}
-			continue
 		}
-		body, _ := wire.ParseBody(c.rec.Body)
-		vid, _ := body.ID(1)
-		if vid != a.Boot.VaultID {
-			a.Notes = append(a.Notes, fmt.Sprintf("%s names another vault and is ignored", c.where))
-			continue
-		}
-		if head == nil {
-			// Without a selected history the checkpoint can still show a gap.
-			if cp.Number > h.MaxNumber {
-				a.Report.Add(MissingRevision, "%s names revision %d above the highest verified head %d: the sources lag or replay an old head", c.where, cp.Number, h.MaxNumber)
-			}
-			continue
-		}
-		au := head.Auth
-		if len(c.rec.Sigs) == 0 || au.SignerCaps(cp.Device, c.rec.Sigs[0].Key, head.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
-			a.Notes = append(a.Notes, fmt.Sprintf("%s is not signed by an owner device of this history and is ignored", c.where))
-			continue
-		}
+	}
+	if !owner {
+		return nil, Fail(DamagedCiphertext, "%s does not verify: it is not signed by an owner device of this history", where)
+	}
+	if cp.Number > top {
+		return nil, Fail(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", where, cp.Number, unixText(cp.Time), top)
+	}
+	if !held {
+		return nil, Fail(Conflicting, "%s names revision %d with a digest that the history does not have", where, cp.Number)
+	}
+	if h.Selected != nil {
 		seen := map[wire.Digest]bool{}
-		for i := 1; i < len(c.rec.Sigs); i++ {
-			k := c.rec.Sigs[i].Key
-			if au.isWitness(k) && !seen[k] && c.rec.VerifySig(i) {
+		for i := 1; i < len(rec.Sigs); i++ {
+			k := rec.Sigs[i].Key
+			if h.Selected.Auth.isWitness(k) && !seen[k] && rec.VerifySig(i) {
 				seen[k] = true
 				cp.Cosigns++
 			}
 		}
-		if cp.Number > head.Number {
-			a.Report.Add(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", c.where, cp.Number, unixText(cp.Time), head.Number)
-			continue
-		}
-		var at *Revision
-		for _, r := range h.Chain {
-			if r.Number == cp.Number {
-				at = r
-			}
-		}
-		if at == nil || at.Digest != cp.Digest {
-			a.Report.Add(Conflicting, "%s names revision %d with a digest that the selected history does not have", c.where, cp.Number)
-			continue
-		}
-		n := len(au.Witnesses)
-		if au.HasPolicy && au.PolicyT > 0 && uint64(cp.Cosigns) >= au.PolicyT {
-			s := fmt.Sprintf("verified current as of revision %d, cosigned by %d of %d at %s", cp.Number, cp.Cosigns, n, unixText(cp.Time))
-			if cp.Number < head.Number {
-				s += fmt.Sprintf("; revisions %d to %d after it: freshness unverified", cp.Number+1, head.Number)
-			} else {
-				h.Fresh = true
-			}
-			best = s
-		} else if best == "" {
-			best = fmt.Sprintf("%s at revision %d has %d witness cosignatures, fewer than the threshold: freshness unverified", c.where, cp.Number, cp.Cosigns)
-		}
 	}
-	if best != "" {
-		h.Checkpoint = append(h.Checkpoint, best)
-	}
+	return cp, nil
 }
 
 func unixText(s uint64) string {

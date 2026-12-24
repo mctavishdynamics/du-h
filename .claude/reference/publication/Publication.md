@@ -12,7 +12,7 @@ staged:
   advancedBy: The uploading client.
   meaning: Nothing is visible and nothing is a restore point.
 reserved:
-  record: A reservation row in PostgreSQL with the vault, the predecessor revision and its digest, the expected current versions, the referenced version identifiers, the operation, the device that asked and a short lifetime.
+  record: A reservation row in PostgreSQL with the vault, the predecessor revision and its digest, the referenced version identifiers, the operation, the device that asked and a short lifetime.
   advancedBy: The service, at the request of a writer that authenticated the current head. One reservation per vault is active at a time.
   meaning: The writer may sign. Data transfer never happens inside a reservation.
 authorized:
@@ -24,11 +24,11 @@ accepted:
   advancedBy: The service.
   meaning: Retries now finish this operation. No later change can pass an unresolved predecessor.
 exported:
-  record: The exact accepted bytes in every recovery root, read back and checked to bind the manifest, the required objects and the recovery envelopes.
+  record: The exact accepted bytes in every recovery root, read back and compared with their digest, after the exporter found every manifest that the revision names stored. The objects were checked against their receipts at the reservation, and the recovery envelopes travel inside the signed bytes.
   advancedBy: The exporter of the service, fenced by a lease epoch.
   meaning: The revision is authoritative for offline recovery.
 visible:
-  record: The advanced online index, the version marked visible and a durable receipt, with media and replica jobs queued.
+  record: The advanced online index, the version marked visible and a durable receipt. Replication follows from the visible head and needs no job, and a client creates the jobs of derivatives.
   advancedBy: The service.
   meaning: Duplicate calls return the same receipt; the client checks the exported record and its predecessor.
 ```

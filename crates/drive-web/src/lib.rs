@@ -199,6 +199,7 @@ fn kind(k: ErrorKind) -> &'static str {
         ErrorKind::Access => "access",
         ErrorKind::Missing => "missing",
         ErrorKind::Invalid => "invalid",
+        ErrorKind::Removed => "removed",
     }
 }
 
@@ -257,9 +258,12 @@ fn session(web: &mut Option<Web>) -> Result<&mut Session> {
 }
 
 fn tune(s: &mut Session, req: &Value) {
-    if let Some(n) = req["segmentBytes"].as_u64() {
-        s.segment_bytes = (n as usize).clamp(1, drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
-    }
+    // A page holds several segments in memory at once, so it can only
+    // choose a smaller size than the default of a browser.
+    let n = req["segmentBytes"]
+        .as_u64()
+        .map_or(usize::MAX, |n| n as usize);
+    s.segment_bytes = n.clamp(1, connected::SEGMENT_BYTES);
     if let Some(n) = req["windowBytes"].as_u64() {
         s.window_bytes = n.max(1);
     }
@@ -566,8 +570,10 @@ fn read(req: &Value) -> Result<Value> {
     let kit = match parse_kit(text(req, "kit")?, secret(req, "passphrase")) {
         Ok(k) => k,
         Err(e) => {
-            // A kit that does not parse or unlock is a wrong key.
+            // A kit of a newer format needs a newer reader. Any other kit
+            // that does not parse or unlock is a wrong key.
             let f = match e.kind {
+                ErrorKind::Unsupported => Finding::UnsupportedFormat,
                 ErrorKind::Access => Finding::InsufficientAccess,
                 _ => Finding::WrongKey,
             };

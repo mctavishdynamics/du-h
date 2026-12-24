@@ -37,8 +37,13 @@ export anchor JobProtocol:
                 Job, lease epoch, one or more sidecars, and the digests of the
                 pieces that the result names.
             returns:
-                Published, or stale when the lease, the recipe, the source
-                version or the device grant no longer allows it.
+                Published, or stale when the lease or the state of the job no
+                longer allows it.
+            errors:
+                grantDenied when the device or the signer of a sidecar does not
+                hold derive; bindingMismatch when a sidecar names another vault,
+                signer or job, or a source version and manifest digest that the
+                service does not store; signatureInvalid.
         failJob:
             needs: Job, lease epoch and an encrypted reason.
             returns:
@@ -96,6 +101,8 @@ export anchor JobProtocol:
         - A result stands even when the pieces that it does not name cannot be
             deleted; those pieces stay until a later result of the version or a
             purge deletes them.
+        - The service cannot read a recipe. A worker that does not know the
+            recipe of a job skips the job and never claims it.
         - The service marks a job failed after
             {JobProtocol.limits.attemptsBeforeFailure} failed attempts and
             offers it again before that. A failed job is never offered or

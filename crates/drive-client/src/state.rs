@@ -47,6 +47,30 @@ pub struct DeviceState {
     pub last_verified_at: u64,
     pub status: RecoveryStatus,
     pub probe_node: Option<String>,
+    /// The keys of earlier access epochs, oldest first. They open what was
+    /// written before a rotation.
+    #[serde(default)]
+    pub earlier_keys: Vec<EarlierKeys>,
+}
+
+/// The signature keeps out what others seal for the public unwrap key.
+fn own_message(data: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new([b"drive-device-own/1\0", data].concat())
+}
+
+/// The vault keys of an access epoch that has ended.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct EarlierKeys {
+    pub access_epoch: u64,
+    pub scope_access: String,
+    pub catalog_key: String,
+}
+
+/// The vault keys of one access epoch.
+pub struct EpochKeys {
+    pub access_epoch: u64,
+    pub scope_access: Identity,
+    pub catalog: Identity,
 }
 
 pub struct Keys {
@@ -57,9 +81,59 @@ pub struct Keys {
     pub device_unwrap: Identity,
     pub scope_access: Identity,
     pub catalog: Identity,
+    /// The keys of earlier access epochs, oldest first.
+    pub earlier: Vec<EpochKeys>,
+}
+
+impl Keys {
+    /// The catalog keys of every epoch, the current one first.
+    pub fn catalogs(&self) -> Vec<&Identity> {
+        std::iter::once(&self.catalog)
+            .chain(self.earlier.iter().rev().map(|k| &k.catalog))
+            .collect()
+    }
+
+    /// Seals bytes that only this device can read or make, such as its last
+    /// verified head. They stay readable when the vault keys rotate.
+    pub fn seal_own(&self, data: &[u8]) -> Vec<u8> {
+        let mut signed = Zeroizing::new(self.device.sign(&own_message(data)).to_vec());
+        signed.extend_from_slice(data);
+        crypto::seal(&signed, &[&self.device_unwrap.recipient()])
+    }
+
+    /// Opens what `seal_own` sealed. Earlier versions sealed for the
+    /// catalog key of the vault.
+    pub fn open_own(&self, sealed: &[u8], limit: usize) -> crate::Result<Zeroizing<Vec<u8>>> {
+        let Ok(plain) = crypto::open(sealed, &[&self.device_unwrap], limit + 64) else {
+            return crypto::open(sealed, &self.catalogs(), limit);
+        };
+        let (signature, data) = plain
+            .split_first_chunk::<64>()
+            .ok_or_else(|| ArchiveError::malformed("the sealed state of this device"))?;
+        crypto::verify(&self.device.public(), &own_message(data), signature)?;
+        Ok(Zeroizing::new(data.to_vec()))
+    }
+
+    /// The scope access keys of every epoch, the current one first.
+    pub fn scope_accesses(&self) -> Vec<&Identity> {
+        std::iter::once(&self.scope_access)
+            .chain(self.earlier.iter().rev().map(|k| &k.scope_access))
+            .collect()
+    }
 }
 
 impl DeviceState {
+    /// Takes the keys of a new access epoch and keeps the present ones as
+    /// the keys of an earlier epoch.
+    pub fn rotate_to(&mut self, new: &EpochKeys) {
+        self.earlier_keys.push(EarlierKeys {
+            access_epoch: self.access_epoch,
+            scope_access: std::mem::replace(&mut self.scope_access, key_text(&new.scope_access)),
+            catalog_key: std::mem::replace(&mut self.catalog_key, key_text(&new.catalog)),
+        });
+        self.access_epoch = new.access_epoch;
+    }
+
     pub fn keys(&self) -> Result<Keys, ArchiveError> {
         Ok(Keys {
             owner: if self.owner_seed.is_empty() {
@@ -71,6 +145,17 @@ impl DeviceState {
             device_unwrap: Identity::parse(&self.device_unwrap)?,
             scope_access: Identity::parse(&self.scope_access)?,
             catalog: Identity::parse(&self.catalog_key)?,
+            earlier: self
+                .earlier_keys
+                .iter()
+                .map(|k| {
+                    Ok(EpochKeys {
+                        access_epoch: k.access_epoch,
+                        scope_access: Identity::parse(&k.scope_access)?,
+                        catalog: Identity::parse(&k.catalog_key)?,
+                    })
+                })
+                .collect::<Result<_, ArchiveError>>()?,
         })
     }
 
@@ -107,6 +192,11 @@ impl DeviceState {
         serde_json::from_slice(&json)
             .map_err(|e| ArchiveError::malformed(format!("device state does not parse: {e}")))
     }
+}
+
+/// The secret text of a key, for the sealed state.
+pub(crate) fn key_text(key: &Identity) -> String {
+    age::secrecy::ExposeSecret::expose_secret(&key.secret()).to_string()
 }
 
 fn seed(text: &str) -> Result<[u8; 32], ArchiveError> {

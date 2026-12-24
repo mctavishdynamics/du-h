@@ -15,9 +15,9 @@ use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::SigningKey;
 use drive_archive::model::{Manifest, Revision};
 use drive_archive::source::Source;
-use drive_archive::{layout, ArchiveError, Digest, Id};
+use drive_archive::{layout, ArchiveError, Digest, ErrorKind, Id};
 use drive_client::media::Recipe;
-use drive_client::{Reservation, Session, Store, VersionUpload};
+use drive_client::{DeviceEnvelope, Reservation, Session, Store, VersionUpload};
 use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
@@ -30,6 +30,10 @@ pub type Result<T> = std::result::Result<T, ArchiveError>;
 
 /// The largest JSON answer: a page of base64 records.
 const JSON_LIMIT: usize = 256 << 20;
+
+/// The code of a refusal of this client: nothing was sent, because the
+/// address of the service is not encrypted.
+const INSECURE: &str = "insecureAddress";
 
 /// A problem that the service answered.
 #[derive(Debug, Clone)]
@@ -57,12 +61,13 @@ impl Failure {
                 "staleHead" | "operationConflict" | "conflictingBytes" | "bindingMismatch"
                 | "signatureInvalid" | "reservationExpired" | "missingReceipts" | "vaultExists"
                 | "sessionFenced" | "attemptRetired" | "lengthMismatch" | "digestMismatch"
-                | "notCiphertext" | "quotaExceeded" => {
+                | "notCiphertext" | "quotaExceeded" | "epochOutOfRange" | "tooManyEnvelopes" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {
                     ArchiveError::auth(format!("the service refused: {}: {}", p.code, p.title))
                 }
+                INSECURE => ArchiveError::invalid(p.title),
                 "notFound" | "objectMissing" => {
                     ArchiveError::missing(format!("the service: {}", p.title))
                 }
@@ -250,6 +255,15 @@ impl RemoteStore {
         body: &[u8],
         limit: usize,
     ) -> std::result::Result<Vec<u8>, Failure> {
+        self.http.allows(&self.base).map_err(|title| {
+            Failure::Problem(ServiceProblem {
+                status: 0,
+                code: INSECURE.into(),
+                title,
+                retry_after: None,
+                extra: Default::default(),
+            })
+        })?;
         let (url, head) = self.prepare(method, path, &Digest::of(body));
         let resp = self
             .http
@@ -377,6 +391,11 @@ impl RemoteStore {
                     )
                 })
                 .map_err(Failure::into_error)?;
+            if let Some(at) = page.revoked_at {
+                return Err(ArchiveError::auth(format!(
+                    "the service refused: grantDenied: revision {at} removed this device from the vault"
+                )));
+            }
             if let Some((n, d)) = expected.take() {
                 match page.revisions.first() {
                     Some(r) if r.number == n && Digest::of(&r.bytes).hex() == d => {}
@@ -409,6 +428,7 @@ impl RemoteStore {
             let req = wire::RecordsRequest {
                 bootstrap,
                 manifests: chunk.iter().map(Digest::hex).collect(),
+                envelopes: Vec::new(),
             };
             bootstrap = false;
             let records: wire::Records = self
@@ -466,7 +486,16 @@ impl RemoteStore {
         let Seen {
             objects, versions, ..
         } = seen;
-        Ok(RemoteSource {
+        Ok(self.source_with(vault, objects, versions))
+    }
+
+    fn source_with(
+        &self,
+        vault: Id,
+        objects: BTreeMap<String, Arc<Vec<u8>>>,
+        versions: HashMap<Id, Id>,
+    ) -> RemoteSource {
+        RemoteSource {
             name: format!("{}/vaults/{vault}", self.base),
             vault,
             objects,
@@ -485,7 +514,7 @@ impl RemoteStore {
                 backoff: self.backoff,
                 seen: Mutex::new(None),
             },
-        })
+        }
     }
 }
 
@@ -565,7 +594,6 @@ impl Store for RemoteStore {
             operation_id: operation.hex(),
             predecessor_number,
             predecessor_digest: predecessor.hex(),
-            expected_versions: Vec::new(),
             versions: versions.iter().map(Id::hex).collect(),
         };
         let reserved: wire::Reserved = self
@@ -691,6 +719,27 @@ impl RemoteStore {
         Ok(e.envelopes)
     }
 
+    /// Sends envelopes of a scope access key, each with its grant and access
+    /// epoch, for devices that hold a grant. The service adds them to those
+    /// it has and replaces none, so the same call can be repeated.
+    pub fn put_envelopes(&self, vault: Id, envelopes: &[(Id, u64, Vec<u8>)]) -> Result<()> {
+        let req = wire::PutEnvelopes {
+            envelopes: envelopes
+                .iter()
+                .map(|(grant, epoch, envelope)| wire::DeviceEnvelope {
+                    grant_id: grant.hex(),
+                    access_epoch: *epoch,
+                    envelope: envelope.clone(),
+                })
+                .collect(),
+        };
+        let path = Self::path(&format!("/vaults/{vault}/envelopes"));
+        let _: wire::EnvelopesStored = self
+            .retrying(|| self.json("POST", &path, &req))
+            .map_err(Failure::into_error)?;
+        Ok(())
+    }
+
     pub fn devices(&self, vault: Id) -> Result<Vec<wire::DeviceInfo>> {
         let d: wire::Devices = self
             .retrying(|| self.send("GET", &Self::path(&format!("/vaults/{vault}/devices")), &[]))
@@ -698,8 +747,55 @@ impl RemoteStore {
         Ok(d.devices)
     }
 
-    /// Publishes a snapshot or head checkpoint of this owner device to every
-    /// recovery root.
+    /// The exact signed bytes of every key envelope record of the vault.
+    /// The caller checks who signed each.
+    pub fn key_envelopes(&self, vault: Id) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        let mut after = String::new();
+        loop {
+            let page: wire::KeyEnvelopes = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/key-envelopes?limit=500{after}")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            if !page.digests.is_empty() {
+                let req = wire::RecordsRequest {
+                    envelopes: page.digests.clone(),
+                    ..Default::default()
+                };
+                let records: wire::Records = self
+                    .retrying(|| {
+                        self.json(
+                            "POST",
+                            &Self::path(&format!("/vaults/{vault}/records")),
+                            &req,
+                        )
+                    })
+                    .map_err(Failure::into_error)?;
+                let got: HashMap<String, Vec<u8>> = records
+                    .envelopes
+                    .into_iter()
+                    .map(|r| (Digest::of(&r.bytes).hex(), r.bytes))
+                    .collect();
+                for d in &page.digests {
+                    out.push(got.get(d).cloned().ok_or_else(|| {
+                        ArchiveError::missing(format!("the service gave no key envelope {d}"))
+                    })?);
+                }
+            }
+            match page.next {
+                Some(n) => after = format!("&after={n}"),
+                None => return Ok(out),
+            }
+        }
+    }
+
+    /// Publishes a snapshot, head checkpoint or key envelope of this owner
+    /// device to every recovery root.
     pub fn put_record(&self, vault: Id, record: &[u8]) -> Result<wire::RecordStored> {
         let body = serde_json::to_vec(&wire::PutRecord {
             record: record.to_vec(),
@@ -1012,6 +1108,53 @@ impl RemoteStore {
     pub fn source_of(&self, vault: Id) -> Result<Box<dyn Source>> {
         Ok(Box::new(self.fetch(vault)?))
     }
+
+    /// The same reader with its own type, for a caller that asks for a
+    /// certain replica of an object.
+    pub fn remote_source_of(&self, vault: Id) -> Result<RemoteSource> {
+        self.fetch(vault)
+    }
+
+    /// The bootstrap and the signed revisions alone, without manifests. The
+    /// service also gives them to a device that it refuses as removed, up to
+    /// the revision that removed it. Only a verified history that holds that
+    /// revision proves the removal; the word of the service never does.
+    pub fn history_of(&self, vault: Id) -> Result<Box<dyn Source>> {
+        let mut objects = BTreeMap::new();
+        let mut from = Some(1);
+        while let Some(n) = from {
+            let page: wire::RevisionsPage = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/revisions?from={n}&limit=500")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            for r in page.revisions {
+                objects.insert(r.key, Arc::new(r.bytes));
+            }
+            from = page.next;
+        }
+        let req = wire::RecordsRequest {
+            bootstrap: true,
+            ..Default::default()
+        };
+        let records: wire::Records = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/records")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        if let Some(b) = records.bootstrap {
+            objects.insert(b.key, Arc::new(b.bytes));
+        }
+        Ok(Box::new(self.source_with(vault, objects, HashMap::new())))
+    }
 }
 
 /// A store for one vault, which the session of the client core opens.
@@ -1049,6 +1192,33 @@ impl Store for VaultStore {
     }
     fn source(&self) -> Result<Box<dyn Source>> {
         self.remote.source_of(self.vault)
+    }
+    fn history(&self, vault: Id) -> Result<Option<Box<dyn Source>>> {
+        self.remote.history_of(vault).map(Some)
+    }
+    fn envelopes(&self, vault: Id) -> Result<Vec<DeviceEnvelope>> {
+        self.remote
+            .envelopes(vault)?
+            .into_iter()
+            .map(|e| {
+                Ok(DeviceEnvelope {
+                    grant_id: Id::parse_hex(&e.grant_id)?,
+                    access_epoch: e.access_epoch,
+                    envelope: e.envelope,
+                })
+            })
+            .collect()
+    }
+    fn put_envelopes(&self, vault: Id, envelopes: &[DeviceEnvelope]) -> Result<()> {
+        // More devices than one request takes go in several.
+        for part in envelopes.chunks(500) {
+            let list: Vec<_> = part
+                .iter()
+                .map(|e| (e.grant_id, e.access_epoch, e.envelope.clone()))
+                .collect();
+            self.remote.put_envelopes(vault, &list)?;
+        }
+        Ok(())
     }
     fn kind(&self) -> &str {
         self.remote.kind()
@@ -1286,20 +1456,43 @@ impl Source for RemoteSource {
             }
             return Ok(Some(b.to_vec()));
         }
-        let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.vault.hex());
-        let Some(object) = key
-            .strip_prefix(&prefix)
-            .and_then(|o| Id::parse_hex(o).ok())
-        else {
-            return Ok(None);
-        };
-        let Some(version) = self.versions.get(&object) else {
-            return Ok(None);
-        };
         // A whole object is one range read.
-        let path = RemoteStore::object_path(self.vault, *version, object);
+        let Some(path) = self.path_of(key) else {
+            return Ok(None);
+        };
         let bytes = self.store.read_bytes(&path, limit)?;
         Ok(Some(bytes))
+    }
+}
+
+impl RemoteSource {
+    fn path_of(&self, key: &str) -> Option<String> {
+        let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.vault.hex());
+        let object = Id::parse_hex(key.strip_prefix(&prefix)?).ok()?;
+        let version = self.versions.get(&object)?;
+        Some(RemoteStore::object_path(self.vault, *version, object))
+    }
+
+    /// The object as the storage target `n` gives it, from 0 in the order in
+    /// which the service tries the targets that hold it. None past the last
+    /// of them. A reader that got damaged bytes asks for the next one. The
+    /// records of the history have one source, the service itself.
+    pub fn get_replica(&self, key: &str, limit: usize, n: u32) -> Result<Option<Vec<u8>>> {
+        if self.objects.contains_key(key) {
+            return if n == 0 {
+                self.get(key, limit)
+            } else {
+                Ok(None)
+            };
+        }
+        let Some(path) = self.path_of(key) else {
+            return Ok(None);
+        };
+        match self.store.read_bytes(&format!("{path}&replica={n}"), limit) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if n > 0 && e.kind == ErrorKind::Missing => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -1350,5 +1543,47 @@ impl RemoteStore {
                 signature: sig.to_vec(),
             },
         )
+    }
+}
+
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+mod tests {
+    use super::*;
+
+    struct Sends;
+
+    impl Http for Sends {
+        fn send(&self, _: &http::Request) -> std::result::Result<http::Response, String> {
+            panic!("a request was sent")
+        }
+        fn allows(&self, url: &str) -> std::result::Result<(), String> {
+            http::check_address(url)
+        }
+        fn now(&self) -> f64 {
+            0.
+        }
+        fn sleep(&self, _: Duration) {
+            panic!("the refusal was repeated")
+        }
+    }
+
+    #[test]
+    fn an_address_without_tls_gets_no_request() {
+        let vault = Id::random();
+        let head = |s: RemoteStore| s.head(vault).unwrap_err();
+        let e = head(RemoteStore::with_http(
+            "http://drive.example/",
+            "secret token",
+            Arc::new(Sends),
+        ));
+        assert!(e.message.contains("use its https:// address"), "{e:?}");
+        assert!(!e.message.contains("secret"), "{e:?}");
+        assert_eq!(e.kind, ErrorKind::Invalid);
+        // The transport of a native client asks the same.
+        let e = head(RemoteStore::new("http://192.0.2.1:8080", "secret token"));
+        assert!(
+            e.message.contains("http://192.0.2.1 is not encrypted"),
+            "{e:?}"
+        );
     }
 }

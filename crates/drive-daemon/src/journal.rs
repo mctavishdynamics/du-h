@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     segments_sent INTEGER NOT NULL DEFAULT 0,
     priority INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    active_at INTEGER,
+    incident TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS segments (
     job INTEGER NOT NULL REFERENCES jobs(id),
@@ -60,6 +62,37 @@ pub struct Meta {
     /// For a download, the revision that committed the pinned version.
     #[serde(default)]
     pub revision: u64,
+    /// For an upload, what the destination holds when it publishes. Jobs of
+    /// older versions have none and take the destination as it is then.
+    #[serde(default)]
+    pub expects: Option<Expects>,
+    /// For an upload, the names of the same source folder that fold like
+    /// this one and may stand beside it.
+    #[serde(default)]
+    pub alike: Vec<String>,
+    /// For a download, why its written name differs from the vault name.
+    #[serde(default)]
+    pub mapped: Option<String>,
+    /// For a download into another folder than at first, the partial file
+    /// whose ranges it takes over.
+    #[serde(default)]
+    pub moved_from: Option<String>,
+}
+
+/// The destination precondition of an upload.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Expects {
+    /// The vault was out of reach when the job was queued; the first
+    /// preparation looks.
+    Unseen,
+    /// No file of this name.
+    Nothing,
+    /// A file whose current version is this one, which the upload follows.
+    Version(String),
+    /// The user keeps both: the name, or a numbered form of this original
+    /// name when it is taken.
+    Beside(String),
 }
 
 /// The identity of a source file as Linux gives it.
@@ -102,6 +135,10 @@ pub struct Job {
     pub segments_sent: u64,
     /// 1 before the others, 0 normal, -1 after the others.
     pub priority: i64,
+    /// The last time that the service heard of the session of an upload.
+    pub active_at: i64,
+    /// What went wrong on the way without ending the job.
+    pub incident: String,
 }
 
 #[derive(Clone, Debug)]
@@ -178,17 +215,23 @@ impl Journal {
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
             .map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
-        // Journals of older versions have no priorities.
-        let known: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'priority')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        if !known {
-            conn.execute_batch("ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        // Journals of older versions lack these columns.
+        for (name, kind) in [
+            ("priority", "INTEGER NOT NULL DEFAULT 0"),
+            ("active_at", "INTEGER"),
+            ("incident", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let known: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = ?1)",
+                    [name],
+                    |r| r.get(0),
+                )
                 .map_err(sql)?;
+            if !known {
+                conn.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {name} {kind}"))
+                    .map_err(sql)?;
+            }
         }
         Ok(Self { conn })
     }
@@ -297,11 +340,14 @@ impl Journal {
             revision: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
             segments_sent: r.get::<_, i64>(11)? as u64,
             priority: r.get(12)?,
+            active_at: r.get(13)?,
+            incident: r.get(14)?,
         })
     }
 
     const JOB_COLUMNS: &'static str = "id, operation_id, direction, state, reason, meta, size, \
-        version_id, session_id, manifest_digest, revision, segments_sent, priority";
+        version_id, session_id, manifest_digest, revision, segments_sent, priority, \
+        coalesce(active_at, updated_at), incident";
 
     pub fn job(&self, job: i64) -> Sql<Option<Job>> {
         self.conn
@@ -393,7 +439,8 @@ impl Journal {
     ) -> Sql<()> {
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute(
-            "UPDATE jobs SET version_id = ?2, session_id = ?3, updated_at = ?4 WHERE id = ?1",
+            "UPDATE jobs SET version_id = ?2, session_id = ?3, updated_at = ?4, active_at = ?4 \
+             WHERE id = ?1",
             params![job, version.0.as_slice(), session.0.as_slice(), now()],
         )
         .map_err(sql)?;
@@ -472,17 +519,121 @@ impl Journal {
         len: u64,
         digest: &Digest,
     ) -> Sql<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE segments SET confirmed = 1, cipher_len = ?4, cipher_digest = ?5 \
+                 WHERE job = ?1 AND idx = ?2 AND object_id = ?3",
+            params![
+                job,
+                idx as i64,
+                object.0.as_slice(),
+                len as i64,
+                digest.0.as_slice()
+            ],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE jobs SET active_at = ?2 WHERE id = ?1",
+            params![job, now()],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// Replaces the sealed metadata of a job.
+    pub fn set_meta(&mut self, job: i64, sealed: &[u8]) -> Sql<()> {
         self.conn
             .execute(
-                "UPDATE segments SET confirmed = 1, cipher_len = ?4, cipher_digest = ?5 \
-                 WHERE job = ?1 AND idx = ?2 AND object_id = ?3",
-                params![
-                    job,
-                    idx as i64,
-                    object.0.as_slice(),
-                    len as i64,
-                    digest.0.as_slice()
-                ],
+                "UPDATE jobs SET meta = ?2, updated_at = ?3 WHERE id = ?1",
+                params![job, sealed, now()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Takes a blocked job up again with changed metadata. False when it is
+    /// not blocked any more.
+    pub fn resolve(&mut self, job: i64, sealed: &[u8]) -> Sql<bool> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE jobs SET meta = ?2, state = 'reconciling', reason = '', updated_at = ?3 \
+                 WHERE id = ?1 AND state = 'blocked'",
+                params![job, sealed, now()],
+            )
+            .map_err(sql)?;
+        Ok(n == 1)
+    }
+
+    /// Starts a blocked upload over from another state of its source: a new
+    /// operation without a version, a session or a segment. False when it is
+    /// not blocked any more.
+    pub fn start_over(&mut self, job: i64, operation: Id, sealed: &[u8], size: u64) -> Sql<bool> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        let n = tx
+            .execute(
+                "UPDATE jobs SET operation_id = ?2, meta = ?3, size = ?4, state = 'queued', \
+                 reason = '', version_id = NULL, session_id = NULL, manifest_digest = NULL, \
+                 segments_sent = 0, active_at = NULL, incident = '', updated_at = ?5 \
+                 WHERE id = ?1 AND state = 'blocked' AND direction = 'upload'",
+                params![job, operation.0.as_slice(), sealed, size as i64, now()],
+            )
+            .map_err(sql)?;
+        if n == 1 {
+            tx.execute("DELETE FROM segments WHERE job = ?1", params![job])
+                .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(n == 1)
+    }
+
+    /// Forgets every job, when the vault itself left this computer.
+    pub fn clear(&mut self) -> Sql<()> {
+        self.conn
+            .execute_batch("DELETE FROM segments; DELETE FROM jobs;")
+            .map_err(sql)
+    }
+
+    /// Forgets the ranges of a download that was canceled.
+    pub fn drop_ranges(&mut self, job: i64) -> Sql<()> {
+        self.conn
+            .execute("DELETE FROM segments WHERE job = ?1", params![job])
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// The canceled downloads whose ranges, and so perhaps their partial
+    /// files, are still there.
+    pub fn canceled_with_ranges(&self) -> Sql<Vec<Job>> {
+        let mut st = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM jobs WHERE state = 'canceled' AND direction = 'download' \
+                 AND EXISTS (SELECT 1 FROM segments WHERE job = jobs.id)",
+                Self::JOB_COLUMNS
+            ))
+            .map_err(sql)?;
+        let rows = st.query_map([], Self::job_of).map_err(sql)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+    }
+
+    /// Keeps what went wrong beside the state of the job.
+    pub fn set_incident(&mut self, job: i64, what: &str) -> Sql<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET incident = ?2 WHERE id = ?1",
+                params![job, what],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// The commit of this manifest did not and cannot happen.
+    pub fn clear_manifest(&mut self, job: i64) -> Sql<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET manifest_digest = NULL WHERE id = ?1 AND direction = 'upload'",
+                params![job],
             )
             .map_err(sql)?;
         Ok(())
@@ -517,5 +668,49 @@ impl Journal {
             )
             .map(|v| v as u64)
             .map_err(sql)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The journal and the metadata of a version without a destination
+    /// precondition open, and its jobs keep their meaning.
+    #[test]
+    fn an_older_journal_opens() {
+        let dir = std::env::temp_dir().join(format!("drive-journal-{}", Id::random().hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("journal.sqlite");
+        let key = Identity::generate();
+        let old = br#"{"source":"/a","dest":"/","name":"a","fingerprint":{"dev":1,"ino":2,"size":3,"mtime_ns":4,"ctime_ns":5}}"#;
+        let sealed = crypto::seal(old, &[&key.recipient()]);
+        {
+            let conn = Connection::open(&path).unwrap();
+            let schema = SCHEMA
+                .replace("    priority INTEGER NOT NULL DEFAULT 0,\n", "")
+                .replace(
+                    "updated_at INTEGER NOT NULL,\n    active_at INTEGER,\n    incident TEXT NOT NULL DEFAULT ''\n",
+                    "updated_at INTEGER NOT NULL\n",
+                );
+            assert!(!schema.contains("incident") && !schema.contains("priority"));
+            conn.execute_batch(&schema).unwrap();
+            conn.execute(
+                "INSERT INTO jobs (operation_id, direction, state, meta, size, created_at, updated_at) \
+                 VALUES (?1, 'upload', 'paused', ?2, 3, 7, 9)",
+                params![Id::random().0.as_slice(), sealed],
+            )
+            .unwrap();
+        }
+        let j = Journal::open(&path).unwrap();
+        let job = &j.jobs().unwrap()[0];
+        assert_eq!((job.priority, job.active_at), (0, 9));
+        assert_eq!(job.incident, "");
+        let meta = Journal::open_meta(&key, &job.meta).unwrap();
+        assert_eq!(meta.expects, None);
+        assert_eq!(meta.fingerprint.size, 3);
+        drop(j);
+        Journal::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

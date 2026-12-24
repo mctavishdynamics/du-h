@@ -7,7 +7,7 @@ How ciphertext and recovery records are copied and moved between targets and fai
 ## Copy
 
 - Copy ciphertext objects first and verify each exact copy, then the recovery records, then a complete checkpoint of coverage.
-- The replica is discoverable from its own root without the primary, through its [ReplicaInventory](../archive/ReplicaInventory.md#replica-inventory).
+- The replica is discoverable from its own root without the primary. The root holds the bootstrap, the manifests, the objects, the revision records, the snapshots, the head checkpoints and the derivatives of the history that it covers, in the same layout as any other root. V1 writes no inventory record.
 - Restoration is tested with the whole primary location missing.
 - A target is the primary, a recovery root of publication or a replica. The first target is the primary: the relay stores objects and manifests there, and every recovery root receives each revision before it is visible. Every other target then receives, in revision order and after visibility, the objects and manifests that each revision references, the bootstrap with revision 1, then the revision record, each verified by a read back. Its coverage is the highest revision copied this way.
 - A copy that stops part-way is taken up again from the first item that is not yet verified, and the coverage of a target advances only when every item of a revision is verified. Only one copy of a vault to a target runs at a time, and a copy whose service stopped is free again at the next start.
@@ -17,7 +17,8 @@ How ciphertext and recovery records are copied and moved between targets and fai
 
 ## Check
 
-- Every target is checked as a whole when it has no complete check, and then every seven days after one. Each object and record that the service knows is read there and compared with its digest.
+- Every target is checked as a whole when it has no complete check, and then every seven days after one. Each object, manifest, derivative and bootstrap that the service knows is read there and compared with its digest. On the first target the check does the same for every revision record, snapshot and head checkpoint.
+- On another target it compares and repairs the revision records, snapshots and head checkpoints only up to the revision that the target covers, because a revision record on a target promises its objects. The replication alone puts later ones there.
 - A snapshot or a head checkpoint that the service accepted in the last ten minutes, and the bootstrap of a vault whose first revision is not visible, are left out of the comparison: their write may still be on its way.
 - What is missing or damaged is written again from the first target in configuration order that holds the right bytes, the primary first, and is read back. A damaged copy is removed before the good bytes are written, since a published key is never replaced. What a purge deleted is never written again.
 - When no target has the right bytes, the check reports the loss and changes nothing. A target that does not answer ends the check with an error, since it may hold the only good copy.
@@ -30,7 +31,7 @@ How ciphertext and recovery records are copied and moved between targets and fai
 
 ## Move
 
-- Copy, verify, publish a signed location record through an authorized client, confirm external coverage, and only then retire old locations under retention.
+- Copy, verify, add the new storage root in a signed revision of an owner device, confirm external coverage, and only then retire old locations under retention.
 - A replica that only the service recorded is provisional until a client confirms it. The coverage of a target is provisional until a client confirms that revision or a later one there.
 - On partial failure the original location stays.
 

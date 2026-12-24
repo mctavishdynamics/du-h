@@ -22,7 +22,8 @@ renewLease:
   returns: A new expiry, or leaseLost when the lease expired, belongs to another device, or its epoch is not the current one.
 submitResult:
   needs: Job, lease epoch, one or more sidecars, and the digests of the pieces that the result names.
-  returns: Published, or stale when the lease, the recipe, the source version or the device grant no longer allows it.
+  returns: Published, or stale when the lease or the state of the job no longer allows it.
+  errors: grantDenied when the device or the signer of a sidecar does not hold derive; bindingMismatch when a sidecar names another vault, signer or job, or a source version and manifest digest that the service does not store; signatureInvalid.
 failJob:
   needs: Job, lease epoch and an encrypted reason.
   returns: Released for another device, or marked failed after its attempts. leaseLost when the lease belongs to another device or its epoch is not the current one.
@@ -56,6 +57,7 @@ attemptsBeforeFailure: 3
 - A sidecar is stored only when its signature verifies under a key of the sending device that holds derive and read, it names the vault and that device as its signer, and it names a source version and a manifest digest that the service stores. A sidecar of a result also names the job key of the job. Storing the same sidecar twice stores it once.
 - A claim raises the epoch of the lease. Only the device that holds the lease, with its current epoch, renews it, submits its result or reports its failure.
 - A result stands even when the pieces that it does not name cannot be deleted; those pieces stay until a later result of the version or a purge deletes them.
+- The service cannot read a recipe. A worker that does not know the recipe of a job skips the job and never claims it.
 - The service marks a job failed after 3 failed attempts and offers it again before that. A failed job is never offered or leased.
 - A finished job whose every sidecar comes from a device that lost derive, such as a revoked worker, can be leased again. Its result stays stored and is never served, and a new result adds to the sidecars of that version.
 - Dropping the derivatives of a version deletes its sidecars from every storage target and from the index, and the jobs of those sidecars with them, so that no job is left without its result.

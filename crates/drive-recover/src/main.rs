@@ -297,7 +297,4 @@ fn print_restore(opened: &drive_recover::Opened, report: &restore::RestoreReport
     for s in &report.salvaged {
         println!("  salvaged, unverified: {s}");
     }
-    for p in &report.long_paths {
-        println!("  warning: path longer than 260 characters: {p}");
-    }
 }

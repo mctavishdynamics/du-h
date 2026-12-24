@@ -29,6 +29,10 @@ root = "/var/lib/drive/objects"
 # prefix = "vault-root"
 # access_key = { file = "/run/secrets/s3-access-key" }
 # secret_key = { file = "/run/secrets/s3-secret-key" }
+# Another identity that only deletes, where the provider offers one; the keys
+# above then need no right to delete. Without it they delete too.
+# delete_access_key = { file = "/run/secrets/s3-delete-access-key" }
+# delete_secret_key = { file = "/run/secrets/s3-delete-secret-key" }
 # conditional_writes = false
 # A replica in another failure domain: it receives every revision's objects,
 # then its record, after publication, and never delays publication.

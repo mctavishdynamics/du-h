@@ -19,5 +19,5 @@ The per-user Rust background process that owns keys, transfers, the journal and 
 ## Rules
 
 - It starts with the user session through the user service manager and keeps running when the GUI closes.
-- It resumes every job after a crash, a suspend or a reboot through reconciliation.
+- After a crash or a reboot it resumes the jobs as [TransferJob](../transfer/TransferJob.md#transfer-job) states. A machine that slept goes on with the next attempt of each job.
 - It runs with the user's privileges only.

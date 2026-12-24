@@ -2,13 +2,13 @@
 
 ## Description
 
-How a client uploads one file as a new version: fingerprint, read once, encrypt, send in parallel, confirm durably, reconcile after a restart and publish.
+How a client uploads one file as a new version: fingerprint, read, encrypt, send in parallel, confirm durably, reconcile after a restart and publish.
 
 ## Steps
 
 ```
-queue: The [TransferJournal](./TransferJournal.md#transfer-journal) records the [TransferJob](./TransferJob.md#transfer-job) with its operation identifier, source path and identity, size, destination precondition, segment geometry, key references and priority. The client reserves the destination and starts an [UploadSession](./UploadSession.md#upload-session).
-read: The client reads the source once, in order, and computes the whole-file digest, the segment digests and the window hashes while it reads. It encrypts each segment as a [DataSegment](../archive/DataSegment.md#data-segment) before sending it and computes its ciphertext digest.
+queue: The [TransferJournal](./TransferJournal.md#transfer-journal) records the [TransferJob](./TransferJob.md#transfer-job) with its operation identifier, source path and identity, size, destination precondition, segment geometry, key references and priority. The precondition is what the destination name holds at that time, which is nothing or the current version of a file. The client starts an [UploadSession](./UploadSession.md#upload-session).
+read: The client reads the source twice. The first pass reads each segment at its offset, computes its digest, encrypts it as a [DataSegment](../archive/DataSegment.md#data-segment) and computes its ciphertext digest before it is sent. When every segment has a receipt, the second pass reads the whole source in order, compares each segment with the digest of the first pass, and computes the whole-file digest and the window hashes for the manifest. A difference means that the source changed.
 send: Segments go out on independent requests that complete in any order. A slow segment never blocks the scheduling of later ones.
 confirm: A segment counts only after the service receipt. On a lost reply the client queries the receipt by object identity before resending.
 reconcile: After a restart the client compares its journal with the receipts and checks the source through [SourceConsistency](./SourceConsistency.md#source-consistency). Confirmed segments are never sent again.
@@ -17,8 +17,8 @@ publish: The client checks coverage, lengths and order, writes the [VersionManif
 
 ## Staging
 
-- The client keeps sealed ciphertext of unconfirmed segments in a bounded encrypted spool on disk, so an uncertain send can resend identical bytes. It never keeps a second plaintext copy.
-- After a restart it rebuilds the hash state by reading the source again from disk, without any network transfer.
+- The client keeps no spool of ciphertext on disk and no second plaintext copy. Sealed bytes of an unconfirmed segment stay in memory, bounded by the number of segments that move at once, so that an attempt whose reply was lost can resend identical bytes. In a browser this is the memory of the page.
+- After a restart the sealed bytes are gone, and an unconfirmed segment is made again from the source as a new attempt. Confirmed segments are not sent again.
 - One upload has one version key. It is made when the job first prepares, is kept in the device keystore of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock) under the operation identifier, is used by every attempt and after every restart of that job, and is removed from the keystore when the job completes or is canceled.
 
 ## Retries
@@ -35,4 +35,4 @@ publish: The client checks coverage, lengths and order, writes the [VersionManif
 ## Rules
 
 - A duplicate finalize after a lost reply returns the same version and its recovery status.
-- A destination that changed since the reservation goes to the collision dialog; nothing overwrites a newer file silently.
+- A destination that changed since the job was queued blocks the job as a name collision before anything is published. The person resumes it with a choice, to add a new version or to keep both under a new name. Nothing supersedes a newer version silently.

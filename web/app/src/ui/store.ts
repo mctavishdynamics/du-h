@@ -6,7 +6,7 @@ import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
 import { device, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as streams from "../core/streams";
-import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
+import type { Collision, Entry, Facts, Folder, Job, Seen, Vault } from "../core/types";
 import { plain } from "./format";
 
 export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "kit" | "open";
@@ -100,7 +100,8 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
 /** Puts a failure where it belongs: session, network or security. */
 export function note(e: unknown) {
   const m = (e as Error)?.message ?? "";
-  if (/security warning|rolled back|history of this vault forks/.test(m)) setSecurity(m);
+  if ((e as CoreError)?.kind === "removed") void erased();
+  else if (/security warning|rolled back|history of this vault forks/.test(m)) setSecurity(m);
   else if (/account session/.test(m)) setExpired(true);
   else if ((e as CoreError)?.kind === "access" || /unreachable/.test(m)) setOffline(true);
 }
@@ -174,7 +175,12 @@ export async function keepMark() {
 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
-  await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+  try {
+    await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+  } catch (e) {
+    if ((e as CoreError)?.kind === "removed") return void (await erased());
+    throw e;
+  }
   const { recovery } = (await core.call("vault")) as Vault;
   // Setup ended before a kit was saved: it goes on there, once.
   if (d.kit && recovery === "created") setPhase("kit");
@@ -184,6 +190,7 @@ export async function unlock(passphrase: string) {
 export async function enter() {
   const v = (await core.call("vault")) as Vault;
   batch(() => {
+    setProblem("");
     setVault(v);
     setFolderId(v.root);
     setView("files");
@@ -233,6 +240,14 @@ export async function forgetDevice() {
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
   await lock();
+}
+
+/** The verified history says that an owner device removed this browser, so
+ *  its keys and caches go. The core never says so on the word of the service. */
+let erasing: Promise<void> | null = null;
+export function erased() {
+  setProblem("An owner device removed this browser from the vault. Its keys and cached data were deleted here.");
+  return (erasing ??= forgetDevice().finally(() => (erasing = null)));
 }
 
 // -- reading ----------------------------------------------------------------------------
@@ -454,6 +469,7 @@ export function enqueue(
   target: string,
   collision: Collision,
   batchId: string,
+  seen?: Seen,
   name = file.name,
 ) {
   const job: Job = {
@@ -472,7 +488,7 @@ export function enqueue(
   };
   files.set(job.id, file);
   setJobs(job.id, job);
-  core.upload(job, file, target, collision);
+  core.upload(job, file, target, collision, undefined, seen);
 }
 
 /** Continues an upload that a reload interrupted, with the same file. */

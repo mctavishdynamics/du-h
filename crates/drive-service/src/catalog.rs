@@ -16,8 +16,8 @@ use serde_json::json;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, index_of, VaultIndex};
-use crate::{fault, parse_id, path_and_query, AppState, SharedState};
+use crate::vaults::{authorize, authorize_history, index_of, lock, no_grant, VaultIndex};
+use crate::{fault, parse_id, path_and_query, transfer, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
     serde_json::from_slice(body).map_err(|e| Problem::bad_request(format!("the body: {e}")))
@@ -233,6 +233,24 @@ pub(crate) async fn reader(
     Ok(index)
 }
 
+/// Authorizes a read of the signed history, which a removed device may
+/// read up to its own revocation. It returns the number of that revision.
+async fn history_reader(
+    state: &AppState,
+    vault: Id,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<u64>> {
+    let slot = state.vaults.slot(vault);
+    let index = {
+        let mut slot = slot.lock().await;
+        index_of(state, &mut slot, vault).await?
+    };
+    authorize_history(state, &index, headers, method, &path_and_query(uri), body).await
+}
+
 pub async fn get_head(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -284,16 +302,17 @@ pub async fn get_revisions(
     headers: HeaderMap,
 ) -> Result<Json<wire::RevisionsPage>> {
     let vault = parse_id(&vault)?;
-    reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let revoked_at = history_reader(&state, vault, &method, &uri, &headers, &[]).await?;
     let from = q.from.unwrap_or(1).max(1);
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query(
         "SELECT number, digest, record_key, state, bytes FROM revisions \
-         WHERE vault_id = $1 AND number >= $2 ORDER BY number LIMIT $3",
+         WHERE vault_id = $1 AND number >= $2 AND number <= $4 ORDER BY number LIMIT $3",
     )
     .bind(vault.0.as_slice())
-    .bind(from as i64)
+    .bind(i64::try_from(from).unwrap_or(i64::MAX))
     .bind(limit as i64 + 1)
+    .bind(revoked_at.map_or(i64::MAX, |n| n as i64))
     .fetch_all(&state.db)
     .await?;
     let mut revisions: Vec<wire::RevisionEntry> = rows
@@ -311,7 +330,11 @@ pub async fn get_revisions(
     } else {
         None
     };
-    Ok(Json(wire::RevisionsPage { revisions, next }))
+    Ok(Json(wire::RevisionsPage {
+        revisions,
+        next,
+        revoked_at,
+    }))
 }
 
 pub async fn get_records(
@@ -323,14 +346,19 @@ pub async fn get_records(
     body: Bytes,
 ) -> Result<Json<wire::Records>> {
     let vault = parse_id(&vault)?;
-    reader(&state, vault, &method, &uri, &headers, &body, caps::READ).await?;
+    let revoked_at = history_reader(&state, vault, &method, &uri, &headers, &body).await?;
     let req: wire::RecordsRequest = parse_json(&body)?;
-    if req.manifests.len() > 1000 {
+    // A removed device verifies the revisions with the bootstrap alone.
+    if revoked_at.is_some() && !(req.manifests.is_empty() && req.envelopes.is_empty()) {
+        return Err(no_grant());
+    }
+    if req.manifests.len() + req.envelopes.len() > 1000 {
         return Err(Problem::bad_request("at most 1000 records in one request"));
     }
     let mut out = wire::Records {
         bootstrap: None,
         manifests: Vec::new(),
+        envelopes: Vec::new(),
     };
     if req.bootstrap {
         let row = sqlx::query("SELECT bootstrap, bootstrap_digest FROM vaults WHERE vault_id = $1")
@@ -343,11 +371,28 @@ pub async fn get_records(
             bytes: row.get(0),
         });
     }
-    let digests = req
-        .manifests
-        .iter()
-        .map(|d| Ok(digest_hex(d)?.0.to_vec()))
-        .collect::<Result<Vec<_>>>()?;
+    let digests = |named: &[String]| {
+        named
+            .iter()
+            .map(|d| Ok(digest_hex(d)?.0.to_vec()))
+            .collect::<Result<Vec<_>>>()
+    };
+    out.envelopes = sqlx::query(
+        "SELECT digest, record_key, bytes FROM extra_records WHERE vault_id = $1 \
+         AND kind = 'envelope' AND digest = ANY($2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digests(&req.envelopes)?)
+    .fetch_all(&state.db)
+    .await?
+    .iter()
+    .map(|row| wire::RecordEntry {
+        digest: hex::encode(row.get::<Vec<u8>, _>(0)),
+        key: row.get(1),
+        bytes: row.get(2),
+    })
+    .collect();
+    let digests = digests(&req.manifests)?;
     let rows = sqlx::query(
         "SELECT digest, record_key, bytes FROM manifests WHERE vault_id = $1 AND digest = ANY($2)",
     )
@@ -527,8 +572,8 @@ pub async fn reserve(
     let reservation = Id::random();
     sqlx::query(
         "INSERT INTO reservations (reservation_id, vault_id, operation_id, device_id, \
-         predecessor_number, predecessor_digest, expected_versions, versions, state, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', now() + make_interval(secs => $9))",
+         predecessor_number, predecessor_digest, versions, state, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', now() + make_interval(secs => $8))",
     )
     .bind(reservation.0.as_slice())
     .bind(vault.0.as_slice())
@@ -536,7 +581,6 @@ pub async fn reserve(
     .bind(who.device.0.as_slice())
     .bind(index.accepted_number as i64)
     .bind(index.accepted_digest.0.as_slice())
-    .bind(serde_json::to_value(&req.expected_versions).unwrap_or_default())
     .bind(serde_json::to_value(&req.versions).unwrap_or_default())
     .bind(lifetime as f64)
     .execute(&mut *tx)
@@ -660,6 +704,17 @@ pub async fn commit(
             )));
         }
     }
+    // A rotation moves the access epoch by one; it never goes back.
+    if rev.access_epoch < index.access_epoch || rev.access_epoch > index.access_epoch + 1 {
+        return Err(Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "epochOutOfRange",
+            format!(
+                "the revision names access epoch {}, and the vault is at epoch {}",
+                rev.access_epoch, index.access_epoch
+            ),
+        ));
+    }
     let (next, signer_caps) = index.after(&opened).map_err(|e| {
         Problem::new(
             StatusCode::FORBIDDEN,
@@ -677,6 +732,9 @@ pub async fn commit(
 
     let key = layout::new_record_key(&vault);
     let mut tx = state.db.begin().await?;
+    // A deletion that is at work ends first, and the next one sees this
+    // revision.
+    lock(&mut tx, vault).await?;
     let consumed = sqlx::query(
         "UPDATE reservations SET state = 'consumed' WHERE reservation_id = $1 AND state = 'active' \
          AND expires_at > now()",
@@ -701,9 +759,11 @@ pub async fn commit(
         &key,
     )
     .await?;
+    let fenced = transfer::fence_devices(&mut tx, vault, &next.revoked_by(&opened)).await?;
     tx.commit().await?;
     *slot = Some(next);
     drop(slot);
+    transfer::release_settled(&state, fenced);
     fault::point("after-accept");
     state.export_notify.notify_one();
     Ok(Json(wire::CommitStatus {

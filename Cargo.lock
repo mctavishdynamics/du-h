@@ -938,6 +938,7 @@ dependencies = [
  "rpassword",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "ureq",
  "zeroize",
 ]
@@ -954,6 +955,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "url",
 ]
 
 [[package]]

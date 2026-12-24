@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use drive_archive::archive::Archive;
 use drive_archive::catalog::{NodeKind, VersionEntry};
-use drive_archive::crypto::{self, Identity};
+use drive_archive::crypto::Identity;
 use drive_archive::model::{
     caps, segment_object_bound, Bootstrap, OpKind, Operation, SegmentRef, SegmentSecret,
     SidecarContent,
@@ -22,7 +22,7 @@ use drive_client::media::{proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
-    commit, has_caps, labels, node, numbered, siblings, status_text, version, Views,
+    alike, commit, has_caps, labels, node, numbered, siblings, status_text, version, Views,
 };
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
 use drive_protocol as wire;
@@ -411,7 +411,7 @@ pub fn dispatch(
             let (n, d) = s.head();
             let mark = json!({ "n": n, "d": d.hex(), "t": s.state.last_verified_at,
                                "r": status_text(s.state.status) });
-            *output = crypto::seal(mark.to_string().as_bytes(), &[&s.keys.catalog.recipient()]);
+            *output = s.keys.seal_own(mark.to_string().as_bytes());
             json!({ "head": n })
         }
         // -- uploads --------------------------------------------------------------
@@ -515,17 +515,17 @@ pub fn dispatch(
             }
             slot.3 = true;
             let done = u.segments.iter().flatten().filter(|x| x.3).count();
-            *output = crypto::seal(
-                &Zeroizing::new(u.save().to_string().into_bytes()),
-                &[&s.keys.catalog.recipient()],
-            );
+            *output = s
+                .keys
+                .seal_own(&Zeroizing::new(u.save().to_string().into_bytes()));
             json!({ "confirmed": done })
         }
         // An upload of an earlier page, from its saved state. The owner
         // chose the file again; its confirmed segments are read back first.
         "uploadResume" => {
             let saved = Zeroizing::new(
-                crypto::open(input, &[&s.keys.catalog], 64 << 20)
+                s.keys
+                    .open_own(input, 64 << 20)
                     .map_err(|e| e.context("the saved upload"))?
                     .to_vec(),
             );
@@ -563,6 +563,8 @@ pub fn dispatch(
         "uploadFinish" => {
             let id = text(req, "upload")?.to_string();
             let policy = opt_text(req, "collision").unwrap_or("ask").to_string();
+            // The version that the owner agreed to supersede.
+            let expects = opt_text(req, "expects").map(str::to_string);
             let u = svc.upload(req)?;
             if u.next != u.segments.len() as u64
                 || u.segments.iter().any(|x| x.as_ref().is_none_or(|x| !x.3))
@@ -599,13 +601,16 @@ pub fn dispatch(
             };
             let (folder, name, session, mtime) = (u.folder, u.name.clone(), u.session, u.mtime_ns);
             svc.remote.put_manifest(session, &manifest)?;
+            // Names of the same source folder that may stand beside this one.
+            let beside = alike(req, &name);
             let new_node = Id::random();
             let version_id = staged.version_id;
             let revision = commit(s, std::slice::from_ref(&staged), |s| {
                 let have = siblings(s, folder);
                 let key = names::collision_key(&name);
                 let same = have.iter().find(|x| x.1 == name.as_bytes());
-                let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
+                let alike =
+                    same.or_else(|| have.iter().find(|x| x.0 == key && !beside.contains(&x.1)));
                 let mut create = Operation::new(OpKind::CreateFile, new_node);
                 create.parent_id = Some(folder);
                 create.version_id = Some(version_id);
@@ -614,7 +619,12 @@ pub fn dispatch(
                 create.name = Some(name.as_bytes().to_vec());
                 match (alike, policy.as_str()) {
                     (None, _) => Ok(create),
-                    (Some((_, _, id, NodeKind::File)), "newVersion") => {
+                    (Some((_, _, id, NodeKind::File)), "newVersion")
+                        if expects.as_ref().is_none_or(|e| {
+                            let now = s.catalog.nodes[id].current_version();
+                            now.is_some_and(|v| v.version_id.hex() == *e)
+                        }) =>
+                    {
                         let mut op = Operation::new(OpKind::AddVersion, *id);
                         op.version_id = Some(version_id);
                         op.manifest_digest = Some(digest);
@@ -881,6 +891,21 @@ pub fn dispatch(
             svc.remote.put_record(vault, &s.checkpoint())?;
             json!({ "revision": snap.number })
         }
+        // The previews of a purged version go at once. When that fails, the
+        // next deletion plan does it.
+        "purgeItem" => {
+            let answer = svc.views.answer(s, op, req)?;
+            let gone: Vec<Id> = answer
+                .iter()
+                .flat_map(|a| a["purged"].as_array())
+                .flatten()
+                .filter_map(|v| Id::parse_hex(v.as_str()?).ok())
+                .collect();
+            if !gone.is_empty() {
+                let _ = svc.remote.drop_derivatives(vault, &gone);
+            }
+            return Ok(answer);
+        }
         _ => return svc.views.answer(s, op, req),
     };
     Ok(Some(answer))
@@ -899,8 +924,7 @@ fn role(req: &Value) -> Result<&str> {
 /// Raises the last verified head and the recovery status of a state to a
 /// mark that `sealHead` made.
 pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
-    let key = Identity::parse(&state.catalog_key)?;
-    let plain = crypto::open(sealed, &[&key], 4096)?;
+    let plain = state.keys()?.open_own(sealed, 4096)?;
     let bad = || ArchiveError::malformed("the head mark does not parse");
     let v: Value = serde_json::from_slice(&plain).map_err(|_| bad())?;
     let n = v["n"].as_u64().ok_or_else(bad)?;

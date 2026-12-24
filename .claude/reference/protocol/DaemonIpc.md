@@ -14,7 +14,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - Status, lock, unlock and the evidence of a vault.
 - Browse decrypted folders, search the local index and read previews.
 - Queue uploads and downloads, pause, resume, cancel, set priority and bandwidth limits, pause all.
-- Subscribe to job and state events.
+- Read the state of the jobs and of the vault. A window asks for it at short intervals; the daemon sends no events.
 - Device, recovery and settings actions that an owner device performs.
 
 ## Rules

@@ -3,7 +3,8 @@ from ../archive/VaultReading import VaultReading
 export anchor StorageAdapter:
     description:
         The small internal interface of the service to every storage target,
-        built on the Apache object_store crate for S3 and local files.
+        built on the Apache object_store crate for S3 and on the standard
+        library for local files.
     operations:
         writeNew:
             Writes an object under a new key. A key that already holds the same
@@ -11,7 +12,7 @@ export anchor StorageAdapter:
             holds other bytes is a conflict. Where the provider cannot refuse an
             existing key, the adapter checks first and, after an uncertain
             result, compares the stored object by length and digest.
-        stat: Returns length, provider version and checksum where available.
+        stat: Returns the length, and the provider version where there is one.
         rangeRead: Reads a byte range of an exact object version.
         readBack:
             Reads a whole object of at most a given length, for verification by
@@ -24,18 +25,26 @@ export anchor StorageAdapter:
             it omits an entry whose name starts with a dot, as a server-local
             source of @{VaultReading} does.
         deleteExactReplica:
-            Deletes one object at one locator and provider version, only for an
-            executed deletion plan.
+            Deletes one object at one locator. It serves the execution of a
+            deletion plan, the cleanup of staging, and the check of a target,
+            which removes a damaged copy before it writes the good bytes and
+            removes what a finished plan covers. It names no provider version:
+            older versions that a provider keeps end by the retention rules of
+            that provider.
     target:
         The adapter names the identifier of its target, its kind, which is
         S3-compatible or server-local, and its location hint: the root
         directory, or the bucket and the prefix.
     localDisk:
         A server-local target writes a temporary file in the same directory,
-        syncs it, renames it into place, and syncs the directory. These steps
-        are implemented and fault-tested explicitly. An exact deletion removes
-        the file and syncs its directory.
+        syncs it, links it into place under its key, removes the temporary name
+        and syncs the directory. The link fails when the key exists, so that
+        nothing replaces an object. When the key exists, the adapter compares
+        the bytes. These steps are implemented and fault-tested explicitly. An
+        exact deletion removes the file and syncs its directory.
     rules:
         - No other storage operation exists. Nothing overwrites a published
             object.
+        - Every verification is a read back of the object against its length and
+            digest. No checksum of a provider counts.
         - Objects carry no user metadata, tags or meaningful content types.

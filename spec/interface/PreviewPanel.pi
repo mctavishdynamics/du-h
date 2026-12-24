@@ -1,4 +1,5 @@
 from ../media/VideoPlayback import VideoPlayback
+from ./FileBrowser import FileBrowser
 from ./Surface import Surface
 
 export anchor PreviewPanel extends Surface:
@@ -11,10 +12,12 @@ export anchor PreviewPanel extends Surface:
             source or proxy shown.
         - The full evidence strip in its header, beside the name.
         - Each evidence flag with its time, replica and covered revision.
-        - Size, modified time, current version and number of retained versions,
-            and any transfer in progress with its reason.
+        - Size, modified time, current version and number of retained versions.
     actions:
-        - Download, open version history, rename, move, trash and verify now.
+        - Play, play the original, download and open the version history.
+            Rename, move, trash and the other actions are those of the selection
+            in the @{FileBrowser}. A browser also offers to read the file back
+            and verify it.
     states:
         loading: The placeholder, then the preview.
         empty: Nothing selected; the panel says to select an item.

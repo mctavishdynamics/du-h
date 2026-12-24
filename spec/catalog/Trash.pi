@@ -8,9 +8,12 @@ export anchor Trash:
         - Moving to trash is a catalog revision; it removes the node from the
             live tree on every device at their next refresh.
         - Restoring from trash returns the node to its original parent, or to
-            the folder that the restore names. When that parent is gone or a
-            sibling now has a colliding name, the collision dialog decides, with
-            the same choices as an upload.
+            the folder that the restore names.
+        - When that parent is gone, or a sibling now has a colliding name, the
+            restore changes nothing and returns an error that says which of the
+            two it is. The client then offers the vault root as the folder, or
+            to keep both under a new name. A node never moves to another folder
+            without that choice.
         - Trash expires after the trash days of @{RetentionDefaults}. Expiry and
             purge both go through a signed deletion plan.
         - The days left of a trashed node count from the revision that moved it

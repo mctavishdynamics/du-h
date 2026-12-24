@@ -6,10 +6,9 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 
 ## Derivatives
 
-- A poster and a scrub sheet come first.
+- A poster comes first.
 - A poster is a frame one second into the video, or the first frame when the video is shorter.
-- A desktop can make a provisional preview while it uploads the original. It is bound to the pending upload, shown only to clients that label it provisional, and discarded if that version fails or is canceled.
-- A seekable playback proxy is made for incompatible, high-bitrate or often viewed sources, within the ceiling and keyframe interval of [MediaDefaults](./MediaDefaults.md#media-defaults), with a lower-bandwidth option, using hardware acceleration when available. A compatible stream is only remuxed. Native devices use FFmpeg.
+- Every video has a proxy job. A source plays as it is, and its proxy names no pieces, when it is H.264 in MP4 with AAC, MP3 or no audio, or VP8 or VP9 in WebM with Opus, Vorbis or no audio, in 8-bit 4:2:0 colour, at no more than 4 Mbit/s. An H.264 source in another container that meets the other conditions is remuxed. Any other source is transcoded within the ceiling and keyframe interval of [MediaDefaults](./MediaDefaults.md#media-defaults). Native devices use FFmpeg without hardware acceleration.
 - A source of high dynamic range is tone-mapped to standard range for the copy. When tone mapping fails, the copy is made without it.
 - A proxy is an MP4 file with its index first, cut into pieces that are each a [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) of their own, under the video proxy recipe of [DerivativeRecipes](./DerivativeRecipes.md#derivative-recipes). Every piece has the role `proxy-piece`, and one more sidecar has the role `proxy` and names the pieces in order. The `proxy` sidecar is published last, so a proxy is complete or not there. When the original plays well as it is, it names no pieces.
 - The payload of the `proxy` sidecar is the index of the proxy: the duration in milliseconds, and for each piece in order the digest of the complete record of that piece and the length of its payload in bytes. A piece holds at most 2,097,152 bytes of the file, and a reader refuses an index whose piece length is zero or above that bound.

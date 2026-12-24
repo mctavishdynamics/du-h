@@ -1,5 +1,6 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/DevicePairing import DevicePairing
+from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKit import RecoveryKit
 from ../keys/VaultCreation import VaultCreation
 from ../trust/ObservableMetadata import ObservableMetadata
@@ -25,8 +26,8 @@ export anchor FirstLaunch extends Surface:
             @{ObservableMetadata} in plain words, including that sizes, timing
             and network addresses are visible and names and content are not.
         - Create follows @{VaultCreation}. Join follows @{DevicePairing} and
-            shows the fingerprint large, in groups, with the instruction to
-            compare it on an owner device.
+            shows the fingerprint large, in groups, with the instruction to type
+            it on an owner device.
         - The device that joins shows the code and a control that copies it to
             the clipboard.
         - Recovery kit: explains in plain words that no operator or support can
@@ -37,8 +38,7 @@ export anchor FirstLaunch extends Surface:
             @{DeploymentProfiles} that have one, the owner gives the read path
             and the client runs the first check; otherwise the client explains
             the weaker guarantee and asks for confirmation.
-        - The owner chooses whether transfers continue while locked, and the
-            lock policy.
+        - The owner chooses the lock policy of @{LockAndUnlock}.
     behaviour:
         - The owner can leave after the vault exists; the recovery marker then
             stays until the kit is verified.

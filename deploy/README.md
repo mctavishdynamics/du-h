@@ -69,6 +69,22 @@ One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, 
 give the desktop a read path of its own (`drive access add`). Only the desktop's own
 check makes a file count as independently recoverable.
 
+The service deletes from an S3 target only what a signed deletion plan names after its
+grace, what an upload left behind, a dropped preview, and a damaged or purged copy that
+its own check finds. Where the provider offers restricted identities, make a second one
+that may delete objects of this bucket and do nothing else, and take the right to delete
+from the first:
+
+```toml
+access_key = { file = "/run/secrets/s3-access-key" }                 # read, write, list
+secret_key = { file = "/run/secrets/s3-secret-key" }
+delete_access_key = { file = "/run/secrets/s3-delete-access-key" }   # delete only
+delete_secret_key = { file = "/run/secrets/s3-delete-secret-key" }
+```
+
+Name the secret files in `compose.yaml` like the others. Without the second identity the
+ordinary keys delete too, and the service says so in its log when it starts.
+
 PostgreSQL is an index. Losing it never loses content: with the recovery kit and the
 objects, `drive-recover` restores every version. The image holds the reader too:
 

@@ -105,7 +105,6 @@ fn the_service_refuses_what_the_protocol_forbids() {
             operation_id: Id::random().hex(),
             predecessor_number: n,
             predecessor_digest: d.hex(),
-            expected_versions: vec![],
             versions: vec![],
         })
         .unwrap()

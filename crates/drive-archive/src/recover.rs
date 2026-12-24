@@ -33,6 +33,8 @@ pub fn finding_of(kind: ErrorKind) -> Finding {
         ErrorKind::Missing => Finding::MissingObjects,
         ErrorKind::Authentication | ErrorKind::Malformed => Finding::DamagedCiphertext,
         ErrorKind::Invalid => Finding::ConflictingHistories,
+        // Only a device has a grant to lose; a kit never meets this.
+        ErrorKind::Removed => Finding::InsufficientAccess,
     }
 }
 

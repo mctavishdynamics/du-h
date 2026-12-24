@@ -67,7 +67,7 @@ The acceptance tests R01 to R18 of the running product. They are qualification w
     - [DownloadContract](../transfer/DownloadContract.md#download-contract)
 - description: One acceptance test of the running product, with the declarations it proves.
   exercise: Modify the source during a transfer, including same-length edits.
-  requiredResult: No mixed-generation version is published; a new version or a snapshot is offered and unrelated progress is kept.
+  requiredResult: No mixed-generation version is published; a restart as a new version is offered and unrelated progress is kept.
   status: not run
   owners:
     - [SourceConsistency](../transfer/SourceConsistency.md#source-consistency)

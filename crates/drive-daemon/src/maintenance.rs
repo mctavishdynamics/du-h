@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drive_archive::model::{OpKind, Operation, SegmentRef};
 use drive_archive::{layout, Id};
+use drive_client::view;
 use drive_client::Session;
 use drive_protocol::plan::{DeletionPlan, Locator};
+use drive_remote::RemoteStore;
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -66,15 +68,36 @@ fn expired_trash(s: &Session, now: u64) -> Vec<Id> {
         .collect()
 }
 
+/// Asks the service to drop the derivatives and the jobs of versions that
+/// were just purged. The purge stands without it: the next deletion plan
+/// asks again.
+pub(crate) fn drop_now(remote: &RemoteStore, vault: Id, versions: &[Id]) -> bool {
+    if versions.is_empty() {
+        return true;
+    }
+    match remote.drop_derivatives(vault, versions) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!(
+                "the derivatives of a purge wait for a deletion plan: {}",
+                e.message
+            );
+            false
+        }
+    }
+}
+
 impl Daemon {
     /// Purges a node with its history, or one version committed at a
     /// revision. It needs manage and is one signed revision.
     pub fn purge(&self, path: &str, version: Option<u64>) -> Result<Value, String> {
-        self.owner_session(|s, _| {
+        self.owner_session(|s, remote| {
             let id = s
                 .resolve(path)
                 .or_else(|_| s.resolve_trashed(path))
                 .map_err(|e| e.message)?;
+            view::below_root(s, id).map_err(|e| e.message)?;
+            let mut gone = view::retained_below(s, id);
             let mut op = Operation::new(OpKind::Purge, id);
             if let Some(rev) = version {
                 let v = s.catalog.nodes[&id]
@@ -83,9 +106,11 @@ impl Daemon {
                     .find(|v| v.revision == rev && !v.purged)
                     .ok_or_else(|| format!("{path} has no retained version from revision {rev}"))?;
                 op.version_id = Some(v.version_id);
+                gone = vec![v.version_id];
             }
             s.commit(vec![op], &[]).map_err(|e| e.message)?;
-            Ok(json!({ "revision": s.head().0 }))
+            Ok(json!({ "revision": s.head().0,
+                       "derivativesDropped": drop_now(remote, s.state.vault(), &gone) }))
         })
     }
 

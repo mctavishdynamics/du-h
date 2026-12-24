@@ -1112,6 +1112,9 @@ impl KeyEnvelopeRecord {
     pub fn open(bytes: &[u8]) -> Result<(Self, [u8; 32])> {
         let frame = record::parse(bytes)?;
         expect_type(&frame, RecordType::Envelope)?;
+        if frame.signatures.len() != 1 {
+            return Err(ArchiveError::malformed("a key envelope has one signature"));
+        }
         let f = decode(frame.body, "key envelope")?;
         f.check_known(&[1, 2, 3, 4])?;
         let rec = Self {
@@ -1248,6 +1251,9 @@ impl Snapshot {
     pub fn open(bytes: &[u8]) -> Result<OpenedSnapshot> {
         let frame = record::parse(bytes)?;
         expect_type(&frame, RecordType::Snapshot)?;
+        if frame.signatures.len() != 1 {
+            return Err(ArchiveError::malformed("a snapshot has one signature"));
+        }
         let f = decode(frame.body, "snapshot")?;
         f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
         let mut authority = Vec::new();

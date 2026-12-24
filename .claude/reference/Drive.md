@@ -54,7 +54,7 @@ deferred
 
 ## Communication
 
-- Clients and the headless client talk to the service over HTTPS, and to storage only through ciphertext grants or the relay.
+- Clients and the headless client talk to the service over HTTPS, and to storage only through the relay. Ciphertext grants belong to a direct route that v1 does not have.
 - The desktop GUI and CLI talk to their daemon over local IPC.
 - The reader talks to nothing but storage.
 - All parts live in one repository and share the Rust client core.
@@ -91,7 +91,7 @@ web: SolidJS, Zag.js, TypeScript and Vite
 sharedCore: Rust, native and WebAssembly
 service: Rust, Tokio, Axum, PostgreSQL, Caddy and Docker Compose
 storage: Apache object_store, private S3-compatible targets and server-local files, Hetzner first
-processing: libvips and FFmpeg on native endpoints, browser media APIs where supported
+processing: FFmpeg on native endpoints, browser media APIs where supported
 integrity: BLAKE3 on clients, authenticated encryption and signatures from maintained libraries
 ```
 

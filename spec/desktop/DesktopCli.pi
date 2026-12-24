@@ -26,7 +26,10 @@ export anchor DesktopCli:
         - It sets the limits for sending and receiving, the number of segments
             that move at once, and the priority of a job, and it pauses or
             resumes one job or all of them.
-        - It downloads a file or a folder with all that it holds.
+        - It downloads a file or a folder with all that it holds. It resumes a
+            blocked download into another folder and a blocked upload as a new
+            version of the changed source, and answers a name collision with a
+            new version or with both kept.
         - Output can be human-readable or JSON lines.
         - It reads a passphrase and an account session from files, never from an
             argument of the command.
@@ -46,9 +49,12 @@ export anchor DesktopCli:
             code of @{DevicePairing}; on an owner device it lists the pending
             requests, approves one with the code that the person types, rejects
             it, lists the devices and revokes one, as @{Revocation} describes.
-        - It lists folders and creates, renames, moves, trashes and restores
-            entries, each as one signed revision; on an owner device it writes a
-            snapshot and a head checkpoint.
+        - It lists folders and the trash, and creates, renames, moves, trashes
+            and restores entries, each as one signed revision. A restore from
+            trash can name a folder or keep both. It lists the versions of a
+            file and restores one, and shows how far each storage target covers
+            the history. On an owner device it writes a snapshot and a head
+            checkpoint.
         - On an owner device it purges a file or a folder with its history, or
             one version of it, after the confirmation that @{Trash} requires,
             and it signs, lists and cancels the deletion plans of

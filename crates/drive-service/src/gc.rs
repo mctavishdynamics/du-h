@@ -8,8 +8,15 @@
 //! - an object that a revision after the plan's revision references, or
 //!   that a snapshot at or after it lists, makes the plan stale; a stale
 //!   plan halts all deletion of the vault until the owner cancels it;
+//! - a manifest of such a revision or snapshot that cannot be found, or
+//!   whose objects cannot be resolved, makes the plan stale too: nobody
+//!   knows what it references;
 //! - a target that does not cover the plan's revision yet, or a revision
 //!   that is not visible yet, makes the plan wait.
+//!
+//! Before each deletion the executor looks at the head of the vault again,
+//! under the lock that commits take, and revalidates the plan when a
+//! revision or a snapshot arrived since.
 //!
 //! Failed staging attempts are removed separately, after the abandoned
 //! staging period and a fresh check that no accepted revision names them.
@@ -21,15 +28,16 @@ use axum::body::Bytes as BodyBytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::Json;
-use drive_archive::model::{caps, Revision, Snapshot};
+use drive_archive::model::{caps, Manifest, OpenedManifest, Revision, Snapshot};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::plan::DeletionPlan;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
+use crate::replicate::{read_source, Item};
 use crate::storage::StorageError;
-use crate::vaults::{authorize, index_of};
+use crate::vaults::{authorize, index_of, lock};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 type Res<T> = std::result::Result<T, String>;
@@ -38,33 +46,166 @@ fn e(x: impl std::fmt::Display) -> String {
     x.to_string()
 }
 
-/// The object identifiers that the manifests with these digests list, from
-/// the receipts that the relay stored, each with one manifest that lists it.
+/// The objects that the manifests with these digests list, each with one
+/// manifest that lists it. The inner error says why the objects of a
+/// manifest are not known for certain.
 async fn objects_of(
     state: &AppState,
     vault: Id,
-    manifests: &BTreeSet<Digest>,
-) -> Res<BTreeMap<Id, Digest>> {
+    manifests: &BTreeMap<Digest, String>,
+) -> Res<std::result::Result<BTreeMap<Id, Digest>, String>> {
     let mut out = BTreeMap::new();
-    if manifests.is_empty() {
-        return Ok(out);
+    let all: Vec<&Digest> = manifests.keys().collect();
+    // Manifests are large; a few at a time are in memory.
+    for some in all.chunks(50) {
+        let digests: Vec<Vec<u8>> = some.iter().map(|d| d.0.to_vec()).collect();
+        let rows = sqlx::query(
+            "SELECT m.digest, m.record_key, m.bytes, m.segments, \
+               ARRAY(SELECT object_id FROM receipts c WHERE c.session_id = m.session_id) \
+             FROM manifests m WHERE m.vault_id = $1 AND m.digest = ANY($2)",
+        )
+        .bind(vault.0.as_slice())
+        .bind(&digests)
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+        let mut left: BTreeSet<Digest> = some.iter().map(|d| **d).collect();
+        for r in rows {
+            let digest = Digest::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(|x| x.message)?;
+            left.remove(&digest);
+            let unsure = |what: &str| {
+                format!(
+                    "{} references manifest {}, {what}",
+                    manifests[&digest],
+                    digest.short()
+                )
+            };
+            let mut receipts = BTreeSet::new();
+            for o in r.get::<Vec<Vec<u8>>, _>(4) {
+                receipts.insert(Id::from_slice(&o).map_err(|x| x.message)?);
+            }
+            // The signed record says what it references; the index is used
+            // only where no target gives the record.
+            let listed = match read_manifest(state, &digest, r.get(1), r.get(2)).await {
+                Some(m) => m.manifest.segments.iter().map(|s| s.object_id).collect(),
+                None => {
+                    let names: Vec<String> = serde_json::from_value(r.get(3)).unwrap_or_default();
+                    let ids: BTreeSet<Id> =
+                        names.iter().filter_map(|n| Id::parse_hex(n).ok()).collect();
+                    if ids.len() != names.len() || ids.len() != receipts.len() {
+                        return Ok(Err(unsure(
+                            "which no storage target gives and whose stored receipts are not complete",
+                        )));
+                    }
+                    ids
+                }
+            };
+            if !listed.is_subset(&receipts) {
+                return Ok(Err(unsure(
+                    "which lists an object without a stored receipt",
+                )));
+            }
+            for id in receipts {
+                out.entry(id).or_insert(digest);
+            }
+        }
+        if let Some(d) = left.first() {
+            return Ok(Err(format!(
+                "{} references manifest {}, which the database does not know",
+                manifests[d],
+                d.short()
+            )));
+        }
     }
-    let digests: Vec<Vec<u8>> = manifests.iter().map(|d| d.0.to_vec()).collect();
+    Ok(Ok(out))
+}
+
+/// The signed manifest from the copy in the database or from the first
+/// target that has its exact bytes.
+async fn read_manifest(
+    state: &AppState,
+    digest: &Digest,
+    key: String,
+    kept: Option<Vec<u8>>,
+) -> Option<OpenedManifest> {
+    if let Some(b) = kept.filter(|b| Digest::of(b) == *digest) {
+        return Manifest::open(&b).ok();
+    }
+    let item = Item {
+        key,
+        length: None,
+        digest: *digest,
+    };
+    let bytes = read_source(state, "", &item).await.ok()?;
+    Manifest::open(&bytes).ok()
+}
+
+/// The manifests that the revisions from `from`, and the snapshots at or
+/// after `snapshots_from`, reference, each with the first record that names
+/// it. The inner error names a record that does not open.
+async fn references(
+    state: &AppState,
+    vault: Id,
+    from: i64,
+    snapshots_from: i64,
+) -> Res<std::result::Result<BTreeMap<Digest, String>, String>> {
+    let mut out: BTreeMap<Digest, String> = BTreeMap::new();
     let rows = sqlx::query(
-        "SELECT c.object_id, m.digest FROM manifests m JOIN receipts c ON c.session_id = m.session_id \
-         WHERE m.vault_id = $1 AND m.digest = ANY($2)",
+        "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number >= $2 ORDER BY number",
     )
     .bind(vault.0.as_slice())
-    .bind(&digests)
+    .bind(from)
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
     for r in rows {
-        let id = Id::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(|x| x.message)?;
-        let d = Digest::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        out.entry(id).or_insert(d);
+        let by = format!("revision {}", r.get::<i64, _>(0));
+        let Ok(opened) = Revision::open(&r.get::<Vec<u8>, _>(1)) else {
+            return Ok(Err(format!("{by} does not open")));
+        };
+        for d in opened.revision.manifest_digests {
+            out.entry(d).or_insert_with(|| by.clone());
+        }
     }
-    Ok(out)
+    let rows = sqlx::query(
+        "SELECT number, bytes FROM extra_records WHERE vault_id = $1 AND kind = 'snapshot' \
+         AND number >= $2 ORDER BY number",
+    )
+    .bind(vault.0.as_slice())
+    .bind(snapshots_from)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    for r in rows {
+        let by = format!("the snapshot of revision {}", r.get::<i64, _>(0));
+        let Ok(opened) = Snapshot::open(&r.get::<Vec<u8>, _>(1)) else {
+            return Ok(Err(format!("{by} does not open")));
+        };
+        for d in opened.snapshot.manifest_digests {
+            out.entry(d).or_insert_with(|| by.clone());
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// The report of a plan of a vault whose references are not certain: it
+/// keeps everything.
+fn uncertain(plan: &DeletionPlan, why: String) -> wire::PlanReport {
+    let why = format!("{why}, so what it needs is not certain");
+    wire::PlanReport {
+        keep: plan
+            .locators
+            .iter()
+            .map(|l| wire::LocatorEntry {
+                target_id: l.target_id.clone(),
+                key: l.key.clone(),
+                length: l.length,
+                reason: Some(why.clone()),
+            })
+            .collect(),
+        stale: Some(why),
+        ..Default::default()
+    }
 }
 
 /// What deleting the plan's locators would do now.
@@ -117,48 +258,18 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
     }
     // What revisions after the plan, and snapshots at or after it, still
     // reference.
-    let mut later = BTreeSet::new();
-    let mut referenced_by: BTreeMap<Digest, String> = BTreeMap::new();
-    let rows =
-        sqlx::query("SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2")
-            .bind(vault.0.as_slice())
-            .bind(plan.number as i64)
-            .fetch_all(&state.db)
-            .await
-            .map_err(e)?;
-    for r in rows {
-        let n: i64 = r.get(0);
-        let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        for d in opened.revision.manifest_digests {
-            later.insert(d);
-            referenced_by
-                .entry(d)
-                .or_insert_with(|| format!("revision {n}"));
-        }
-    }
-    let snaps = sqlx::query(
-        "SELECT number, bytes FROM extra_records WHERE vault_id = $1 AND kind = 'snapshot' AND number >= $2",
-    )
-    .bind(vault.0.as_slice())
-    .bind(plan.number as i64)
-    .fetch_all(&state.db)
-    .await
-    .map_err(e)?;
-    for r in snaps {
-        let n: i64 = r.get(0);
-        let s = Snapshot::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        for d in s.snapshot.manifest_digests {
-            later.insert(d);
-            referenced_by
-                .entry(d)
-                .or_insert_with(|| format!("the snapshot of revision {n}"));
-        }
-    }
-    let why_live: BTreeMap<Id, String> = objects_of(state, vault, &later)
-        .await?
-        .into_iter()
-        .map(|(id, d)| (id, referenced_by[&d].clone()))
-        .collect();
+    let number = plan.number as i64;
+    let later = match references(state, vault, number + 1, number).await? {
+        Ok(l) => l,
+        Err(why) => return Ok(uncertain(plan, why)),
+    };
+    let why_live: BTreeMap<Id, String> = match objects_of(state, vault, &later).await? {
+        Ok(live) => live
+            .into_iter()
+            .map(|(id, d)| (id, later[&d].clone()))
+            .collect(),
+        Err(why) => return Ok(uncertain(plan, why)),
+    };
     let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
     for l in &plan.locators {
         let entry = |reason: Option<String>| wire::LocatorEntry {
@@ -409,6 +520,44 @@ pub async fn cancel_plan(
 
 // -- execution ---------------------------------------------------------------------
 
+/// What a validation depends on: the latest revision, whether it is visible,
+/// and the count of snapshots. Revisions become visible in order, so none is
+/// unsettled when the latest is visible.
+type Marker = (i64, bool, i64);
+
+async fn marker(db: impl sqlx::PgExecutor<'_>, vault: Id) -> Res<Marker> {
+    let row = sqlx::query(
+        "SELECT number, state = 'visible', (SELECT count(*) FROM extra_records \
+           WHERE vault_id = $1 AND kind = 'snapshot') \
+         FROM revisions WHERE vault_id = $1 ORDER BY number DESC LIMIT 1",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_one(db)
+    .await
+    .map_err(e)?;
+    Ok((row.get(0), row.get(1), row.get(2)))
+}
+
+/// Validates a plan; the marker is from before, so that what arrives in the
+/// meantime shows.
+async fn validated(state: &AppState, plan: &DeletionPlan) -> Res<(Marker, wire::PlanReport)> {
+    let at = marker(&state.db, plan.vault_id).await?;
+    Ok((at, validate(state, plan).await?))
+}
+
+/// How long a plan at work waits for a revision that is being published,
+/// before it goes back to the queue.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// What one step of a plan ended with.
+enum Step {
+    Done,
+    /// The head moved since the plan was validated.
+    Moved,
+    /// A stale plan halts the vault.
+    Halted,
+}
+
 /// Runs every plan whose grace has passed, unless a stale plan halts its
 /// vault.
 pub async fn run_plans(state: &AppState) -> Res<usize> {
@@ -432,83 +581,163 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
         };
         let plan_id: Vec<u8> = row.get(0);
         let plan = DeletionPlan::decode(&row.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        let epoch: i64 = row.get(2);
-        let report = validate(state, &plan).await?;
+        if run_plan(state, &plan_id, &plan, row.get(2)).await? {
+            done += 1;
+        }
+    }
+}
+
+/// Runs one plan that this executor holds. False when it did not finish: it
+/// is then stale, or back in the queue.
+async fn run_plan(state: &AppState, plan_id: &[u8], plan: &DeletionPlan, epoch: i64) -> Res<bool> {
+    let (mut at, mut report) = validated(state, plan).await?;
+    let mut deleted: BTreeSet<(String, String)> = BTreeSet::new();
+    loop {
+        // A revision that arrived during the work is visible in a moment.
+        let end = tokio::time::Instant::now() + SETTLE;
+        while !at.1 && !deleted.is_empty() && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            (at, report) = validated(state, plan).await?;
+        }
+        let count = deleted.len() as i64;
         if let Some(why) = &report.stale {
-            tracing::warn!("deletion plan {} is stale: {why}", hex::encode(&plan_id));
-            finish(state, &plan_id, epoch, "stale", &report, 0).await?;
-            continue;
+            tracing::warn!("deletion plan {} is stale: {why}", hex::encode(plan_id));
+            finish(state, plan_id, epoch, "stale", &report, count).await?;
+            return Ok(false);
         }
         if report.waiting.is_some() {
-            sqlx::query(
-                "UPDATE deletion_plans SET state = 'pending', report = $3, \
-                 not_before = now() + interval '30 seconds' WHERE plan_id = $1 AND lease_epoch = $2",
-            )
-            .bind(&plan_id)
-            .bind(epoch)
-            .bind(serde_json::to_value(&report).map_err(e)?)
-            .execute(&state.db)
-            .await
-            .map_err(e)?;
-            continue;
+            requeue(state, plan_id, epoch, &report, count).await?;
+            return Ok(false);
         }
-        let mut deleted = 0;
-        for l in &report.delete {
-            // The lease epoch fences a stale executor before each deletion.
-            let mine: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM deletion_plans WHERE plan_id = $1 AND lease_epoch = $2",
-            )
-            .bind(&plan_id)
-            .bind(epoch)
-            .fetch_one(&state.db)
-            .await
-            .map_err(e)?;
-            if mine == 0 {
-                return Err("another executor took over the plan".into());
+        let next = report
+            .delete
+            .iter()
+            .find(|l| !deleted.contains(&(l.target_id.clone(), l.key.clone())));
+        let Some(l) = next else {
+            finish(state, plan_id, epoch, "done", &report, count).await?;
+            return Ok(true);
+        };
+        match delete_one(state, plan_id, plan.vault_id, epoch, at, l).await? {
+            Step::Done => {
+                deleted.insert((l.target_id.clone(), l.key.clone()));
+                fault::point("after-delete");
             }
-            let Some(target) = state.targets.iter().find(|t| t.target_id() == l.target_id) else {
-                continue;
-            };
-            let result = match target.stat(&l.key).await {
-                Ok(None) => "absent".to_string(),
-                Ok(Some(_)) => match target.delete_exact_replica(&l.key, None).await {
-                    Ok(()) => "deleted".to_string(),
-                    Err(StorageError::Failed(m)) | Err(StorageError::Conflict(m)) => {
-                        format!("failed: {m}")
-                    }
-                    Err(StorageError::InvalidRange) => "failed".to_string(),
-                },
-                Err(x) => format!("failed: {x}"),
-            };
-            sqlx::query(
-                "INSERT INTO deletion_log (plan_id, vault_id, target_id, key, result) VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(&plan_id)
-            .bind(plan.vault_id.0.as_slice())
+            Step::Moved => (at, report) = validated(state, plan).await?,
+            Step::Halted => {
+                requeue(state, plan_id, epoch, &report, count).await?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// Deletes one replica, unless something changed since the plan was
+/// validated at `at`. The vault stays locked from the look at its head to
+/// the end of the deletion: a commit or a snapshot is accepted before the
+/// look or after the deletion, never between them.
+async fn delete_one(
+    state: &AppState,
+    plan_id: &[u8],
+    vault: Id,
+    epoch: i64,
+    at: Marker,
+    l: &wire::LocatorEntry,
+) -> Res<Step> {
+    let mut tx = state.db.begin().await.map_err(e)?;
+    lock(&mut tx, vault).await.map_err(e)?;
+    // The lease epoch fences a stale executor before each deletion.
+    let mine = sqlx::query(
+        "UPDATE deletion_plans SET lease_until = now() + interval '10 minutes' \
+         WHERE plan_id = $1 AND lease_epoch = $2 AND state = 'executing'",
+    )
+    .bind(plan_id)
+    .bind(epoch)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?
+    .rows_affected();
+    if mine == 0 {
+        return Err("another executor took over the plan".into());
+    }
+    let halted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM deletion_plans WHERE vault_id = $1 AND state = 'stale'",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(e)?;
+    if halted > 0 {
+        return Ok(Step::Halted);
+    }
+    if marker(&mut *tx, vault).await? != at {
+        return Ok(Step::Moved);
+    }
+    let target = state
+        .targets
+        .iter()
+        .find(|t| t.target_id() == l.target_id)
+        .ok_or_else(|| format!("no target {}", l.target_id))?;
+    let result = match target.stat(&l.key).await {
+        Ok(None) => "absent".to_string(),
+        Ok(Some(_)) => match target.delete_exact_replica(&l.key, None).await {
+            Ok(()) => "deleted".to_string(),
+            Err(StorageError::Failed(m)) | Err(StorageError::Conflict(m)) => {
+                format!("failed: {m}")
+            }
+            Err(StorageError::InvalidRange) => "failed".to_string(),
+        },
+        Err(x) => format!("failed: {x}"),
+    };
+    sqlx::query(
+        "INSERT INTO deletion_log (plan_id, vault_id, target_id, key, result) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(plan_id)
+    .bind(vault.0.as_slice())
+    .bind(&l.target_id)
+    .bind(&l.key)
+    .bind(&result)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?;
+    let failed = result.starts_with("failed");
+    if !failed {
+        sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
             .bind(&l.target_id)
             .bind(&l.key)
-            .bind(&result)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await
             .map_err(e)?;
-            if result.starts_with("failed") {
-                return Err(format!(
-                    "deletion of {} at {}: {result}",
-                    l.key, l.target_id
-                ));
-            }
-            sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
-                .bind(&l.target_id)
-                .bind(&l.key)
-                .execute(&state.db)
-                .await
-                .map_err(e)?;
-            deleted += 1;
-            fault::point("after-delete");
-        }
-        finish(state, &plan_id, epoch, "done", &report, deleted).await?;
-        done += 1;
     }
+    tx.commit().await.map_err(e)?;
+    if failed {
+        return Err(format!(
+            "deletion of {} at {}: {result}",
+            l.key, l.target_id
+        ));
+    }
+    Ok(Step::Done)
+}
+
+/// Puts a plan back into the queue for a while.
+async fn requeue(
+    state: &AppState,
+    plan_id: &[u8],
+    epoch: i64,
+    report: &wire::PlanReport,
+    deleted: i64,
+) -> Res<()> {
+    sqlx::query(
+        "UPDATE deletion_plans SET state = 'pending', report = $3, deleted = greatest(deleted, $4), \
+         not_before = now() + interval '30 seconds' WHERE plan_id = $1 AND lease_epoch = $2",
+    )
+    .bind(plan_id)
+    .bind(epoch)
+    .bind(serde_json::to_value(report).map_err(e)?)
+    .bind(deleted)
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    Ok(())
 }
 
 async fn finish(
@@ -520,7 +749,9 @@ async fn finish(
     deleted: i64,
 ) -> Res<()> {
     sqlx::query(
-        "UPDATE deletion_plans SET state = $3, report = $4, deleted = deleted + $5, finished_at = now() \
+        // A run that starts over counts what the run before deleted again.
+        "UPDATE deletion_plans SET state = $3, report = $4, deleted = greatest(deleted, $5), \
+         finished_at = now() \
          WHERE plan_id = $1 AND lease_epoch = $2",
     )
     .bind(plan_id)
@@ -565,24 +796,27 @@ pub async fn clean_staging(state: &AppState) -> Res<usize> {
     .await
     .map_err(e)?;
     let mut removed = 0;
-    let mut named_cache: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
+    let mut vaults: BTreeMap<Id, Named> = BTreeMap::new();
     for r in rows {
         let session: Vec<u8> = r.get(0);
         let vault = Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
         let object = Id::from_slice(&r.get::<Vec<u8>, _>(2)).map_err(|x| x.message)?;
         let lost: bool = r.get(5);
-        // A winning attempt of a session whose manifest an accepted revision
-        // names is committed data, never staging.
-        if !lost {
-            let named = match named_cache.get(&session) {
-                Some(n) => *n,
-                None => {
-                    let n = session_is_named(state, vault, &session).await?;
-                    named_cache.insert(session.clone(), n);
-                    n
-                }
-            };
-            if named {
+        if let std::collections::btree_map::Entry::Vacant(v) = vaults.entry(vault) {
+            let at = marker(&state.db, vault).await?;
+            v.insert(Named::of(state, vault, at).await?);
+        }
+        // Most rows are committed data, which stays without a lock.
+        if vaults[&vault].keeps(&session, lost) {
+            continue;
+        }
+        let mut tx = state.db.begin().await.map_err(e)?;
+        lock(&mut tx, vault).await.map_err(e)?;
+        // What the accepted records name counts as long as none was added.
+        let at = marker(&mut *tx, vault).await?;
+        if vaults[&vault].at != at {
+            vaults.insert(vault, Named::of(state, vault, at).await?);
+            if vaults[&vault].keeps(&session, lost) {
                 continue;
             }
         }
@@ -590,7 +824,7 @@ pub async fn clean_staging(state: &AppState) -> Res<usize> {
         let in_receipt: i64 =
             sqlx::query_scalar("SELECT count(*) FROM receipts WHERE object_id = $1")
                 .bind(object.0.as_slice())
-                .fetch_one(&state.db)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(e)?;
         if lost && in_receipt > 0 {
@@ -608,40 +842,72 @@ pub async fn clean_staging(state: &AppState) -> Res<usize> {
             .bind(object.0.as_slice())
             .bind(vault.0.as_slice())
             .bind(&key)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await
             .map_err(e)?;
+        tx.commit().await.map_err(e)?;
         removed += 1;
     }
     Ok(removed)
 }
 
-async fn session_is_named(state: &AppState, vault: Id, session: &[u8]) -> Res<bool> {
-    let manifests: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT digest FROM manifests WHERE session_id = $1")
-            .bind(session)
-            .fetch_all(&state.db)
-            .await
-            .map_err(e)?;
-    if manifests.is_empty() {
-        return Ok(false);
+/// The upload sessions whose manifests the accepted records of a vault
+/// name, or why they are not known for certain.
+struct Named {
+    at: Marker,
+    sessions: std::result::Result<BTreeSet<Vec<u8>>, String>,
+}
+
+impl Named {
+    async fn of(state: &AppState, vault: Id, at: Marker) -> Res<Self> {
+        let sessions = named_sessions(state, vault).await?;
+        if let Err(why) = &sessions {
+            tracing::warn!("the staging of vault {vault} stays: {why}");
+        }
+        Ok(Self { at, sessions })
     }
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT bytes FROM revisions WHERE vault_id = $1")
-        .bind(vault.0.as_slice())
-        .fetch_all(&state.db)
-        .await
-        .map_err(e)?;
-    for bytes in rows {
-        let r = Revision::open(&bytes).map_err(|x| x.message)?;
-        if r.revision
-            .manifest_digests
-            .iter()
-            .any(|d| manifests.iter().any(|m| m.as_slice() == d.0.as_slice()))
-        {
-            return Ok(true);
+
+    /// True when an attempt of the session stays. A winning attempt of a
+    /// session whose manifest an accepted record names is committed data,
+    /// never staging.
+    fn keeps(&self, session: &Vec<u8>, lost: bool) -> bool {
+        match &self.sessions {
+            Ok(named) => !lost && named.contains(session),
+            Err(_) => true,
         }
     }
-    Ok(false)
+}
+
+async fn named_sessions(
+    state: &AppState,
+    vault: Id,
+) -> Res<std::result::Result<BTreeSet<Vec<u8>>, String>> {
+    let named = match references(state, vault, 1, 1).await? {
+        Ok(n) => n,
+        Err(why) => return Ok(Err(why)),
+    };
+    let digests: Vec<Vec<u8>> = named.keys().map(|d| d.0.to_vec()).collect();
+    let rows = sqlx::query(
+        "SELECT digest, session_id FROM manifests WHERE vault_id = $1 AND digest = ANY($2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&digests)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    let mut sessions = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    for r in rows {
+        found.insert(r.get::<Vec<u8>, _>(0));
+        sessions.insert(r.get::<Vec<u8>, _>(1));
+    }
+    if let Some((d, by)) = named.iter().find(|(d, _)| !found.contains(d.0.as_slice())) {
+        return Ok(Err(format!(
+            "{by} references manifest {}, which the database does not know",
+            d.short()
+        )));
+    }
+    Ok(Ok(sessions))
 }
 
 pub async fn worker(state: SharedState) {

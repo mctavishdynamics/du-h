@@ -24,14 +24,6 @@ starting default
 
 30
 
-## Expiry Warning Days Before
-
-7
-
-## Storage Grant Lifetime Minutes
-
-15
-
 ## Reservation Lifetime Seconds
 
 30
@@ -70,7 +62,11 @@ starting default
 
 ## Author Defaults
 
-The expiry warning, grant lifetime, reservation lifetime, backoff values, integrity retries, preview share, service budget, concurrent jobs, lowest limit and segment seconds at a limit are author defaults; the rest come from the architecture brief.
+The reservation lifetime, backoff values, integrity retries, preview share, service budget, concurrent jobs, lowest limit and segment seconds at a limit are author defaults; the rest come from the architecture brief.
+
+## Backoff
+
+The backoff values are for the daemon and the native client. A page has the shorter ones of [BrowserLoader.retries](../web/BrowserLoader.md#retries).
 
 ## Illustrations
 

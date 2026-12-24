@@ -117,6 +117,10 @@ pub struct RevisionsPage {
     pub revisions: Vec<RevisionEntry>,
     /// The starting number of the next page.
     pub next: Option<u64>,
+    /// The revision that revoked the grant of the device that asks, when
+    /// one did. The history that the device can read ends there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -127,6 +131,9 @@ pub struct RecordsRequest {
     /// Manifest digests.
     #[serde(default)]
     pub manifests: Vec<String>,
+    /// Digests of key envelope records.
+    #[serde(default)]
+    pub envelopes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,15 +150,17 @@ pub struct RecordEntry {
 pub struct Records {
     pub bootstrap: Option<RecordEntry>,
     pub manifests: Vec<RecordEntry>,
+    #[serde(default)]
+    pub envelopes: Vec<RecordEntry>,
 }
 
-/// The version that a writer expects a node to have now. The node is an
-/// opaque identifier; the service sees no names.
+/// One page of the key envelope records of a vault, by digest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExpectedVersion {
-    pub node: String,
-    pub version: Option<String>,
+pub struct KeyEnvelopes {
+    pub digests: Vec<String>,
+    /// The cursor of the next page.
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,8 +169,6 @@ pub struct Reserve {
     pub operation_id: String,
     pub predecessor_number: u64,
     pub predecessor_digest: String,
-    #[serde(default)]
-    pub expected_versions: Vec<ExpectedVersion>,
     /// The version identifiers that the change references.
     #[serde(default)]
     pub versions: Vec<String>,
@@ -359,6 +366,21 @@ pub struct Envelopes {
     pub envelopes: Vec<DeviceEnvelope>,
 }
 
+/// Envelopes of a scope access key for devices that hold a grant. The
+/// service keeps every one of them and replaces none.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutEnvelopes {
+    pub envelopes: Vec<DeviceEnvelope>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopesStored {
+    /// How many of them the service holds now: all of the request.
+    pub stored: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
@@ -452,8 +474,8 @@ pub struct ConfirmCoverage {
 
 // -- putRecord ------------------------------------------------------------------
 
-/// A signed record other than a revision or manifest: a snapshot or a head
-/// checkpoint of an owner device.
+/// A signed record other than a revision or manifest: a snapshot, a head
+/// checkpoint or a key envelope of an owner device.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PutRecord {
@@ -466,8 +488,10 @@ pub struct PutRecord {
 pub struct RecordStored {
     pub digest: String,
     pub key: String,
-    /// `snapshot` or `checkpoint`.
+    /// `snapshot`, `checkpoint` or `envelope`.
     pub kind: String,
+    /// The revision that the record names, or for a key envelope the
+    /// visible revision at which it was stored.
     pub number: u64,
 }
 

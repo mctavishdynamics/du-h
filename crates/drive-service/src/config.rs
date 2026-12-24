@@ -108,6 +108,8 @@ pub struct Identity {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "kebab-case")]
+// A service has a few of them, read once.
+#[allow(clippy::large_enum_variant)]
 pub enum Target {
     /// A directory on the server.
     ServerLocal {
@@ -127,6 +129,13 @@ pub enum Target {
         prefix: String,
         access_key: Secret,
         secret_key: Secret,
+        /// Another identity of the provider that may delete. The service
+        /// then deletes with it and does everything else with the keys
+        /// above, which need no right to delete.
+        #[serde(default)]
+        delete_access_key: Option<Secret>,
+        #[serde(default)]
+        delete_secret_key: Option<Secret>,
         /// The provider refuses a write to an existing key, as its
         /// capability report shows.
         #[serde(default)]
@@ -212,6 +221,21 @@ impl Config {
         }
         if config.targets[0].replica() {
             return Err("the first storage target is the primary and cannot be a replica".into());
+        }
+        for t in &config.targets {
+            if let Target::S3 {
+                id,
+                delete_access_key,
+                delete_secret_key,
+                ..
+            } = t
+            {
+                if delete_access_key.is_some() != delete_secret_key.is_some() {
+                    return Err(format!(
+                        "target {id}: delete_access_key and delete_secret_key belong together"
+                    ));
+                }
+            }
         }
         let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
         ids.sort();

@@ -10,13 +10,13 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use drive_archive::model::caps;
-use drive_archive::Id;
+use drive_archive::{Digest, Id};
 use drive_protocol as wire;
 use sqlx::Row;
 
 use crate::auth::DeviceClaim;
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::vaults::{authorize, index_of, lock, VaultIndex};
 use crate::{parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -328,9 +328,7 @@ pub async fn decide_pairing(
                     .ok_or_else(|| Problem::bad_request("an approval carries the envelope"))?,
             )
             .map_err(Problem::bad_request)?;
-            if envelope.len() > 4096 || !envelope.starts_with(b"age-encryption.org/v1\n") {
-                return Err(Problem::bad_request("the envelope is not an age envelope"));
-            }
+            check_envelope(&envelope)?;
             // The second line: an accepted revision records this grant
             // for exactly the keys of the request.
             let g = index
@@ -391,7 +389,122 @@ pub async fn decide_pairing(
     }))
 }
 
-// -- getEnvelopes and listDevices ------------------------------------------------------------
+// -- getEnvelopes, putEnvelopes and listDevices ------------------------------------------------
+
+/// The largest envelope for a device. It can hold the scope access keys of
+/// many epochs.
+const ENVELOPE_BYTES: usize = 64 * 1024;
+/// The envelopes that one grant can have for one access epoch, and one
+/// request can carry. Each rotation whose commit fails leaves one behind, and
+/// a full grant would block every later revocation, so the bound is far
+/// above what failures reach.
+const PER_EPOCH: i64 = 1024;
+const PER_REQUEST: usize = 1000;
+
+fn check_envelope(envelope: &[u8]) -> Result<()> {
+    if envelope.len() > ENVELOPE_BYTES || !envelope.starts_with(b"age-encryption.org/v1\n") {
+        return Err(Problem::bad_request(format!(
+            "the envelope is not an age envelope of at most {ENVELOPE_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Keeps envelopes of the scope access key for devices with a current
+/// grant. An owner device sends them before it commits the revision that
+/// begins the epoch. Nothing is ever replaced: when the answer of that
+/// commit is lost, the device can send other keys for the same epoch, and
+/// the ones that the history used must still be here.
+pub async fn put_envelopes(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<wire::EnvelopesStored>> {
+    let vault = parse_id(&vault)?;
+    let slot = state.vaults.slot(vault);
+    let mut slot = slot.lock().await;
+    let index = index_of(&state, &mut slot, vault).await?;
+    authorize(
+        &state,
+        &index,
+        &headers,
+        &method,
+        &path_and_query(&uri),
+        &body,
+        caps::MANAGE,
+    )
+    .await?;
+    let req: wire::PutEnvelopes = parse_json(&body)?;
+    if req.envelopes.is_empty() || req.envelopes.len() > PER_REQUEST {
+        return Err(Problem::bad_request(format!(
+            "a request carries 1 to {PER_REQUEST} envelopes"
+        )));
+    }
+    let mut tx = state.db.begin().await?;
+    lock(&mut tx, vault).await?;
+    for e in &req.envelopes {
+        check_envelope(&e.envelope)?;
+        let grant = parse_id(&e.grant_id)?;
+        if index
+            .authority
+            .grants
+            .get(&grant)
+            .is_none_or(|g| g.revoked_at.is_some())
+        {
+            return Err(Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "bindingMismatch",
+                format!("no accepted revision holds the grant {grant} as current"),
+            ));
+        }
+        if e.access_epoch != index.access_epoch && e.access_epoch != index.access_epoch + 1 {
+            return Err(Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "epochOutOfRange",
+                format!(
+                    "an envelope names access epoch {}, and the vault is at epoch {}",
+                    e.access_epoch, index.access_epoch
+                ),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO device_envelopes (vault_id, grant_id, access_epoch, digest, envelope) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(vault.0.as_slice())
+        .bind(grant.0.as_slice())
+        .bind(e.access_epoch as i64)
+        .bind(Digest::of(&e.envelope).0.as_slice())
+        .bind(&e.envelope)
+        .execute(&mut *tx)
+        .await?;
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM device_envelopes WHERE vault_id = $1 AND grant_id = $2 \
+             AND access_epoch = $3",
+        )
+        .bind(vault.0.as_slice())
+        .bind(grant.0.as_slice())
+        .bind(e.access_epoch as i64)
+        .fetch_one(&mut *tx)
+        .await?;
+        if kept > PER_EPOCH {
+            return Err(Problem::conflict(
+                "tooManyEnvelopes",
+                format!(
+                    "the grant {grant} already has {PER_EPOCH} envelopes for access epoch {}",
+                    e.access_epoch
+                ),
+            ));
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(wire::EnvelopesStored {
+        stored: req.envelopes.len() as u64,
+    }))
+}
 
 pub async fn get_envelopes(
     State(state): State<SharedState>,
@@ -412,12 +525,23 @@ pub async fn get_envelopes(
         caps::READ,
     )
     .await?;
+    let grants: Vec<Vec<u8>> = index
+        .authority
+        .grants
+        .values()
+        .filter(|g| g.grant.device_id == who.device && g.revoked_at.is_none())
+        .map(|g| g.grant.grant_id.0.to_vec())
+        .collect();
     let rows = sqlx::query(
-        "SELECT grant_id, access_epoch, envelope FROM pairings WHERE vault_id = $1 \
-         AND device_id = $2 AND state = 'approved'",
+        "SELECT grant_id, access_epoch, envelope FROM (\
+           SELECT grant_id, access_epoch, envelope, 0 AS source, decided_at AS at FROM pairings \
+             WHERE vault_id = $1 AND device_id = $2 AND state = 'approved' \
+           UNION ALL SELECT grant_id, access_epoch, envelope, 1, stored_at FROM device_envelopes \
+             WHERE vault_id = $1 AND grant_id = ANY($3)) e ORDER BY source, access_epoch, at",
     )
     .bind(vault.0.as_slice())
     .bind(who.device.0.as_slice())
+    .bind(&grants)
     .fetch_all(&state.db)
     .await?;
     let mut envelopes = Vec::new();

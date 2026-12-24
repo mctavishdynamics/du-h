@@ -70,8 +70,7 @@ func LoadKit(path, passphrasePath string) (*Kit, error) {
 		if err != nil {
 			return nil, Fail(Usage, "cannot read the passphrase file: %v", err)
 		}
-		pass := strings.TrimSuffix(strings.TrimSuffix(string(pp), "\n"), "\r")
-		id, err := age.NewScryptIdentity(pass)
+		id, err := age.NewScryptIdentity(firstLine(string(pp)))
 		if err != nil {
 			return nil, Fail(WrongKey, "the passphrase cannot be used: %v", err)
 		}
@@ -87,6 +86,13 @@ func LoadKit(path, passphrasePath string) (*Kit, error) {
 		return nil, Fail(Unsupported, "the kit uses protection %d, which this reader does not know", protection)
 	}
 	return parseKitBody(body)
+}
+
+// firstLine is the passphrase of a passphrase file: its first line without
+// the line ending. Later lines are ignored.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSuffix(line, "\r")
 }
 
 func parseKitBody(b []byte) (*Kit, error) {

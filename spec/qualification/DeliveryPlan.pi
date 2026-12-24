@@ -1,5 +1,29 @@
+from ../archive/KeyEnvelopeRecord import KeyEnvelopeRecord
+from ../catalog/CatalogMutation import CatalogMutation
+from ../catalog/Trash import Trash
 from ../client/LocalStore import LocalStore
 from ../client/LocalWriter import LocalWriter
+from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../design/InteractionModel import InteractionModel
+from ../desktop/DesktopApp import DesktopApp
+from ../interface/CollisionDialog import CollisionDialog
+from ../interface/FirstLaunch import FirstLaunch
+from ../interface/SettingsView import SettingsView
+from ../interface/TrashView import TrashView
+from ../interface/VersionHistory import VersionHistory
+from ../keys/KeyRoles import KeyRoles
+from ../keys/LockAndUnlock import LockAndUnlock
+from ../keys/RecoveryKit import RecoveryKit
+from ../keys/VaultCreation import VaultCreation
+from ../media/LocalSearch import LocalSearch
+from ../operations/Observability import Observability
+from ../publication/HistoryContinuation import HistoryContinuation
+from ../storage/Placement import Placement
+from ../tests/ChallengeScenarios import
+    RenamedMovedUpdatedTrashedFileRestoresWithoutTheService
+from ../transfer/TransferRoutes import TransferRoutes
+from ../worker/HeadlessClient import HeadlessClient
+from ./RecoveryDrill import RecoveryDrill
 
 export anchor DeliveryPlan:
     description:
@@ -35,6 +59,69 @@ export anchor DeliveryPlan:
             Sharing, account lifecycle, console, customer-controlled backup and
             exit. Exit when isolation, recipient verification, access changes
             and a real customer restore after service termination are validated.
+    openWork:
+        - Each item here is specified and not built. Its declaration stands, and
+            nothing may claim that the feature exists.
+        - At an unresolved fork a client lists the branches and an owner device
+            signs the continuation, as @{HistoryContinuation.fork} requires.
+            Today every client stops at the fork with a security warning.
+        - Search in fields extracted from content, with its indexing job and
+            shared index fragments, as @{LocalSearch} describes.
+        - The trash shows whether an independent backup still holds an item, as
+            @{TrashView.shows} and @{Trash} require, on the desktop and in the
+            browser.
+        - More than one owner device for a vault, with the owner signing secret
+            wrapped to each one, as @{KeyRoles.roles} describes, and the choice
+            of scope and capabilities when a pairing is approved. Until then the
+            device that created the vault is its only owner device.
+        - The rotation of the recovery key, which writes a @{KeyEnvelopeRecord}
+            for each catalog key and gives a new kit, as @{RecoveryKit}
+            describes. Readers open such records; no client writes one. At an
+            unresolved fork a reader checks a kit against the first recovery
+            recipient only, so a rotated kit would be called the wrong key
+            there.
+        - A pause, a drain and a display of the jobs of a worker in
+            @{HeadlessClient}.
+        - The choice of a deployment profile and of the recovery roots at vault
+            creation, and the confirmation of a weaker guarantee, as
+            @{DeploymentProfiles.rules} and @{VaultCreation.steps} require.
+        - The direct route to storage with its grants, as
+            @{TransferRoutes.directGrants} describes.
+        - The metrics that @{Observability.metrics} names.
+        - The count of bytes and objects of each target, with its alert and its
+            change of routing, as @{Placement.thresholds} and @{Placement.rules}
+            describe.
+        - The placement policy of a folder, which a client sets and new versions
+            follow, as @{Placement.rules} and @{CatalogMutation.operations}
+            require, and the challenge
+            @{RenamedMovedUpdatedTrashedFileRestoresWithoutTheService} with its
+            move to another storage target.
+        - The option to lock the vault with the screen lock, as
+            @{LockAndUnlock.nativeDevice} describes.
+        - In the setup of the desktop, the certificate status and protocol
+            version of the service, the suggestion to create or to join, the
+            read path with its first check, and the lock policy, as
+            @{FirstLaunch.steps} requires.
+        - In the desktop window, the mark and the time of cached content, the
+            name of a missing grant and the device that can give it, and the
+            details of a security warning, as @{InteractionModel.surfaceStates}
+            and @{InteractionModel.securityWarnings} require.
+        - In the desktop window, waiting for a change that is being saved before
+            the window closes, errors beside the control that caused them, and
+            rare settings behind a button, as @{InteractionModel.changes} and
+            @{InteractionModel.actionWeight} require.
+        - In the desktop window, the evidence strip of each version and the
+            download of one version, as @{VersionHistory} requires.
+        - In the settings of the desktop, the caches, the witnesses, the
+            independent access, the lock policy and a new passphrase, and the
+            sections that a locked device shows, as @{SettingsView} requires.
+        - In the desktop window, the sizes, times and evidence of both items in
+            the collision dialog, and a new question when the destination
+            changed while it was open, as @{CollisionDialog} requires.
+        - On the desktop, the status icon and the text scale of the system, as
+            @{DesktopApp.linux} requires.
+        - The recovery drill that an owner starts from settings, as
+            @{RecoveryDrill.ownerDrill} requires.
     rules:
         - The first milestone is format and recovery.
         - No managed recovery guarantee is marketed before the last milestone

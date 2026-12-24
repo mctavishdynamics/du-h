@@ -16,8 +16,8 @@ export anchor ProcessingJobs:
             A desktop or headless client; meanwhile original playback where
             supported, with an honest pending status.
         searchIndex:
-            A local endpoint; meanwhile search uses cached metadata and shows
-            its coverage.
+            Not in v1. A local endpoint, for the content fields of search;
+            meanwhile search uses names and paths.
         fullVerification:
             An authorized desktop or headless verifier; meanwhile storage
             receipts show separately from a full verification.
@@ -29,8 +29,8 @@ export anchor ProcessingJobs:
             replay.
     rules:
         - After a version is committed, the uploading client creates a job for
-            each derivative and index fragment that it could not make itself, so
-            the work survives the uploading client closing.
+            each derivative that it could not make itself, so the work survives
+            the uploading client closing.
         - A job has a stable key built from the input version, the recipe and
             the output role, never from a plaintext hash. Creating it twice
             gives one job.
@@ -56,15 +56,18 @@ export anchor ProcessingJobs:
             not reported as failed.
         - Each output is a @{MediaSidecar} signed by a device holding derive
             under @{Grants}, bound to its source version and recipe version.
-        - A result is refused when its lease epoch is stale, its recipe is older
-            than the current one, its source version was superseded, or its
-            device was revoked before submission. The first valid result for a
-            job key wins; a duplicate valid result is discarded.
+        - The service refuses a result when its lease epoch or the state of its
+            job no longer allows it, when its device or the signer of a sidecar
+            does not hold derive, or when it names a source version and manifest
+            digest that are not stored. The service cannot read a recipe. An
+            older version keeps its own derivatives. The first valid result for
+            a job key wins; a duplicate valid result is discarded.
         - A result in pieces names them. The service deletes the pieces of the
             same version that the winning result does not name, which are left
             over from work that stopped.
-        - When an owner device purges a version, its derivatives and their jobs
-            are deleted too.
+        - When an owner device purges a version, it has the service delete the
+            derivatives and their jobs at once. When that fails, the next
+            deletion plan does it.
         - A client shows a derivative only when its signature verifies, it names
             the vault, the source version and the manifest digest of that
             version, its signer holds read and derive over the vault scope at

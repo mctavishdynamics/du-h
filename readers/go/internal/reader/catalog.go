@@ -48,7 +48,8 @@ type Catalog struct {
 }
 
 // Replay applies the operations of the chain up to and including revision
-// number upTo (0 = the head).
+// number upTo (0 = the head). With an error it still returns the tree of the
+// last revision that applied, when a history is selected.
 func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 	if h.Selected == nil {
 		return nil, Fail(Conflicting, "no history is selected")
@@ -59,7 +60,7 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 			break
 		}
 		if r.BodyErr != nil {
-			return nil, Fail(WrongKey, "revision %d cannot be read with this kit: %v", r.Number, r.BodyErr)
+			return c, Fail(WrongKey, "revision %d cannot be read with this kit: %v", r.Number, r.BodyErr)
 		}
 		c.At = r
 		for i, op := range r.Ops {
@@ -69,10 +70,10 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 		}
 	}
 	if upTo != 0 && (c.At == nil || c.At.Number != upTo) {
-		return nil, Fail(Usage, "revision %d is not on the selected history (head %d)", upTo, h.Selected.Number)
+		return c, Fail(MissingRevision, "revision %d is above the verified head %d", upTo, h.Selected.Number)
 	}
 	if c.Root == nil {
-		return nil, Fail(MissingRevision, "the history creates no root")
+		return c, Fail(MissingRevision, "the history creates no root")
 	}
 	return c, nil
 }
@@ -278,6 +279,17 @@ func (n *Node) InTrash() bool {
 	return false
 }
 
+// InSystem reports whether the node or a folder above it carries the mark of
+// the reserved system area.
+func (n *Node) InSystem() bool {
+	for q := n; q != nil; q = q.Parent {
+		if q.System {
+			return true
+		}
+	}
+	return false
+}
+
 // Retained returns the versions that are neither current nor purged.
 func (n *Node) Retained() []*Version {
 	var out []*Version
@@ -322,15 +334,15 @@ func (n *Node) Path() string {
 	return s
 }
 
-// Lookup finds a node by a slash-separated path of exact names.
+// Lookup finds a node by a slash-separated path of exact names. A live entry
+// goes before an entry in trash that has the same name.
 func (c *Catalog) Lookup(path string) *Node {
 	n := c.Root
 	for _, part := range splitPath(path) {
 		var next *Node
 		for _, k := range n.SortedChildren() {
-			if string(k.Name) == part {
+			if string(k.Name) == part && (next == nil || next.Trashed && !k.Trashed) {
 				next = k
-				break
 			}
 		}
 		if next == nil {

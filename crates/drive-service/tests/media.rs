@@ -307,3 +307,99 @@ fn the_uploading_client_makes_its_own_previews() {
     let stored = every_stored_byte(&w.target);
     assert!(!contains(&stored, &fs::read(&preview).unwrap()[..64]));
 }
+
+/// A purge takes the previews and their jobs with it at once, and stands
+/// when the service cannot drop them now.
+#[test]
+fn a_purge_drops_its_derivatives_at_once() {
+    if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
+        eprintln!("skipped: bubblewrap or FFmpeg is missing");
+        return;
+    }
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let (token, pass) = (w.dir.path().join("token"), w.dir.path().join("pass"));
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "media passphrase\n").unwrap();
+    let home = w.dir.path().join("owner");
+    let d = DaemonProc::spawn(&bin, &home, "");
+    let ok = |args: &[&str]| {
+        let (code, r) = d.cli(args);
+        assert_eq!(code, 0, "{args:?}: {r}");
+        r
+    };
+    ok(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--kit-out",
+        &s(&w.dir.path().join("kit")),
+    ]);
+    let count = || -> i64 {
+        w._rt.block_on(async {
+            let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+            sqlx::query_scalar("SELECT count(*) FROM sidecars")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        })
+    };
+    ok(&["mkdir", "/In"]);
+    let preview = w.dir.path().join("preview.jpg");
+    for (name, to) in [("one.png", "/"), ("two.png", "/In"), ("three.png", "/")] {
+        let photo = w.dir.path().join(name);
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=600x400:rate=1",
+            "-frames:v",
+            "1",
+            &s(&photo),
+        ]);
+        ok(&["upload", &s(&photo), to, "--wait"]);
+        let at = format!("{}/{name}", to.trim_end_matches('/'));
+        wait_preview(&d, &at, "preview", &preview, "ready");
+    }
+    let all = count();
+    assert!(all >= 3, "{all}");
+    let (code, r) = d.cli(&["purge", "/one.png"]);
+    assert_eq!(code, 1);
+    assert!(
+        r["error"].as_str().unwrap().contains("held by others"),
+        "{r}"
+    );
+    let r = ok(&["purge", "/one.png", "--yes"]);
+    assert_eq!(r["derivativesDropped"], true, "{r}");
+    let left = count();
+    assert!(left < all, "{left} of {all}");
+    // The view of the window, with a folder.
+    let paths = drive_daemon::paths::Paths {
+        state: home.join("state"),
+        runtime: home.join("run"),
+    };
+    let view = |name: &str, params: serde_json::Value| {
+        let r = serde_json::json!({"op": "view", "view": name, "params": params});
+        drive_daemon::ipc::call(&paths, r).unwrap()
+    };
+    let r = view("purgeItem", serde_json::json!({"path": "/In"}));
+    assert_eq!(r["derivativesDropped"], true, "{r}");
+    let last = count();
+    assert!(last < left && last > 0, "{last} of {left}");
+    // The service fails: the purge stands, and the plan drops them later.
+    w.sql("ALTER TABLE sidecars RENAME TO away");
+    let r = ok(&["purge", "/three.png", "--yes"]);
+    assert_eq!(r["derivativesDropped"], false, "{r}");
+    w.sql("ALTER TABLE away RENAME TO sidecars");
+    let ls = ok(&["ls", "/"]);
+    assert_eq!(ls["entries"].as_array().unwrap().len(), 0, "{ls}");
+    ok(&["gc", "plan"]);
+    assert_eq!(count(), 0);
+}

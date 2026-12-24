@@ -55,6 +55,7 @@ type Authority struct {
 	PolicyT    uint64
 	HasPolicy  bool
 	VaultScope wire.ID
+	Epoch      uint64 // the access epoch of the revision
 }
 
 func (au *Authority) clone() *Authority {
@@ -263,6 +264,7 @@ type History struct {
 	Gaps       []string
 	Checkpoint []string
 	Fresh      bool
+	WrongKit   bool // the kit does not open this vault; nothing is left to read
 }
 
 // VerifyHistory builds and verifies the revision tree (section 7).
@@ -349,6 +351,13 @@ func (a *Archive) VerifyHistory(branch string) *History {
 			h.Remaining = append(h.Remaining, hd)
 		}
 	}
+	// The kit is judged before a fork is: a foreign kit reads nothing,
+	// whatever the state of the history.
+	if err := a.checkKit(h, initial, branch); err != nil {
+		a.Report.AddErr(err)
+		h.WrongKit = true
+		return h
+	}
 	// Gaps: any record that names a revision number above the highest
 	// verified branch head.
 	for _, r := range h.All {
@@ -377,12 +386,7 @@ func (a *Archive) VerifyHistory(branch string) *History {
 	case len(h.Remaining) == 1 && branch == "":
 		h.Selected = h.Remaining[0]
 	case len(h.Remaining) > 0 && branch != "":
-		var match []*Revision
-		for _, hd := range h.Remaining {
-			if branchMatches(hd, branch) {
-				match = append(match, hd)
-			}
-		}
+		match := matchBranch(h.Remaining, branch)
 		if len(match) == 1 {
 			h.Selected = match[0]
 		} else if len(match) == 0 {
@@ -391,11 +395,7 @@ func (a *Archive) VerifyHistory(branch string) *History {
 			a.Report.Add(Usage, "--branch %s names %d branch heads; give more digits", branch, len(match))
 		}
 	case len(h.Remaining) > 1:
-		var names []string
-		for _, hd := range h.Remaining {
-			names = append(names, fmt.Sprintf("revision %d digest %s", hd.Number, hex.EncodeToString(hd.Digest[:])))
-		}
-		a.Report.Add(Conflicting, "fork: %d branch heads remain (%s); name one with --branch", len(h.Remaining), strings.Join(names, "; "))
+		a.Report.Add(Conflicting, "fork: %d branch heads remain (%s); name one with --branch", len(h.Remaining), describeHeads(h.Remaining))
 	case len(h.Verified) > 0:
 		a.Report.Add(Conflicting, "every branch head is abandoned by a continuation")
 	}
@@ -406,7 +406,6 @@ func (a *Archive) VerifyHistory(branch string) *History {
 		for i, j := 0, len(h.Chain)-1; i < j; i, j = i+1, j-1 {
 			h.Chain[i], h.Chain[j] = h.Chain[j], h.Chain[i]
 		}
-		a.checkKitPin(h.Selected.Auth)
 	}
 	return h
 }
@@ -423,15 +422,78 @@ func branchMatches(hd *Revision, sel string) bool {
 	return false
 }
 
-func (a *Archive) checkKitPin(au *Authority) {
-	pin, ok := au.Pins[a.Kit.RecoveryEpoch]
-	if !ok {
-		a.Report.Add(WrongKey, "the kit opens recovery epoch %d, which the history never pins", a.Kit.RecoveryEpoch)
-		return
+// checkKit compares the recipient of the kit with the one that the history
+// pins for the recovery epoch of the kit.
+//
+// One head, or the one that --branch names, decides alone. At an unresolved
+// fork the state that the branches share decides. That state always holds the
+// pin of the bootstrap for the bootstrap epoch, so a kit whose epoch it does
+// not pin does not match the bootstrap either. When no revision verifies, only
+// the pin of the bootstrap is left.
+func (a *Archive) checkKit(h *History, initial *Authority, branch string) error {
+	heads := h.Remaining
+	if len(heads) == 0 {
+		heads = h.Heads
 	}
-	if pin != a.Kit.Identity.Recipient().String() {
-		a.Report.Add(WrongKey, "the kit does not open recovery epoch %d: the history pins another recipient", a.Kit.RecoveryEpoch)
+	if branch != "" {
+		if named := matchBranch(heads, branch); len(named) == 1 {
+			heads = named
+		}
 	}
+	au := initial
+	if r := commonRevision(heads); r != nil {
+		au = r.Auth
+	}
+	epoch := a.Kit.RecoveryEpoch
+	pin, ok := au.Pins[epoch]
+	switch {
+	case ok && pin == a.Kit.Identity.Recipient().String():
+		return nil
+	case ok:
+		return Fail(WrongKey, "the kit does not open recovery epoch %d: the history pins another recipient", epoch)
+	case len(heads) > 1:
+		return Fail(WrongKey, "the kit opens recovery epoch %d, which the %d branches of a fork do not share (%s); name one with --branch", epoch, len(heads), describeHeads(heads))
+	}
+	return Fail(WrongKey, "the kit opens recovery epoch %d, which the verified history never pins", epoch)
+}
+
+// commonRevision is the last revision that the chains of all heads hold, or
+// nil when they share only the bootstrap.
+func commonRevision(heads []*Revision) *Revision {
+	if len(heads) == 0 {
+		return nil
+	}
+	count := map[*Revision]int{}
+	for _, hd := range heads {
+		for r := hd; r != nil; r = r.Parent {
+			count[r]++
+		}
+	}
+	for r := heads[0]; r != nil; r = r.Parent {
+		if count[r] == len(heads) {
+			return r
+		}
+	}
+	return nil
+}
+
+func describeHeads(heads []*Revision) string {
+	var out []string
+	for _, hd := range heads {
+		out = append(out, fmt.Sprintf("revision %d digest %s", hd.Number, hex.EncodeToString(hd.Digest[:])))
+	}
+	return strings.Join(out, "; ")
+}
+
+// matchBranch returns the heads that a --branch selector names.
+func matchBranch(heads []*Revision, sel string) []*Revision {
+	var out []*Revision
+	for _, hd := range heads {
+		if branchMatches(hd, sel) {
+			out = append(out, hd)
+		}
+	}
+	return out
 }
 
 // verifyRevision checks a candidate on a verified predecessor whose
@@ -448,6 +510,12 @@ func (a *Archive) verifyRevision(r *Revision, parent *Authority) error {
 	} else if r.Scope != parent.VaultScope {
 		return errors.New("does not have the vault scope")
 	}
+	switch {
+	case n == 1 && r.AccessEpoch == 0:
+		return errors.New("names access epoch 0")
+	case n > 1 && (r.AccessEpoch < parent.Epoch || r.AccessEpoch-parent.Epoch > 1):
+		return fmt.Errorf("names access epoch %d after epoch %d; it may stay or rise by one", r.AccessEpoch, parent.Epoch)
+	}
 	rec := r.St.Rec
 	if len(rec.Sigs) != 1 {
 		return fmt.Errorf("has %d signatures, want 1", len(rec.Sigs))
@@ -456,6 +524,7 @@ func (a *Archive) verifyRevision(r *Revision, parent *Authority) error {
 		return errors.New("its signature does not verify")
 	}
 	au := parent.clone()
+	au.Epoch = r.AccessEpoch
 	if n == 1 {
 		au.VaultScope = r.Scope
 	}
@@ -511,6 +580,11 @@ func (a *Archive) verifyRevision(r *Revision, parent *Authority) error {
 		if op.HasMan && !inHeader[op.Manifest] {
 			return fmt.Errorf("operation %d names a manifest digest that header field 11 lacks", i)
 		}
+	}
+	// A storage root needs manage, as an operation needs its capability:
+	// without it the revision is invalid as a whole.
+	if len(roots) > 0 && caps&CapManage == 0 {
+		return errors.New("adds a storage root but its signer lacks manage")
 	}
 	r.Ops = ops
 	r.Roots = roots

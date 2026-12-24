@@ -138,6 +138,7 @@ mod signin {
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/authorize", get(authorize))
             .route("/token", post(token))
+            .route("/revoke", post(revoke))
             .with_state(p)
     }
 
@@ -145,7 +146,8 @@ mod signin {
         let i = &p.issuer;
         Json(
             json!({"issuer": i, "authorization_endpoint": format!("{i}/authorize"),
-                    "token_endpoint": format!("{i}/token"), "jwks_uri": format!("{i}/jwks")}),
+                    "token_endpoint": format!("{i}/token"),
+                    "revocation_endpoint": format!("{i}/revoke"), "jwks_uri": format!("{i}/jwks")}),
         )
         .into_response()
     }
@@ -166,6 +168,13 @@ mod signin {
         let to = format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]);
         p.codes.lock().unwrap().insert(code, q);
         Redirect::to(&to).into_response()
+    }
+
+    /// RFC 7009: the answer is the same for a token that is not known.
+    async fn revoke(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> StatusCode {
+        assert_eq!(f["client_id"], "drive-desktop");
+        p.refresh.lock().unwrap().remove(&f["token"]);
+        StatusCode::OK
     }
 
     fn refused() -> Response {
@@ -457,6 +466,23 @@ impl World {
         self.run_sql(&admin_url().unwrap(), sql);
     }
 
+    /// One value from the database of the service.
+    pub fn ask<T>(&self, sql: &str) -> T
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+        T: Send + Unpin,
+    {
+        self._rt.block_on(async {
+            let pool = sqlx::PgPool::connect(&self.db)
+                .await
+                .expect("test database");
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+                .fetch_one(&pool)
+                .await
+                .expect("one value")
+        })
+    }
+
     /// One statement in the database of the service.
     pub fn sql(&self, sql: &str) {
         self.run_sql(&self.db, &[sql.to_string()]);
@@ -635,6 +661,44 @@ pub fn problem_code<T: std::fmt::Debug>(r: Result<T, Failure>) -> String {
         Err(Failure::Problem(p)) => p.code,
         other => panic!("expected a problem, got {other:?}"),
     }
+}
+
+/// Pairs a new device through the service and returns its keys and a store
+/// that signs as it.
+pub fn pair(
+    w: &World,
+    owner: &mut Session,
+    capabilities: u64,
+) -> (drive_client::pairing::PairingKeys, RemoteStore) {
+    use drive_client::pairing::{fingerprint, PairingKeys};
+    let keys = PairingKeys::generate();
+    let store = w
+        .store("owner")
+        .with_device(keys.device_id, &keys.signing.seed());
+    let created = store
+        .create_pairing(&drive_protocol::CreatePairing {
+            vault_id: Some(owner.state.vault().hex()),
+            device_id: keys.device_id.hex(),
+            signing_key: hex::encode(keys.signing.public()),
+            unwrap_recipient: keys.unwrap_recipient(),
+            platform: "linux".into(),
+            capabilities,
+        })
+        .expect("a pairing request");
+    let (bootstrap, _) =
+        drive_archive::model::Bootstrap::open(&created.bootstrap).expect("the bootstrap");
+    let request = Id::parse_hex(&created.request_id).unwrap();
+    let code = fingerprint(
+        &bootstrap.trust_anchor,
+        request,
+        keys.device_id,
+        &keys.signing.public(),
+        &keys.unwrap_recipient(),
+    );
+    let remote = device_store(w, owner);
+    drive_remote::approve_pairing(owner, &remote, request, &code, "second device", None)
+        .expect("approve");
+    (keys, store)
 }
 
 /// A binary of the workspace, built when missing.

@@ -25,10 +25,9 @@ export anchor UploadSession:
             time of verification.
         lastActivity: The time of the last request.
     rules:
-        - A receipt is written only after the service verified the exact
-            winning ciphertext: its length and digest through a qualified
-            provider checksum or a read back. An ETag is opaque unless the
-            provider contract proves otherwise.
+        - A receipt is written only after the service verified the exact winning
+            ciphertext: its length and digest through a read back. An ETag is
+            opaque.
         - A repeated write of an already confirmed segment returns its receipt.
             Different bytes for a confirmed index are rejected.
         - A segment body is a segment record of age ciphertext and carries no
@@ -47,8 +46,9 @@ export anchor UploadSession:
         - A manifest that is already stored answers with its receipt again, also
             when its session is fenced.
         - A session expires after the paused upload grace of @{TransferDefaults}
-            without activity; the client warns before. Expiry releases the
+            without activity. A paused job shows the date. Expiry releases the
             reservation of capacity and marks its objects for staging cleanup.
-        - Cancel and revocation fence the session: no new attempt is accepted,
-            and outstanding writes settle before capacity is released.
+        - A cancel fences the session, and a revocation fences every session of
+            the removed device: no new attempt is accepted, and outstanding
+            writes settle before capacity is released.
         - Receipts survive a change of route; they name objects, not routes.

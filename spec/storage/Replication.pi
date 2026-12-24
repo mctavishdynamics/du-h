@@ -1,5 +1,3 @@
-from ../archive/ReplicaInventory import ReplicaInventory
-
 export anchor Replication:
     description:
         How ciphertext and recovery records are copied and moved between targets
@@ -8,8 +6,11 @@ export anchor Replication:
     copy:
         - Copy ciphertext objects first and verify each exact copy, then the
             recovery records, then a complete checkpoint of coverage.
-        - The replica is discoverable from its own root without the primary,
-            through its @{ReplicaInventory}.
+        - The replica is discoverable from its own root without the primary. The
+            root holds the bootstrap, the manifests, the objects, the revision
+            records, the snapshots, the head checkpoints and the derivatives of
+            the history that it covers, in the same layout as any other root. V1
+            writes no inventory record.
         - Restoration is tested with the whole primary location missing.
         - A target is the primary, a recovery root of publication or a replica.
             The first target is the primary: the relay stores objects and
@@ -33,8 +34,14 @@ export anchor Replication:
             order. A purge deletes them at every target.
     check:
         - Every target is checked as a whole when it has no complete check, and
-            then every seven days after one. Each object and record that the
-            service knows is read there and compared with its digest.
+            then every seven days after one. Each object, manifest, derivative
+            and bootstrap that the service knows is read there and compared with
+            its digest. On the first target the check does the same for every
+            revision record, snapshot and head checkpoint.
+        - On another target it compares and repairs the revision records,
+            snapshots and head checkpoints only up to the revision that the
+            target covers, because a revision record on a target promises its
+            objects. The replication alone puts later ones there.
         - A snapshot or a head checkpoint that the service accepted in the last
             ten minutes, and the bootstrap of a vault whose first revision is
             not visible, are left out of the comparison: their write may still
@@ -59,8 +66,8 @@ export anchor Replication:
         - The former primary can stay as a replica or leave the configuration.
             The service never deletes its files when it leaves.
     move:
-        - Copy, verify, publish a signed location record through an authorized
-            client, confirm external coverage, and only then retire old
+        - Copy, verify, add the new storage root in a signed revision of an
+            owner device, confirm external coverage, and only then retire old
             locations under retention.
         - A replica that only the service recorded is provisional until a client
             confirms it. The coverage of a target is provisional until a client

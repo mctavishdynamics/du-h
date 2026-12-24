@@ -6,7 +6,8 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 ## Service Restore
 
-- After the operator restores PostgreSQL from a backup, the service fences old workers and leases, reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.
+- After the operator restores PostgreSQL from a backup, the service reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.
+- At each start the service looks for a restore. When the database is on a new timeline, or storage held a revision that the database lacked, it fences the old workers, leases and reservations. An ordinary start leaves leases to their own expiry and frees the leases of exports. A restore that shows neither sign is not detected, and its old leases and reservations end by their own expiry.
 - A recovery root other than the first that does not answer is reported and skipped while the first target holds the visible head of the database, and the export writes it what it lacks when it answers. The first target must answer, and otherwise the service does not start.
 - The service takes in a stored revision by the same checks as a commit, with its manifests, records and previews. An upload that was open at the backup and finished after it is never treated as abandoned.
 - A snapshot or a head checkpoint is taken in only when its signer still holds manage at the present head and it names a revision that the history holds with that digest. A derivative is taken in only when its signer still holds read and derive and its source manifest is stored.

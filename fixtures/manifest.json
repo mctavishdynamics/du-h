@@ -655,9 +655,6 @@
       "name": "snapshot-forged"
     },
     {
-      "name": "browser-restore-all",
-      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -667,22 +664,22 @@
         "{output}",
         "--include-trash"
       ],
+      "command": "restore",
+      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
       "expect": {
         "exit": 0,
         "files": {
+          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Archive/todo.md": "edd978a6f89c97ea5d1ce1a5ab4611c64ad843ce0d4f8171cfd330dbe4699249",
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Restored trash/Ünïcödé café.txt": "ad0ef46cc6627bda2893c0f05bc388a2305f700d2e6d2b52c163546c2bacd018",
           "restore-name-map.json": null
         }
-      }
+      },
+      "name": "browser-restore-all"
     },
     {
-      "name": "browser-restore-current-only",
-      "description": "Current versions of a browser-written vault, without trash.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -692,6 +689,8 @@
         "{output}",
         "--current-only"
       ],
+      "command": "restore",
+      "description": "Current versions of a browser-written vault, without trash.",
       "expect": {
         "exit": 0,
         "files": {
@@ -699,12 +698,10 @@
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         }
-      }
+      },
+      "name": "browser-restore-current-only"
     },
     {
-      "name": "browser-verify-full",
-      "description": "Every byte of a browser-written vault authenticates.",
-      "command": "verify",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -712,24 +709,786 @@
         "archives/browser-history/store",
         "--full"
       ],
+      "command": "verify",
+      "description": "Every byte of a browser-written vault authenticates.",
       "expect": {
         "exit": 0
-      }
+      },
+      "name": "browser-verify-full"
     },
     {
-      "name": "browser-list",
-      "description": "The catalog of a browser-written vault lists without fetching originals.",
-      "command": "list",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
         "--source",
         "archives/browser-history/store"
       ],
+      "command": "list",
+      "description": "The catalog of a browser-written vault lists without fetching originals.",
       "expect": {
         "exit": 0,
         "stdoutContains": "beach.jpg"
-      }
+      },
+      "name": "browser-list"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/rotation/vault.kit",
+        "--source",
+        "archives/rotation/store",
+        "--output",
+        "{output}",
+        "--current-only"
+      ],
+      "command": "restore",
+      "description": "Two devices were removed, each in the first revision of a new access epoch. The kit opens the files of all three epochs.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "five.txt": "142db15968ab083da903aca814632f4cb6c89b1a0ce1411aff350ec0fe146865",
+          "four.txt": "f3a705024e1bb2c1195244af6d7a2485fdc21ec005a20471e0bee132e7352805",
+          "one.txt": "64e1d3aa6e9682298de9c4d3786349ab86888df542f3a01db82c5d0ff2d74ebc",
+          "three.txt": "30aaa0d271ffdcaa01749c265bcbc1b6ef8509ac83ff556bdd61d6b5400b544d",
+          "two.txt": "fc9587c274b5bc5084550e83c3c336da46dca48f9fd2a2afa2e6d1e1e5d94a59"
+        }
+      },
+      "name": "rotation-restore-all"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/rotation/vault.kit",
+        "--source",
+        "archives/rotation/store"
+      ],
+      "command": "inspect",
+      "description": "A snapshot in the third access epoch matches the replay across the epochs.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "snapshot of revision 10 matches the replay"
+      },
+      "name": "rotation-snapshot"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/rotation/vault.kit",
+        "--source",
+        "archives/rotation/store",
+        "--output",
+        "{output}/catalog.json"
+      ],
+      "command": "export-catalog",
+      "description": "The catalog export of a history with three access epochs.",
+      "expect": {
+        "exit": 0,
+        "json": {
+          "catalog.json": {
+            "format": "drive-catalog-export/1",
+            "headDigest": "f689177a646952fce3bc40de5192ad47e9156a72dcaa6b4769e0fb77565ddf90",
+            "nodes": [
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "two.txt",
+                "nameBase64": "dHdvLnR4dA==",
+                "nodeId": "4bee141ba5968497ef9db974d2e181be",
+                "parentId": "4d212d21e97b6c5b7dcc0536ac72644f",
+                "path": "/two.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "fc9587c274b5bc5084550e83c3c336da46dca48f9fd2a2afa2e6d1e1e5d94a59",
+                    "manifestDigest": "d1b9e2878be2bc0c2836ed829c95d34e0e961075206732ec4b4785709a95e190",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 4,
+                    "size": 19,
+                    "versionId": "d5255265134ac8dc29b756c185078a40"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "five.txt",
+                "nameBase64": "Zml2ZS50eHQ=",
+                "nodeId": "6e698a15bda29e0b4277fb2c3cdde9b1",
+                "parentId": "4d212d21e97b6c5b7dcc0536ac72644f",
+                "path": "/five.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "142db15968ab083da903aca814632f4cb6c89b1a0ce1411aff350ec0fe146865",
+                    "manifestDigest": "f9685e8a0b2465265988e9dadfd5c8d1be6c26e04f872d7084c9b12ee605f474",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 10,
+                    "size": 20,
+                    "versionId": "64c1dc2ac7b980c27ea08a1d7d46c1d2"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "four.txt",
+                "nameBase64": "Zm91ci50eHQ=",
+                "nodeId": "70b167d69664b064e8b020fb4f3654d3",
+                "parentId": "4d212d21e97b6c5b7dcc0536ac72644f",
+                "path": "/four.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "f3a705024e1bb2c1195244af6d7a2485fdc21ec005a20471e0bee132e7352805",
+                    "manifestDigest": "72c3ba879f4eb0ed5cb0f63e05cce451bcaceadfeb0053a24a1e041a9372309c",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 8,
+                    "size": 20,
+                    "versionId": "284f7fc872fcccb7647d8e0f607e027e"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "one.txt",
+                "nameBase64": "b25lLnR4dA==",
+                "nodeId": "caee3bd5bccd45140543345833ecaff3",
+                "parentId": "4d212d21e97b6c5b7dcc0536ac72644f",
+                "path": "/one.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "64e1d3aa6e9682298de9c4d3786349ab86888df542f3a01db82c5d0ff2d74ebc",
+                    "manifestDigest": "db16adeb7ad3d34b60c572982e395cd53ee8aa4352b063cd752a4bae2d6eb24e",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 2,
+                    "size": 19,
+                    "versionId": "19f46b233d01f84990ea9d948bb1e559"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "three.txt",
+                "nameBase64": "dGhyZWUudHh0",
+                "nodeId": "e645ade6f0938cc197882275e2561946",
+                "parentId": "4d212d21e97b6c5b7dcc0536ac72644f",
+                "path": "/three.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "30aaa0d271ffdcaa01749c265bcbc1b6ef8509ac83ff556bdd61d6b5400b544d",
+                    "manifestDigest": "152f95b0ac3197cd39d0afe6e71937b4e533823562675823172b6f780a68cecb",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 6,
+                    "size": 21,
+                    "versionId": "79e63de276856d3324601a19d1240c64"
+                  }
+                ]
+              }
+            ],
+            "revision": 10,
+            "rootId": "4d212d21e97b6c5b7dcc0536ac72644f",
+            "vaultId": "c19ced83a46fe928abbe009344011cfd"
+          }
+        }
+      },
+      "name": "rotation-export"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/rotation-ended-epoch/vault.kit",
+        "--source",
+        "archives/rotation-ended-epoch/store"
+      ],
+      "command": "inspect",
+      "description": "The newest revision names an access epoch that a later one ended. It is invalid, so its number is a gap.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "rotation-ended-epoch"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Work",
+        "--current-only"
+      ],
+      "command": "restore",
+      "description": "A selected folder lands at the output root under its own name.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Work/Inner/deep.txt": "53ee0df288d4f5a6e3ffca5d41ecb6eaf0d3d50cf6441c362a7d0f3bf37728a0",
+          "Work/plan.md": "bbb04ec5f9a99002b16186e691bf1fd8da978936a621c95199563be73f335221"
+        }
+      },
+      "name": "selection-folder"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Work",
+        "--current-only",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "Beside a selected folder, only what was trashed from below it restores as trash.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Restored trash/old.txt": "87b86a9f9e06007dc88bef0b92d8f046e2795cbdb25c211a4f2326570e2b820c",
+          "Work/Inner/deep.txt": "53ee0df288d4f5a6e3ffca5d41ecb6eaf0d3d50cf6441c362a7d0f3bf37728a0",
+          "Work/plan.md": "bbb04ec5f9a99002b16186e691bf1fd8da978936a621c95199563be73f335221",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "selection-folder-with-trash"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Other/elsewhere.txt",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "A selected entry in trash restores into the folder of restored trash.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Restored trash/elsewhere.txt": "501ad08f5b0ec97550c6db97022397b6ceb5dc58cffaa9b1e806d3802daa830d",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "selection-trashed-file"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Work/plan.md",
+        "--version",
+        "5"
+      ],
+      "command": "restore",
+      "description": "A version is selected by the revision that committed it, and keeps the name of the file.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "plan.md": "c318c4127713040430ab48c2419f4edb20fdf4f33c76233fff59a57bf3390e51"
+        }
+      },
+      "name": "selection-version"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Work",
+        "--version",
+        "5"
+      ],
+      "command": "restore",
+      "description": "In a folder, the files that the revision did not write are left out.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Work/plan.md": "c318c4127713040430ab48c2419f4edb20fdf4f33c76233fff59a57bf3390e51"
+        }
+      },
+      "name": "selection-version-in-folder"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--output",
+        "{output}/catalog.json"
+      ],
+      "command": "export-catalog",
+      "description": "The catalog export with folders, versions and trash.",
+      "expect": {
+        "exit": 0,
+        "json": {
+          "catalog.json": {
+            "format": "drive-catalog-export/1",
+            "headDigest": "4e83bebc907cf71192daeaae472a8e8c4bedfe0dda211654fd5a66956b1c96cc",
+            "nodes": [
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "elsewhere.txt",
+                "nameBase64": "ZWxzZXdoZXJlLnR4dA==",
+                "nodeId": "0db37a40cbdfa7d089dde46cbda4057f",
+                "parentId": "b6fda5cd8da7a35399c07694a12c3d00",
+                "path": "/Other/elsewhere.txt",
+                "purged": false,
+                "trashed": {
+                  "originalParent": "b6fda5cd8da7a35399c07694a12c3d00",
+                  "revision": 11
+                },
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "501ad08f5b0ec97550c6db97022397b6ceb5dc58cffaa9b1e806d3802daa830d",
+                    "manifestDigest": "7415cdbef4c0d80cb399e4b6be4b34d3d8d9d27d6f9664db530013c4b800e80d",
+                    "mtimeNs": 1700000500000000000,
+                    "purged": false,
+                    "revision": 9,
+                    "size": 10,
+                    "versionId": "298e6698772d33f1a525e521edd964ca"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "deep.txt",
+                "nameBase64": "ZGVlcC50eHQ=",
+                "nodeId": "69eb6ccc2aa6044c008946036bd02df2",
+                "parentId": "ba9b157a127b1e3c87e840d00cdb7284",
+                "path": "/Work/Inner/deep.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "53ee0df288d4f5a6e3ffca5d41ecb6eaf0d3d50cf6441c362a7d0f3bf37728a0",
+                    "manifestDigest": "85b46e086e11fc66fbbc12bd97fc4c48c2e6b0f3f2327c7dad2828bf1e8fcad1",
+                    "mtimeNs": 1700000300000000000,
+                    "purged": false,
+                    "revision": 7,
+                    "size": 5,
+                    "versionId": "12a1a70f0d8e034db3aa9fdf31ea0ae7"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "old.txt",
+                "nameBase64": "b2xkLnR4dA==",
+                "nodeId": "6fe62d6e025169fb0311ad2ec9fc6121",
+                "parentId": "ba9b157a127b1e3c87e840d00cdb7284",
+                "path": "/Work/Inner/old.txt",
+                "purged": false,
+                "trashed": {
+                  "originalParent": "ba9b157a127b1e3c87e840d00cdb7284",
+                  "revision": 10
+                },
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "87b86a9f9e06007dc88bef0b92d8f046e2795cbdb25c211a4f2326570e2b820c",
+                    "manifestDigest": "bd06c28b402e34f35da6a5a2276bf9c5fa02f92ae8382572c8f804147ea5e24d",
+                    "mtimeNs": 1700000400000000000,
+                    "purged": false,
+                    "revision": 8,
+                    "size": 4,
+                    "versionId": "73985b31c09f1a881c5f2ff31e04455a"
+                  }
+                ]
+              },
+              {
+                "kind": "folder",
+                "mtimeNs": 1700000000000000000,
+                "name": "Work",
+                "nameBase64": "V29yaw==",
+                "nodeId": "795adc3dd596e531b7fd2338fcd4f9b9",
+                "parentId": "056fed7e8646743a039af966754038a4",
+                "path": "/Work",
+                "purged": false,
+                "trashed": null,
+                "versions": []
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "plan.md",
+                "nameBase64": "cGxhbi5tZA==",
+                "nodeId": "9c060f2f2e87dc90a8c78e1d297a3cc9",
+                "parentId": "795adc3dd596e531b7fd2338fcd4f9b9",
+                "path": "/Work/plan.md",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": false,
+                    "fileDigest": "c318c4127713040430ab48c2419f4edb20fdf4f33c76233fff59a57bf3390e51",
+                    "manifestDigest": "19d67722cee3da6e39cb575c1decd5b54de4db8ef026fdc17737f45914e29358",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 5,
+                    "size": 7,
+                    "versionId": "d3b8a503141fcd8390e1fca855bffd05"
+                  },
+                  {
+                    "current": true,
+                    "fileDigest": "bbb04ec5f9a99002b16186e691bf1fd8da978936a621c95199563be73f335221",
+                    "manifestDigest": "76b3113c02ed248098f3f42b63bdd417f1460ea3cfe6ef859832f9bebe2af8a8",
+                    "mtimeNs": 1700000200000000000,
+                    "purged": false,
+                    "revision": 6,
+                    "size": 7,
+                    "versionId": "e94b4115288c212c8e81548727631e25"
+                  }
+                ]
+              },
+              {
+                "kind": "folder",
+                "mtimeNs": 1700000000000000000,
+                "name": "Other",
+                "nameBase64": "T3RoZXI=",
+                "nodeId": "b6fda5cd8da7a35399c07694a12c3d00",
+                "parentId": "056fed7e8646743a039af966754038a4",
+                "path": "/Other",
+                "purged": false,
+                "trashed": null,
+                "versions": []
+              },
+              {
+                "kind": "folder",
+                "mtimeNs": 1700000000000000000,
+                "name": "Inner",
+                "nameBase64": "SW5uZXI=",
+                "nodeId": "ba9b157a127b1e3c87e840d00cdb7284",
+                "parentId": "795adc3dd596e531b7fd2338fcd4f9b9",
+                "path": "/Work/Inner",
+                "purged": false,
+                "trashed": null,
+                "versions": []
+              }
+            ],
+            "revision": 11,
+            "rootId": "056fed7e8646743a039af966754038a4",
+            "vaultId": "84bf6d05281b3d9652bae2729c8fa2fc"
+          }
+        }
+      },
+      "name": "selection-export"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/selection/vault.kit",
+        "--source",
+        "archives/selection/store",
+        "--revision",
+        "9999"
+      ],
+      "command": "inspect",
+      "description": "A selected revision above the verified head is a missing revision.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "selection-revision-above-head"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/operations/vault.kit",
+        "--source",
+        "archives/operations/store",
+        "--output",
+        "{output}",
+        "--current-only"
+      ],
+      "command": "restore",
+      "description": "A purge of the root, two restores into a purged folder and a reused version identifier are skipped.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "kept.txt": "619354140c6cbd02dbc004c504bbac11a276f439cb79c5ace6069d3e7a5400dc"
+        }
+      },
+      "name": "operations-broken"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/operations/vault.kit",
+        "--source",
+        "archives/operations/store",
+        "--output",
+        "{output}/catalog.json"
+      ],
+      "command": "export-catalog",
+      "description": "Both readers see the same tree after the skipped operations.",
+      "expect": {
+        "exit": 0,
+        "json": {
+          "catalog.json": {
+            "format": "drive-catalog-export/1",
+            "headDigest": "7a776fed0cb5e991e16a8bcd150e4f22ba5ddc209b89d51cd3b4355d8289a5a0",
+            "nodes": [
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "kept.txt",
+                "nameBase64": "a2VwdC50eHQ=",
+                "nodeId": "4b93d6265acba6e07162b1275c0cbb0b",
+                "parentId": "548152fe6f82f902be8803d27a53f668",
+                "path": "/kept.txt",
+                "purged": false,
+                "trashed": null,
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "619354140c6cbd02dbc004c504bbac11a276f439cb79c5ace6069d3e7a5400dc",
+                    "manifestDigest": "48ad11e90ca9d0a8c03296bb2c32afb3834f8f0b2652fdcf6967894cbf228a29",
+                    "mtimeNs": 1700000100000000000,
+                    "purged": false,
+                    "revision": 2,
+                    "size": 5,
+                    "versionId": "e407e0fcca7a3a0c6357be0117e035cb"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "orphan.txt",
+                "nameBase64": "b3JwaGFuLnR4dA==",
+                "nodeId": "6b0d3b566ded98e86a2509fc944abb11",
+                "parentId": "f2d75f1963d3ecbb7acb87ab4b93e450",
+                "path": "/Gone/orphan.txt",
+                "purged": true,
+                "trashed": {
+                  "originalParent": "f2d75f1963d3ecbb7acb87ab4b93e450",
+                  "revision": 5
+                },
+                "versions": [
+                  {
+                    "current": false,
+                    "fileDigest": "a6c9dc655a84df3c24dba0dba27d11b738cd49099c5e6695035a29bba4a7c71b",
+                    "manifestDigest": "b05b234eec44e95c7894c88eb8a5ae494251195aacabc4f1911db02045412e93",
+                    "mtimeNs": 1700000200000000000,
+                    "purged": true,
+                    "revision": 4,
+                    "size": 7,
+                    "versionId": "6872e5e1b5f372d83516bce54b5e4273"
+                  }
+                ]
+              },
+              {
+                "kind": "file",
+                "mtimeNs": null,
+                "name": "moved.txt",
+                "nameBase64": "bW92ZWQudHh0",
+                "nodeId": "80150461901c6752498aaa5bcff62bb9",
+                "parentId": "d780f890107f65c8f81bb929b1f2fdc4",
+                "path": "/Away/moved.txt",
+                "purged": false,
+                "trashed": {
+                  "originalParent": "f2d75f1963d3ecbb7acb87ab4b93e450",
+                  "revision": 8
+                },
+                "versions": [
+                  {
+                    "current": true,
+                    "fileDigest": "0cc54f112f35711630ba9265f54c71e941bd51f47fcc2fd1b70086dec64a9a0e",
+                    "manifestDigest": "d87884fc12972ef81fd711f4ea57e116a15740f920076ba61666511e7c895985",
+                    "mtimeNs": 1700000300000000000,
+                    "purged": false,
+                    "revision": 7,
+                    "size": 6,
+                    "versionId": "c4c1e5420256fa660d38bdfd59fc9095"
+                  }
+                ]
+              },
+              {
+                "kind": "folder",
+                "mtimeNs": 1700000000000000000,
+                "name": "Away",
+                "nameBase64": "QXdheQ==",
+                "nodeId": "d780f890107f65c8f81bb929b1f2fdc4",
+                "parentId": "548152fe6f82f902be8803d27a53f668",
+                "path": "/Away",
+                "purged": false,
+                "trashed": null,
+                "versions": []
+              },
+              {
+                "kind": "folder",
+                "mtimeNs": 1700000000000000000,
+                "name": "Gone",
+                "nameBase64": "R29uZQ==",
+                "nodeId": "f2d75f1963d3ecbb7acb87ab4b93e450",
+                "parentId": "548152fe6f82f902be8803d27a53f668",
+                "path": "/Gone",
+                "purged": true,
+                "trashed": null,
+                "versions": []
+              }
+            ],
+            "revision": 14,
+            "rootId": "548152fe6f82f902be8803d27a53f668",
+            "vaultId": "5a98491c3d71d13ca1721b2b1bfe6cef"
+          }
+        }
+      },
+      "name": "operations-export"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/authority-storage-root/vault.kit",
+        "--source",
+        "archives/authority-storage-root/store"
+      ],
+      "command": "inspect",
+      "description": "A device without the manage capability adds a storage root: the revision is invalid as a whole.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "authority-storage-root"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/authority-storage-root-owner/vault.kit",
+        "--source",
+        "archives/authority-storage-root-owner/store"
+      ],
+      "command": "inspect",
+      "description": "An owner device adds a storage root.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "authority-storage-root-owner"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/authority-foreign-kit-at-fork/vault.kit",
+        "--source",
+        "archives/authority-foreign-kit-at-fork/store"
+      ],
+      "command": "inspect",
+      "description": "A kit with another recovery key at a fork is the wrong key, before the fork is judged.",
+      "expect": {
+        "exit": 10,
+        "stdoutExcludes": "forks into"
+      },
+      "name": "authority-foreign-kit-at-fork"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-removed-device/vault.kit",
+        "--source",
+        "archives/checkpoint-removed-device/store",
+        "--checkpoint",
+        "archives/checkpoint-removed-device/head.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "A removed owner device signed the saved checkpoint: it does not count.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-removed-device"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-in-storage/vault.kit",
+        "--source",
+        "archives/checkpoint-in-storage/store"
+      ],
+      "command": "inspect",
+      "description": "A cosigned checkpoint that the storage itself holds supports no claim of freshness.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "freshness unverified"
+      },
+      "name": "checkpoint-in-storage"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-in-storage/vault.kit",
+        "--source",
+        "archives/checkpoint-in-storage/store",
+        "--checkpoint",
+        "archives/checkpoint-in-storage/head.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The same checkpoint, saved and given by the owner, proves freshness.",
+      "expect": {
+        "exit": 0,
+        "stdoutExcludes": "freshness unverified"
+      },
+      "name": "checkpoint-saved"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/hostile-trash/vault.kit",
+        "--source",
+        "archives/hostile-trash/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "Trashed entries with traversal, absolute forms and slashes are refused, and a trashed entry of the system area stays out. Nothing is written outside the output; the safe file is restored.",
+      "expect": {
+        "exit": 30,
+        "files": {
+          "restore-name-map.json": null,
+          "Restored trash/ok.txt": "2a286a53603d6a401d63598f7f774abd21df0ecf47bbf6bde1b80c6752b9f92e"
+        },
+        "outsideEmpty": true
+      },
+      "name": "hostile-trash"
     }
   ],
   "format": "drive-reader-fixtures/1",

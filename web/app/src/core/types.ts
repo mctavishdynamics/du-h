@@ -82,9 +82,17 @@ export interface Vault {
   witnesses: number;
 }
 
+/** What the preflight of an upload saw at its destination. */
+export interface Seen {
+  /** Names of the same source folder that only look alike. */
+  alike?: string[];
+  /** The version that the upload may follow. */
+  expects?: string;
+}
+
 export type ToWorker =
   | { t: "call"; id: number; req: Record<string, unknown>; input?: Uint8Array }
-  | { t: "upload"; job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array }
+  | { t: "upload"; job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array; seen?: Seen }
   | { t: "pause" | "cancel"; job: string }
   | { t: "resume"; job: string; collision?: Collision }
   | { t: "limit"; bytesPerSecond: number }

@@ -28,7 +28,7 @@ maximumNameBytes: 255
 - A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently.
 - Two siblings never have the same bytes.
 - Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.
-- Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.
+- Any other new name whose collision key equals that of a sibling is a name collision. For an upload or a restore from trash the person decides, as [CollisionDialog](../interface/CollisionDialog.md#collision-dialog) states. A rename, a move or a new folder is refused with a message that names both names.
 - Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.
 - Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one.
 - An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read.

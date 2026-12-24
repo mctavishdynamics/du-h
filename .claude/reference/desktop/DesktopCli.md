@@ -9,7 +9,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It talks only to the daemon over [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc), except that the same program runs the daemon in the foreground, which the user service manager starts. With its worker option, that daemon also takes the processing jobs that other devices left, as [HeadlessClient](../worker/HeadlessClient.md#headless-client) describes.
 - It queues uploads and downloads, lists and controls jobs, shows evidence, and waits for a job to finish when asked, with an exit status that distinguishes complete, failed, canceled and blocked.
 - It sets the limits for sending and receiving, the number of segments that move at once, and the priority of a job, and it pauses or resumes one job or all of them.
-- It downloads a file or a folder with all that it holds.
+- It downloads a file or a folder with all that it holds. It resumes a blocked download into another folder and a blocked upload as a new version of the changed source, and answers a name collision with a new version or with both kept.
 - Output can be human-readable or JSON lines.
 - It reads a passphrase and an account session from files, never from an argument of the command.
 - It signs in to the account of a service through the system browser and signs out; scripts can name a file with an account session instead.
@@ -17,7 +17,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It tests a saved [RecoveryKit](../keys/RecoveryKit.md#recovery-kit), which must restore the probe from storage by itself before recovery counts as ready, and it makes a new kit file from a saved one with the present storage locations.
 - It lists the vaults set aside on this computer, sets the present one aside and goes back to another.
 - On a new device it asks to join the vault of an account and shows the code of [DevicePairing](../keys/DevicePairing.md#device-pairing); on an owner device it lists the pending requests, approves one with the code that the person types, rejects it, lists the devices and revokes one, as [Revocation](../keys/Revocation.md#revocation) describes.
-- It lists folders and creates, renames, moves, trashes and restores entries, each as one signed revision; on an owner device it writes a snapshot and a head checkpoint.
+- It lists folders and the trash, and creates, renames, moves, trashes and restores entries, each as one signed revision. A restore from trash can name a folder or keep both. It lists the versions of a file and restores one, and shows how far each storage target covers the history. On an owner device it writes a snapshot and a head checkpoint.
 - On an owner device it purges a file or a folder with its history, or one version of it, after the confirmation that [Trash](../catalog/Trash.md#trash) requires, and it signs, lists and cancels the deletion plans of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection).
 - It plays a file through the trusted playback layer: a loopback address with a random token that serves verified plaintext with seeking to a local player, and stops when the device locks. On request it asks for the streaming copies of the videos in a folder and makes those that are missing, as [VideoPlayback](../media/VideoPlayback.md#video-playback) describes.
 - It searches names and paths on the device, and writes the previews of a file after checking who made them.

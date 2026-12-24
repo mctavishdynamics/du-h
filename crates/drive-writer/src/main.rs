@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use drive_archive::catalog::NodeKind;
 use drive_archive::kit::{Kit, KitFile};
 use drive_archive::model::FLAG_SYSTEM;
-use drive_archive::{ArchiveError, Id};
+use drive_archive::{crypto, ArchiveError, Id};
 use drive_recover::destnames::CollisionPolicy;
 use drive_recover::restore::RestoreOptions;
 use drive_writer::state::{self, RecoveryStatus};
@@ -61,6 +61,16 @@ enum Command {
         label: String,
         /// Protect the kit with the passphrase in this file. A forgotten
         /// passphrase makes the kit useless.
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
+    /// Save the recovery kit again. This works until a saved kit passed
+    /// verify-kit; from then on the device keeps no copy.
+    ExportKit {
+        /// Where to save the kit. Keep it apart from this device.
+        #[arg(long)]
+        kit_out: PathBuf,
+        /// Protect the kit with the passphrase in this file.
         #[arg(long)]
         kit_passphrase_file: Option<PathBuf>,
     },
@@ -150,7 +160,19 @@ fn run(cli: Cli) -> Result<(), ArchiveError> {
     let passphrase = unlock(device)?;
     let loaded = state::load(&state_path, passphrase.clone())?;
     let mut session = drive_writer::open(&store, loaded)?;
-    let result = command(&mut session, cli.command, &store);
+    let kept = kept_kit(&state_path);
+    let result = match cli.command {
+        Command::ExportKit {
+            kit_out,
+            kit_passphrase_file,
+        } => export_kit(
+            &mut session,
+            &kept,
+            &kit_out,
+            kit_passphrase_file.as_deref(),
+        ),
+        other => command(&mut session, other, &store),
+    };
     // The last verified head is kept even when the command failed later.
     state::save(
         &session.state,
@@ -158,10 +180,83 @@ fn run(cli: Cli) -> Result<(), ArchiveError> {
         passphrase,
         device.unlock_work_factor,
     )?;
-    if session.state.status != RecoveryStatus::RecoveryReady {
-        eprintln!("note: recovery is not ready. Export the kit, reopen it and run verify-kit.");
+    if session.state.status == RecoveryStatus::RecoveryReady {
+        // The owner's saved kit passed the test, so this copy goes.
+        if let Err(e) = fs::remove_file(&kept) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("note: cannot remove the kept kit {}: {e}", kept.display());
+            }
+        }
+    } else if kept.exists() {
+        eprintln!("note: recovery is not ready. Save the kit with export-kit, reopen it from there and run verify-kit.");
+    } else {
+        eprintln!("note: recovery is not ready, and this device keeps no copy of the kit. If you saved the kit, run verify-kit with it. If you did not, no kit can be made for this vault: create a new vault and copy the files into it.");
     }
     result
+}
+
+/// Where the device keeps the kit until a saved copy passed the test.
+fn kept_kit(state_path: &Path) -> PathBuf {
+    let mut name = state_path.as_os_str().to_owned();
+    name.push(".kit");
+    name.into()
+}
+
+/// Seals the kit with the unwrap key of this device.
+fn keep_kit(st: &state::DeviceState, kit: &Kit, path: &Path) -> Result<(), ArchiveError> {
+    let text = kit.render(None, None);
+    let sealed = crypto::seal(text.as_bytes(), &[&st.keys()?.device_unwrap.recipient()]);
+    let mut file = state::open_private(path)?;
+    file.write_all(&sealed)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| ArchiveError::access(format!("cannot keep the kit: {e}")))
+}
+
+fn export_kit(
+    s: &mut Session,
+    kept: &Path,
+    kit_out: &Path,
+    pass: Option<&Path>,
+) -> Result<(), ArchiveError> {
+    let sealed = fs::read(kept).map_err(|_| {
+        ArchiveError::missing("this device keeps no copy of the kit: it was tested, or an earlier version of this program created the vault")
+    })?;
+    let text = crypto::open(&sealed, &[&s.keys.device_unwrap], 1 << 20)?;
+    let text = std::str::from_utf8(&text).map_err(|_| ArchiveError::malformed("the kept kit"))?;
+    let KitFile::Open(kit) = Kit::parse(text)? else {
+        return Err(ArchiveError::malformed("the kept kit"));
+    };
+    write_kit(&kit, kit_out, pass, None)?;
+    if s.state.status == RecoveryStatus::Created {
+        s.state.status = RecoveryStatus::KitExported;
+    }
+    println!("saved the recovery kit to {}", kit_out.display());
+    println!("next: reopen the kit from where you keep it and run verify-kit --kit <path>");
+    Ok(())
+}
+
+/// Writes the kit to a new file that only the owner can read.
+fn write_kit(
+    kit: &Kit,
+    kit_out: &Path,
+    pass: Option<&Path>,
+    work_factor: Option<u8>,
+) -> Result<(), ArchiveError> {
+    let pass = pass.map(state::read_passphrase_file).transpose()?;
+    let text = kit.render(pass, work_factor);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(kit_out).map_err(|e| {
+        ArchiveError::access(format!("cannot save the kit to {}: {e}", kit_out.display()))
+    })?;
+    file.write_all(text.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| ArchiveError::access(e.to_string()))
 }
 
 fn create(
@@ -194,26 +289,12 @@ fn create(
         device.unlock_work_factor,
     )?;
     println!("created vault {} with revision 1", st.vault_id);
-    let kit_pass = kit_pass.map(state::read_passphrase_file).transpose()?;
-    let text = created.kit.render(kit_pass, device.unlock_work_factor);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(kit_out)
-        .map_err(|e| {
-            ArchiveError::access(format!(
-                "cannot export the kit to {}: {e}",
-                kit_out.display()
-            ))
-        })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(kit_out, fs::Permissions::from_mode(0o600));
-    }
-    file.write_all(text.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|e| ArchiveError::access(e.to_string()))?;
+    // Until a saved kit is tested, a lost file must not leave a vault that
+    // can have no kit.
+    keep_kit(&st, &created.kit, &kept_kit(state_path))?;
+    write_kit(&created.kit, kit_out, kit_pass, device.unlock_work_factor).map_err(|e| {
+        e.context("the vault exists and this device keeps the kit; save it with export-kit")
+    })?;
     st.status = RecoveryStatus::KitExported;
     state::save(&st, state_path, passphrase, device.unlock_work_factor)?;
     println!("exported the recovery kit to {}", kit_out.display());
@@ -251,7 +332,7 @@ fn same_file_system(_: &Path, _: &Path) -> bool {
 
 fn command(s: &mut Session, command: Command, store: &Path) -> Result<(), ArchiveError> {
     match command {
-        Command::Create { .. } => unreachable!("handled before"),
+        Command::Create { .. } | Command::ExportKit { .. } => unreachable!("handled before"),
         Command::VerifyKit {
             kit,
             kit_passphrase_file,

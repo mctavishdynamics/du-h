@@ -23,13 +23,13 @@ An unlocked vault is open.
 
 ## Behaviour
 
-- Content pages by stable cursor. Only the visible window plus a modest overscan of rows loads and decodes; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
-- Dropping files or folders from the system starts an upload with preflight that lists unsupported names, inaccessible entries, links, quota, duplicate selections and collisions before anything is sent; relative paths and empty folders are kept.
-- Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope or storage placement asks for confirmation.
-- Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
-- Rename edits the name in place; invalid names explain the rule.
-- Downloads ask for a destination and a collision policy and show the space needed.
-- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker.
+- A folder is read whole. Only the visible window plus a modest overscan of rows is drawn and decoded; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
+- Dropping files or folders from the system starts an upload with a preflight before anything is sent. It lists unsupported names, inaccessible entries, duplicate selections and collisions, and on the desktop also links. Relative paths and empty folders are kept. A full quota shows as a blocked transfer that says so.
+- Moving opens a dialog that lists the folders and works as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes. In a browser, items can also be dragged onto a folder. On the desktop only files of the system can be dropped into the list.
+- Name collisions of an upload open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
+- Rename opens a dialog with the name; invalid and taken names explain the rule.
+- On the desktop a download asks for a destination folder and never replaces a file there. In a browser it goes to the download list of the browser, as [DownloadContract.browser](../transfer/DownloadContract.md#browser) states.
+- Items with siblings of the same collision key show the similar names marker.
 - The layout adapts down to a single column; the preview becomes an overlay on narrow windows.
 
 ## States

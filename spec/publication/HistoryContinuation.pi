@@ -7,10 +7,15 @@ export anchor HistoryContinuation:
         back.
     serviceRestore:
         - After the operator restores PostgreSQL from a backup, the service
-            fences old workers and leases, reads the authenticated heads of
-            every recovery root, and indexes every valid exported revision
-            beyond its database before it accepts writes or destructive
-            maintenance.
+            reads the authenticated heads of every recovery root, and indexes
+            every valid exported revision beyond its database before it accepts
+            writes or destructive maintenance.
+        - At each start the service looks for a restore. When the database is on
+            a new timeline, or storage held a revision that the database lacked,
+            it fences the old workers, leases and reservations. An ordinary
+            start leaves leases to their own expiry and frees the leases of
+            exports. A restore that shows neither sign is not detected, and its
+            old leases and reservations end by their own expiry.
         - A recovery root other than the first that does not answer is reported
             and skipped while the first target holds the visible head of the
             database, and the export writes it what it lacks when it answers.

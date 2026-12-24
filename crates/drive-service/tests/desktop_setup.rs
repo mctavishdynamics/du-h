@@ -111,8 +111,12 @@ impl Computer {
             self.cli(&["status"])["account"]["signedIn"] == true
         });
         std::thread::sleep(Duration::from_millis(1500));
-        // Past the button and the name, which is filled in already.
+        // Past the button and the names. Creating asks for one more, that
+        // of the vault.
         v.keys(&["Tab", "Tab", "Tab"]);
+        if tabs == 1 {
+            v.keys(&["Tab"]);
+        }
         v.write(passphrase);
         v.keys(&["Tab"]);
         v.write(passphrase);
@@ -170,6 +174,9 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.keys(&["Return"]);
     portal.asked(&mut seen);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
+    // The owner opens the saved kit again, which proves it.
+    let q = portal.asked(&mut seen);
+    assert!(!q.save && !q.folders);
     assert!(fs::read_to_string(&kit).unwrap().len() > 100);
     std::thread::sleep(Duration::from_secs(4));
     a.v.picture("23-ready");

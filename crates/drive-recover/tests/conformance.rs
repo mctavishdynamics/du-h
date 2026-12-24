@@ -69,6 +69,9 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
             }
         }
     }
+    if case["command"] == "export-catalog" {
+        fs::create_dir_all(&output).unwrap();
+    }
     let args: Vec<String> = case["args"]
         .as_array()
         .unwrap()
@@ -106,6 +109,20 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
     if let Some(text) = expect["stdoutContains"].as_str() {
         if !stdout.contains(text) {
             return Err(format!("output does not contain {text:?}\n{stdout}"));
+        }
+    }
+    if let Some(text) = expect["stdoutExcludes"].as_str() {
+        if stdout.contains(text) {
+            return Err(format!("output contains {text:?}\n{stdout}"));
+        }
+    }
+    // Documents compare as JSON; the freshness text is for people.
+    for (path, want) in expect["json"].as_object().into_iter().flatten() {
+        let text = fs::read(output.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        let mut got: Value = serde_json::from_slice(&text).map_err(|e| format!("{path}: {e}"))?;
+        let freshness = got.as_object_mut().and_then(|o| o.remove("freshness"));
+        if !freshness.is_some_and(|f| f.is_string()) || got != *want {
+            return Err(format!("{path} is {got}, expected {want}"));
         }
     }
     let written = files(&output);

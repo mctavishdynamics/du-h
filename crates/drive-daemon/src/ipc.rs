@@ -13,6 +13,8 @@ use std::sync::Arc;
 use age::secrecy::SecretString;
 use serde_json::{json, Value};
 
+pub use drive_client::view::error_code;
+
 use crate::daemon::Daemon;
 use crate::paths::{write_private, Paths};
 
@@ -149,14 +151,12 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 Path::new(text(req, "kitOut")?),
                 req["keyring"] == true,
+                req["name"].as_str(),
             ),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock(),
-            "upload" if req["collision"] == "keepBoth" => {
-                daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
-            }
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
@@ -179,7 +179,17 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),
             ),
-            "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
+            "upload" => daemon.upload(
+                Path::new(text(req, "source")?),
+                text(req, "dest")?,
+                req["collision"].as_str(),
+                req["alike"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect(),
+            ),
             "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
             "pair" => daemon.pair(
                 text(req, "service")?,
@@ -204,6 +214,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "change")?,
                 text(req, "path")?,
                 req["arg"].as_str(),
+                req["keepBoth"] == true,
             ),
             "ls" => daemon.ls(text(req, "path")?),
             "view" => daemon.view(text(req, "view")?, &req["params"]),
@@ -243,7 +254,14 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "jobs" => daemon.jobs(),
             "job" => daemon.job(req["job"].as_i64().ok_or("the request needs job")?),
             "pause" => daemon.pause(req["job"].as_i64()),
-            "resume" => daemon.resume(req["job"].as_i64()),
+            "resume" => match req["resolution"].as_str() {
+                Some(how) => daemon.resolve(
+                    req["job"].as_i64(),
+                    how,
+                    req["folder"].as_str().map(Path::new),
+                ),
+                None => daemon.resume(req["job"].as_i64()),
+            },
             "limits" => daemon.set_limits(req),
             "priority" => daemon.set_priority(
                 req["job"].as_i64().ok_or("the request needs job")?,
@@ -260,11 +278,16 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             v["ok"] = json!(true);
             v
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        // The code tells a client which choice to offer.
+        Err(e) => match error_code(&e) {
+            Some(code) => json!({"ok": false, "error": e, "code": code}),
+            None => json!({"ok": false, "error": e}),
+        },
     }
 }
 
-/// Sends one request to the daemon and returns its answer.
+/// Sends one request to the daemon and returns its answer. [`error_code`]
+/// tells the errors apart that a person answers with a choice.
 pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
     let token = std::fs::read_to_string(paths.token())
         .map_err(|_| "no daemon token; start the daemon with `drive daemon`".to_string())?;

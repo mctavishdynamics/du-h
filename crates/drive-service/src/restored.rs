@@ -5,11 +5,13 @@
 //! (HistoryContinuation.serviceRestore). A service that went on from the old
 //! head instead would fork the history of every vault.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drive_archive::encoding::MAX_RECORD_BYTES;
+use drive_archive::history::{self, BranchSelector, History};
 use drive_archive::model::{
-    caps, Checkpoint, Manifest, OpenedManifest, OpenedRevision, Revision, Sidecar, Snapshot,
+    caps, Checkpoint, KeyEnvelopeRecord, Manifest, OpenedManifest, OpenedRevision, Revision,
+    Sidecar, Snapshot,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
@@ -34,7 +36,7 @@ fn e(x: impl std::fmt::Display) -> String {
 struct Found {
     revisions: BTreeMap<Digest, (OpenedRevision, Vec<u8>, String)>,
     manifests: BTreeMap<Digest, (OpenedManifest, u64, String)>,
-    /// Snapshots and checkpoints.
+    /// Snapshots, checkpoints and key envelopes.
     extra: BTreeMap<Digest, (Vec<u8>, String)>,
 }
 
@@ -131,11 +133,16 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     else {
         return Ok(0);
     };
+    // The same revision under a second key, as an export that was repeated
+    // leaves it, is no other revision.
+    let held = held_revisions(state, vault).await?;
+    found.revisions.retain(|d, _| !held.contains_key(d));
+    let forks = Forks::of(&index, held, &found);
     let mut adopted = 0;
     loop {
         let mut next = Vec::new();
         for (digest, (opened, _, _)) in &found.revisions {
-            if opened.revision.predecessor != index.accepted_digest {
+            if opened.revision.predecessor != index.accepted_digest || forks.abandoned(digest) {
                 continue;
             }
             match index.after(opened) {
@@ -147,22 +154,36 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
         // The service accepted one revision per number; two would be a fork,
         // which only the owner resolves.
         if next.len() > 1 {
+            let names: Vec<String> = next.iter().map(|(d, _)| d.hex()).collect();
             return Err(format!(
-                "storage holds {} different revisions {}; the owner must resolve this fork \
+                "storage holds {} different revisions {}, {}; the owner must resolve this fork \
                  before the service can go on",
                 next.len(),
-                index.accepted_number + 1
+                index.accepted_number + 1,
+                names.join(" and ")
             ));
         }
         let Some((digest, after)) = next.pop() else {
             break;
         };
         let (opened, bytes, key) = found.revisions.remove(&digest).expect("found");
-        adopt(state, vault, &opened, &bytes, &key, &found).await?;
+        let revoked = after.revoked_by(&opened);
+        adopt(state, vault, &opened, &bytes, &key, &found, &revoked).await?;
         index = after;
         adopted += 1;
     }
-    for (opened, _, _) in found.revisions.values() {
+    if let Some((number, ours, other)) = forks.live() {
+        return Err(format!(
+            "storage holds another valid revision {number}, {other}, beside the revision \
+             {number} of the database, {ours}; the owner must resolve this fork before the \
+             service can go on"
+        ));
+    }
+    for (digest, (opened, _, _)) in &found.revisions {
+        // The owner gave this branch up; its records stay.
+        if forks.abandoned(digest) {
+            continue;
+        }
         tracing::warn!(
             "storage holds a revision {} that does not follow the history",
             opened.revision.number
@@ -171,6 +192,108 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     adopt_extra(state, vault, &index, &found).await?;
     adopt_sidecars(state, vault, &index).await?;
     Ok(adopted)
+}
+
+/// The revisions that the database holds, by digest.
+async fn held_revisions(state: &AppState, vault: Id) -> Res<HashMap<Digest, OpenedRevision>> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT bytes FROM revisions WHERE vault_id = $1")
+        .bind(vault.0.as_slice())
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    rows.iter()
+        .map(|b| Revision::open(b).map(|r| (r.digest, r)))
+        .collect::<Result<_, _>>()
+        .map_err(|x| x.message)
+}
+
+/// The tree of every valid revision, those of the database and those that
+/// only storage holds, as every reader builds it.
+struct Forks {
+    history: Option<History>,
+    held: HashMap<Digest, u64>,
+}
+
+impl Forks {
+    fn of(index: &VaultIndex, held: HashMap<Digest, OpenedRevision>, found: &Found) -> Self {
+        let numbers = held.iter().map(|(d, r)| (*d, r.revision.number)).collect();
+        // Nothing unknown is in storage at an ordinary start.
+        if found.revisions.is_empty() {
+            return Self {
+                history: None,
+                held: numbers,
+            };
+        }
+        let mut all = held;
+        for (d, (r, _, _)) in &found.revisions {
+            all.insert(*d, r.clone());
+        }
+        let anchor = (&index.bootstrap, index.bootstrap_digest);
+        Self {
+            history: Some(history::verify(
+                anchor.0,
+                anchor.1,
+                &all,
+                &BranchSelector::None,
+            )),
+            held: numbers,
+        }
+    }
+
+    /// True when every branch through the node ends in a head that a signed
+    /// continuation abandons.
+    fn given_up(h: &History, node: usize) -> bool {
+        let children = &h.nodes[node].children;
+        if children.is_empty() {
+            let digest = h.nodes[node].digest;
+            return h
+                .branches
+                .iter()
+                .any(|b| b.head_digest == digest && b.abandoned);
+        }
+        // A history is a line with few branches, so the walk keeps a list
+        // and does not recurse.
+        let mut left = children.clone();
+        while let Some(n) = left.pop() {
+            let below = &h.nodes[n].children;
+            if below.is_empty() && !Self::given_up(h, n) {
+                return false;
+            }
+            left.extend(below);
+        }
+        true
+    }
+
+    fn abandoned(&self, digest: &Digest) -> bool {
+        self.history.as_ref().is_some_and(|h| {
+            h.nodes
+                .iter()
+                .position(|n| n.digest == *digest)
+                .is_some_and(|n| Self::given_up(h, n))
+        })
+    }
+
+    /// A revision that a writer could commit, at a number that the database
+    /// holds with another digest, and that nobody gave up: its number, the
+    /// revision of the database and the other one.
+    fn live(&self) -> Option<(u64, String, String)> {
+        let h = self.history.as_ref()?;
+        for (i, n) in h.nodes.iter().enumerate() {
+            let Some(parent) = n.parent else { continue };
+            if self.held.contains_key(&n.digest) || n.signer_caps & caps::CONTRIBUTE == 0 {
+                continue;
+            }
+            let ours = h.nodes[parent]
+                .children
+                .iter()
+                .map(|&c| h.nodes[c].digest)
+                .find(|d| self.held.contains_key(d));
+            if let Some(ours) = ours.filter(|_| !Self::given_up(h, i)) {
+                return Some((n.number, ours.hex(), n.digest.hex()));
+            }
+        }
+        None
+    }
 }
 
 /// Reads one unknown record. What does not parse is damage or another
@@ -206,7 +329,7 @@ async fn look(root: &dyn StorageAdapter, vault: Id, key: String, found: &mut Fou
                 }
             }
         }
-        RecordType::Snapshot | RecordType::Checkpoint => {
+        RecordType::Snapshot | RecordType::Checkpoint | RecordType::Envelope => {
             let digest = Digest::of(&bytes);
             found.extra.entry(digest).or_insert((bytes.to_vec(), key));
         }
@@ -225,6 +348,7 @@ async fn adopt(
     bytes: &[u8],
     key: &str,
     found: &Found,
+    revoked: &[Id],
 ) -> Res<()> {
     let rev = &opened.revision;
     let mut tx = state.db.begin().await.map_err(e)?;
@@ -273,6 +397,9 @@ async fn adopt(
         .bind(vault.0.as_slice())
         .bind(rev.number as i64)
         .execute(&mut *tx)
+        .await
+        .map_err(e)?;
+    crate::transfer::fence_devices(&mut tx, vault, revoked)
         .await
         .map_err(e)?;
     tx.commit().await.map_err(e)
@@ -404,7 +531,7 @@ async fn gone(
 }
 
 async fn adopt_extra(state: &AppState, vault: Id, index: &VaultIndex, found: &Found) -> Res<()> {
-    for (digest, (bytes, key)) in &found.extra {
+    for (digest, (bytes, record_key)) in &found.extra {
         let (kind, of, number, revision, device, signer) = if let Ok(s) = Snapshot::open(bytes) {
             let r = s.snapshot;
             let at = (r.number, r.revision_digest);
@@ -426,6 +553,23 @@ async fn adopt_extra(state: &AppState, vault: Id, index: &VaultIndex, found: &Fo
                 r.signer_device,
                 c.signer_key,
             )
+        } else if let Ok((r, key)) = KeyEnvelopeRecord::open(bytes) {
+            // It names no revision, and what it wraps is still needed after
+            // the owner device that signed it was replaced.
+            let owned = index.authority.grants.values().any(|g| {
+                g.grant.device_id == r.signer_device
+                    && g.grant.device_signing_key == key
+                    && g.grant.capabilities & caps::MANAGE != 0
+            });
+            if r.vault_id == vault && owned {
+                let number = index.accepted_number;
+                let device = r.signer_device;
+                insert_extra(
+                    state, vault, digest, "envelope", number, record_key, bytes, device,
+                )
+                .await?;
+            }
+            continue;
         } else {
             continue;
         };
@@ -442,21 +586,39 @@ async fn adopt_extra(state: &AppState, vault: Id, index: &VaultIndex, found: &Fo
         if of != vault || !owner || named.as_deref() != Some(revision.0.as_slice()) {
             continue;
         }
-        sqlx::query(
-            "INSERT INTO extra_records (vault_id, digest, kind, number, record_key, bytes, signer_device) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        insert_extra(
+            state, vault, digest, kind, number, record_key, bytes, device,
         )
-        .bind(vault.0.as_slice())
-        .bind(digest.0.as_slice())
-        .bind(kind)
-        .bind(number as i64)
-        .bind(key)
-        .bind(bytes)
-        .bind(device.0.as_slice())
-        .execute(&state.db)
-        .await
-        .map_err(e)?;
+        .await?;
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_extra(
+    state: &AppState,
+    vault: Id,
+    digest: &Digest,
+    kind: &str,
+    number: u64,
+    key: &str,
+    bytes: &[u8],
+    device: Id,
+) -> Res<()> {
+    sqlx::query(
+        "INSERT INTO extra_records (vault_id, digest, kind, number, record_key, bytes, signer_device) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .bind(kind)
+    .bind(number as i64)
+    .bind(key)
+    .bind(bytes)
+    .bind(device.0.as_slice())
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
     Ok(())
 }
 
