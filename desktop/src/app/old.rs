@@ -32,14 +32,6 @@ pub(super) struct Old {
     watched: bool,
 }
 
-#[cfg(test)]
-impl Old {
-    /// As when this window saw the import at work.
-    pub fn watch_import(&mut self) {
-        self.watched = true;
-    }
-}
-
 /// The daemon works, so that the numbers change.
 fn moving(state: &str) -> bool {
     matches!(state, "reading" | "restoring" | "importing" | "waitingForStorage" | "waitingForNetwork" | "waitingForVault")
@@ -142,6 +134,11 @@ impl Drive {
                 if (&this.old.restore, &this.old.import) == (&restore, &import) {
                     return;
                 }
+                if this.old.restore.is_null() {
+                    // A window that was opened later shows the folder too.
+                    let to = text(&restore, "destination").to_string();
+                    this.fields.old_to.update(cx, |f, cx| if f.text().is_empty() && !to.is_empty() { f.set(&to, None, cx) });
+                }
                 let done = import["state"] == "complete" && moving(this.import_state());
                 (this.old.restore, this.old.import) = (restore, import);
                 if done && this.phase == Phase::Open {
@@ -159,9 +156,13 @@ impl Drive {
 
     /// Opens the page: at what goes on, or else at its questions.
     pub(super) fn open_old(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let goes_on = active(text(&self.status, "restore")) || active(text(&self.status, "import"));
+        // What ended shows once more, also in a window that was not there.
+        // The last answer can be newer than the last look at the status.
+        let there = |s: &str| !matches!(s, "" | "canceled");
+        let states = [text(&self.status, "restore"), text(&self.status, "import"), self.restore_state(), self.import_state()];
+        let any = states.into_iter().any(there);
+        self.old.form = !any;
         self.old.open = true;
-        self.old.form = !goes_on && !self.old.watched;
         self.old.error.clear();
         if self.old.form {
             let to = self.fields.old_kit.read(cx).focus_handle_of();
@@ -517,12 +518,16 @@ impl Drive {
     pub(super) fn old_body(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let mut body = if self.old.form {
             self.old_form(t, cx)
-        } else if active(self.import_state()) && self.import_state() != "locked" || self.old.watched && self.import_state() == "complete" {
+        } else if active(self.import_state()) && self.import_state() != "locked" {
             self.import_part(t, cx)
-        } else if matches!(self.restore_state(), "" | "canceled") {
-            self.old_form(t, cx)
-        } else {
+        } else if !matches!(self.restore_state(), "" | "canceled") {
+            // An import begins only after its look is given up, so a restore
+            // that is there is newer than an import that ended.
             self.restore_part(t, cx)
+        } else if self.import_state() == "complete" {
+            self.import_part(t, cx)
+        } else {
+            self.old_form(t, cx)
         };
         if !self.old.error.is_empty() {
             let why = self.old.error.clone();
@@ -536,8 +541,9 @@ impl Drive {
     }
 
     /// A field with a button that fills it from a file dialog.
-    fn old_place(&self, t: Theme, label: &str, f: &Entity<TextInput>, id: &'static str, choose: &'static str, folder: bool, words: &'static str, cx: &mut Context<Self>) -> El {
+    fn old_place(&self, t: Theme, label: &str, f: &Entity<TextInput>, (id, choose, words): (&'static str, &'static str, &'static str), cx: &mut Context<Self>) -> El {
         let to = f.clone();
+        let folder = *f != self.fields.old_kit;
         row().items_end().child(div().flex_1().min_w(em(240.)).child(self.field(t, label, f)))
             .child(button(t, id, choose, Kind::Plain, !self.old.busy, cx.listener(move |this, _, _, cx| this.choose_old(folder, to.clone(), words, cx))))
             .into_any_element()
@@ -546,7 +552,7 @@ impl Drive {
     /// Where a copy of the storage is, and the keys of a bucket.
     fn old_storage(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let f = &self.fields;
-        let mut body = vec![self.old_place(t, "Storage of the vault: a folder, or a bucket as s3://bucket/prefix", &f.old_source, "choose-storage", "Choose a folder", true, "Use this folder", cx)];
+        let mut body = vec![self.old_place(t, "Storage of the vault", &f.old_source, ("choose-storage", "Choose a folder", "Use this folder"), cx), self.dim(t, "A folder, or a bucket as s3://bucket/prefix.")];
         if self.old_bucket(cx) {
             body.extend([
                 self.field(t, "Address of the storage", &f.old_endpoint),
@@ -564,7 +570,7 @@ impl Drive {
         let busy = self.old.busy;
         let mut body = vec![
             self.dim(t, "The recovery kit and the storage of the vault are enough to bring your files back. No account, no service and no other device is needed."),
-            self.old_place(t, "Recovery kit", &f.old_kit, "choose-old-kit", "Choose the file", false, "Use this kit", cx),
+            self.old_place(t, "Recovery kit", &f.old_kit, ("choose-old-kit", "Choose the file", "Use this kit"), cx),
         ];
         if self.old.protected {
             body.push(self.field(t, "Passphrase of the kit", &f.old_pass));
@@ -614,6 +620,9 @@ impl Drive {
         let mut body = vec![facts(t, list).into_any_element()];
         if let Some(f) = h["freshness"].as_str().filter(|f| !f.is_empty()) {
             body.push(self.dim(t, ui::sentence(f)));
+            if f.contains("unverified") {
+                body.push(self.dim(t, "This is the newest state in this storage. Nothing here can prove that there was no newer one."));
+            }
         }
         body
     }
@@ -734,7 +743,7 @@ impl Drive {
             body.extend(found);
         }
         body.push(section("Put the files into a folder").into_any_element());
-        body.push(self.old_place(t, "A new or an empty folder", &self.fields.old_to, "choose-to", "Choose a folder", true, "Restore here", cx));
+        body.push(self.old_place(t, "A new or an empty folder", &self.fields.old_to, ("choose-to", "Choose a folder", "Restore here"), cx));
         for (id, key, label, on) in [("old-versions", "currentOnly", "Also the earlier versions of the files", v["currentOnly"] != true), ("old-trash", "includeTrash", "Also what is in the trash", v["includeTrash"] == true)] {
             body.push(ui::check(t, id, label, on, cx.listener(move |this, _, _, cx| {
                 // The one asks to leave out and the other to take along.
@@ -777,6 +786,9 @@ impl Drive {
             div().when(!whole, |d| d.text_color(t.failure)).child(heading(title, 15.)).into_any_element(),
             div().child(format!("{} with {} are in {to}.", ui::plural(files, "file"), ui::size(bytes(v, "bytesDone")))).into_any_element(),
         ];
+        if v["currentOnly"] != true && count(&v["holds"], "versions") > count(&v["holds"], "files") {
+            body.push(self.dim(t, "Each earlier version counts as a file of its own."));
+        }
         body.extend(self.old_findings(v));
         let renamed = count(v, "renamed");
         if renamed > 0 {
@@ -817,7 +829,7 @@ impl Drive {
                 this.say("The list is copied.", cx);
             }))).into_any_element()];
         let more = all.len().saturating_sub(NAMES);
-        body.extend(all.into_iter().take(NAMES).enumerate().map(|(i, n)| map::spot(div().id((id, i)), (id, i), n.clone()).role(Role::Label).aria_label(n.clone()).child(n).into_any_element()));
+        body.push(div().flex().flex_col().gap(em(4.)).children(all.into_iter().take(NAMES).enumerate().map(|(i, n)| map::spot(div().id((id, i)), (id, i), n.clone()).role(Role::Label).aria_label(n.clone()).child(n))).into_any_element());
         if more > 0 {
             body.push(self.dim(t, format!("and {more} more")));
         }
@@ -872,7 +884,10 @@ impl Drive {
                 heading(if count(v, "problemCount") == 0 { "The old vault is here" } else { "The old vault is here, but not all of it" }, 15.).into_any_element(),
                 div().child(format!("{} came in.", self.import_words())).into_any_element(),
                 say("The old kit opens only the old vault. This vault has its own kit; test it under Settings."),
-                row().child(self.old_back(t, "Close", cx)).into_any_element(),
+                row().child(button(t, "old-new", "Use another kit", Kind::Plain, !busy, cx.listener(|this, _, _, cx| {
+                    this.old.form = true;
+                    cx.notify();
+                }))).child(self.old_back(t, "Close", cx)).into_any_element(),
             ],
             _ => vec![say("The old vault is being opened and verified. A large one takes some minutes."), row().child(give_up(cx)).child(self.old_back(t, "Close", cx)).into_any_element()],
         };

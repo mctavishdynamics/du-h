@@ -562,7 +562,7 @@ impl Daemon {
     pub fn lock(&self) -> Result<Value, String> {
         self.evict();
         self.stop_playing();
-        {
+        let waiting = {
             let mut j = self.journal.lock().expect("journal");
             let mut moving = crate::journal::RESUMABLE.to_vec();
             moving.push("queued");
@@ -570,12 +570,13 @@ impl Daemon {
                 j.transition(id, &moving, "locked", "the device is locked")?;
                 self.stop_job(id);
             }
-        }
+            j.in_states(&["locked"])?.len()
+        };
         // The copies for other programs are decrypted files of this client.
         let _ = fs::remove_dir_all(self.paths.opened());
         write_private(&self.paths.held(), b"")?;
         self.scratch_empties();
-        Ok(json!({ "locked": true }))
+        Ok(json!({ "locked": true, "waiting": waiting }))
     }
 
     /// Replaces the unlock passphrase. The present one is asked for again:

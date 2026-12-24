@@ -332,6 +332,24 @@ impl Drive {
 
     /// The button Lock: the window forgets at once, and says so when the
     /// daemon did not lock.
+    /// What a lock stops, by name.
+    pub(super) fn unfinished(&self) -> Vec<String> {
+        let jobs = self.jobs.iter().filter(|j| transfers::moves(j) || text(j, "state") == "reconciling");
+        let old = matches!(text(&self.status, "import"), "reading" | "importing" | "waitingForNetwork").then(|| "The import of the old vault".to_string());
+        jobs.map(|j| text(j, "name").to_string()).chain(old).collect()
+    }
+
+    /// Locks, after a question that names the transfers that will wait.
+    pub(super) fn ask_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The shortcut once more answers the question.
+        let asked = matches!(self.dialogs.open().map(|o| &o.modal), Some(Modal::Lock));
+        if asked || self.unfinished().is_empty() {
+            return self.lock(window, cx);
+        }
+        self.dialogs.show(Modal::Lock);
+        cx.notify();
+    }
+
     pub(super) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget(cx);
         self.phase = Phase::Locked;

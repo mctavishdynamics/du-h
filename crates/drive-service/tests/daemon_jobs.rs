@@ -336,7 +336,7 @@ fn transfers_wait_for_the_unlock() {
         assert!(Instant::now() < end, "the download never began");
         std::thread::sleep(Duration::from_millis(20));
     }
-    desk.ok(&["lock"]);
+    assert_eq!(desk.ok(&["lock"])["waiting"], 2);
     for job in [down, up] {
         desk.wait(job, "locked");
     }

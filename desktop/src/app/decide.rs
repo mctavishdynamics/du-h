@@ -144,7 +144,7 @@ impl Drive {
         }
         body.push(row()
             .child(button(t, "look-again", if self.runs("look-again") { "Looking…" } else { "Look again" }, Kind::Primary, !self.runs("look-again"), cx.listener(|this, _, _, cx| this.look_again(cx))))
-            .child(button(t, "decision-lock", "Lock", Kind::Plain, true, cx.listener(|this, _, w, cx| this.lock(w, cx)))).into_any_element());
+            .child(button(t, "decision-lock", "Lock", Kind::Plain, true, cx.listener(|this, _, w, cx| this.ask_lock(w, cx)))).into_any_element());
         self.card(t, title, body)
     }
 

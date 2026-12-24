@@ -1071,7 +1071,8 @@ fn an_upload_without_its_folder_gets_another(cx: &mut TestAppContext) {
     cx.simulate_input("dir");
     assert_eq!(spot("modal-ok", cx).label, "Upload here");
     press("modal-ok", cx);
-    until("the other place", &drive, cx, |_| asks(&fake, "redirect").len() == 1);
+    // The answer closes the dialog, which covers the other buttons.
+    until("the other place", &drive, cx, |d| asks(&fake, "redirect").len() == 1 && !d.dialogs.is_open());
     press("job-both-2", cx);
     until("both", &drive, cx, |_| asks(&fake, "redirect").len() == 2);
     press("job-version-2", cx);
@@ -1311,12 +1312,15 @@ fn an_old_vault_names_first_what_the_new_one_lacks(cx: &mut TestAppContext) {
     let asked = asks(&fake, "import-recovered").remove(0);
     assert_eq!((&asked["check"], &asked["branch"], &asked["passphrase"]), (&json!(true), &json!("aaaabbbbccccdddd"), &json!("of the kit")));
     assert_eq!(asks(&fake, "restore-cancel").len(), 1);
-    drive.update(cx, |d, _| d.old.watch_import());
     press("old-go", cx);
-    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.id == "copy-now-0"));
+    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.label == "The old vault is here, but not all of it"));
     let (now, before) = (spot("copy-now-0", cx), spot("copy-before-0", cx));
     assert!(now.label.starts_with("/now.txt") && before.label.starts_with("/old.txt"));
     assert!(now.at.origin.y < before.at.origin.y);
+    // The names are there again whenever the page opens.
+    press("old-back", cx);
+    press("old", cx);
+    until("the names again", &drive, cx, |_| map::all().iter().any(|s| s.id == "copy-now-0"));
 }
 
 #[gpui::test]
@@ -1389,4 +1393,49 @@ fn an_imported_version_has_its_first_time(cx: &mut TestAppContext) {
     until("the versions", &drive, cx, |d| d.dialogs.is_open());
     let label = spot("version-row-0", cx).label;
     assert!(label.contains("2001") && label.contains("Imported, revision 3 there and 7 here"), "{label}");
+}
+
+#[gpui::test]
+fn a_lock_names_the_transfers_that_will_wait(cx: &mut TestAppContext) {
+    let moving = Arc::new(std::sync::atomic::AtomicUsize::new(7));
+    let now = moving.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "jobs" => Ok(json!({"jobs": (0..now.load(Ordering::SeqCst)).map(|n| json!({"job": n, "kind": "upload", "name": format!("film {n}.mov"), "state": if n == 6 { "complete" } else { "transferring" }})).collect::<Vec<_>>()})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the transfers", &drive, cx, |d| d.jobs.len() == 7);
+    press("nav-lock", cx);
+    // Six go on and one is complete: five have their names, one is counted.
+    assert_eq!(spot("stops-0", cx).label, "film 5.mov");
+    assert!(spots("stops-5", cx).is_empty());
+    drive.read_with(cx, |d, _| assert_eq!(d.unfinished().len(), 6));
+    press("modal-cancel", cx);
+    drive.read_with(cx, |d, _| assert!(d.phase == Phase::Open));
+    assert!(asks(&fake, "lock").is_empty());
+    // The shortcut twice locks without a look at the question.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_keystrokes("ctrl-l");
+    drive.read_with(cx, |d, _| assert!(d.phase == Phase::Locked && !d.dialogs.is_open()));
+    until("the lock", &drive, cx, |_| asks(&fake, "lock").len() == 1);
+}
+
+#[gpui::test]
+fn the_cached_previews_go_with_one_button(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(1600.)));
+    opened(&drive, cx);
+    drive.update(cx, |d, _| {
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0; 2048]));
+        d.pictures.want(pictures::Job { id: "p".into(), path: String::new(), role: "thumbnail" }, Instant::now());
+        d.pictures.next();
+        d.pictures.answer("p", Some(image), Instant::now());
+    });
+    press("nav-settings", cx);
+    press("clear-previews", cx);
+    drive.read_with(cx, |d, _| assert_eq!(d.pictures.held().count(), 0));
+    // Without any there is nothing to press, and no word of a witness.
+    assert!(map::all().iter().all(|s| !s.label.to_lowercase().contains("witness")));
 }

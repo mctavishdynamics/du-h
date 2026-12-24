@@ -63,7 +63,8 @@ export anchor SettingsView extends Surface:
             begins, or to a @{RecoveredImport} into a new vault. It shows the
             progress with a pause, and at the end the outcome in the words of the
             reader with each file that was not restored, also when others were.
-            Versions that are missing and were the current ones come first. The
+            Versions that are missing and were the current ones come first. What
+            ended shows again when the page opens, until another kit is used. The
             page can be closed meanwhile, and a bar over the new vault says how
             far the import is.
     placement:

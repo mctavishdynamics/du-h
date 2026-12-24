@@ -61,7 +61,7 @@ impl Drive {
             .child(item("nav-devices", "devices", "Devices", View::Devices, waits, cx))
             .child(item("nav-settings", "settings", "Settings", View::Settings, String::new(), cx))
             .child(nav(t, "nav-lock", "Lock".into(), false)
-                .on_click(cx.listener(|this, _, w, cx| this.lock(w, cx)))
+                .on_click(cx.listener(|this, _, w, cx| this.ask_lock(w, cx)))
                 .child(icon("lock", t.text)).child("Lock"))
             .into_any_element()
     }

@@ -3,6 +3,22 @@
 use super::*;
 
 impl Drive {
+    /// The pictures that this window holds. They are nowhere else on this
+    /// computer.
+    fn previews_line(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let (n, bytes) = self.pictures.held().fold((0, 0), |(n, b), p| (n + 1, b + p.bytes.len() as u64));
+        let words = match n {
+            0 => "None now.".to_string(),
+            _ => format!("{}, only in the memory of this window. They load again when you look at them.", ui::size(bytes)),
+        };
+        line(t).child(two(t, "Cached previews".into(), words))
+            .child(ui::unless(button(t, "clear-previews", "Clear cached previews", Kind::Plain, n > 0, cx.listener(|this, _, _, cx| {
+                this.pictures.clear();
+                this.say("The cached previews are cleared.", cx);
+                cx.notify();
+            })), n > 0, "There are none.")).into_any_element()
+    }
+
     pub(super) fn name_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.fields.vault.read(cx).text().trim().to_string();
         if !name.is_empty() && name != text(&self.vault, "name") {
@@ -60,6 +76,7 @@ impl Drive {
             section("This window").into_any_element(),
             line(t).child(two(t, "Speed limits".into(), self.limit_words()))
                 .child(button(t, "limits", "Change", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_limits(cx)))).into_any_element(),
+            self.previews_line(t, cx),
             line(t).child(two(t, "Keys".into(), "What the keyboard does in this window.".into()))
                 .child(button(t, "keys", "Show", Kind::Plain, true, cx.listener(|this, _, _, cx| {
                     this.dialogs.show(Modal::Keys);

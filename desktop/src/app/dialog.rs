@@ -593,6 +593,20 @@ impl Drive {
                 self.field(t, "Repeat it", &self.fields.repeat),
                 dim("It is for this computer only. Your other devices keep theirs."),
             ], vec![cancel("Cancel", cx), ok(if busy { "Changing…" } else { "Change it" }, cx)]),
+            Modal::Lock => {
+                let names = self.unfinished();
+                let mut body = vec![p(match names.len() {
+                    0 => "Everything is finished meanwhile.".into(),
+                    1 => "This stops now and goes on after the next unlock:".into(),
+                    n => format!("These {n} stop now and go on after the next unlock:"),
+                })];
+                let more = names.len().saturating_sub(5);
+                body.extend(names.into_iter().take(5).enumerate().map(|(i, n)| map::spot(div().id(("stops", i)), ("stops", i), n.clone()).role(Role::Label).aria_label(n.clone()).truncate().child(n).into_any_element()));
+                if more > 0 {
+                    body.push(dim(&format!("and {more} more")));
+                }
+                ("Lock now?".into(), body, vec![cancel("Keep working", cx), button(t, "modal-ok", "Lock now", Kind::Primary, true, cx.listener(|this, _, w, cx| this.lock(w, cx))).into_any_element()])
+            }
             Modal::Forgot => ("The passphrase is forgotten".into(), vec![
                 p("Nobody can reset it, not the operator and not support. Your files are not lost while one of these is left:".into()),
                 p("Another device that opens the vault. Set this one aside and join again; an owner device approves it.".into()),

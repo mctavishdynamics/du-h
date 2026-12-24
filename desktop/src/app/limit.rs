@@ -145,7 +145,7 @@ impl Drive {
         let Some(v) = shown else {
             let mut body = Vec::new();
             for (id, k, label) in [("keep-all", "all", "Keep every version"), ("keep-last", "last", "Keep the newest versions of each file"), ("keep-days", "days", "Keep an earlier version for some days")] {
-                body.push(ui::check(t, id, label, keep == k, cx.listener(move |this, _, w, cx| {
+                body.push(ui::choice(t, id, label, keep == k, cx.listener(move |this, _, w, cx| {
                     if let Some(dialogs::Open { modal: Modal::VersionLimit { keep, .. }, error, .. }) = this.dialogs.open_mut() {
                         *keep = k.into();
                         error.clear();
@@ -155,7 +155,7 @@ impl Drive {
                         w.focus(&to, cx);
                     }
                     cx.notify();
-                })).role(Role::RadioButton).into_any_element());
+                })).into_any_element());
             }
             if keep != "all" {
                 body.push(self.field(t, if keep == "last" { "How many versions, with the current one" } else { "How many days after another version replaced it" }, &self.fields.limit));
@@ -167,6 +167,13 @@ impl Drive {
         let n = v["versions"].as_u64().unwrap_or(0) as usize;
         let files = v["files"].as_u64().unwrap_or(0) as usize;
         let mut body = vec![p(rule_words(&v["rule"]))];
+        // The words come before the list, which can be long.
+        if n > 0 {
+            body.push(p("What you confirm now goes at once and cannot be undone.".into()));
+        }
+        if let Some(days) = v["staysDays"].as_u64() {
+            body.push(dim(format!("Later the daily cleanup applies the rule by itself; each version then stays at least {} after it was replaced.", ui::plural(days as usize, "day"))));
+        }
         if n == 0 {
             body.push(p("No version is beyond this rule now.".into()));
         } else {
@@ -179,12 +186,6 @@ impl Drive {
             if files > list.len() {
                 body.push(dim(format!("and {}", ui::plural(files - list.len(), "more file"))));
             }
-        }
-        if let Some(days) = v["staysDays"].as_u64() {
-            body.push(p(format!("Later the daily cleanup applies the rule by itself; each version then stays at least {} after it was replaced.", ui::plural(days as usize, "day"))));
-        }
-        if n > 0 {
-            body.push(dim("What you confirm now goes at once and cannot be undone.".into()));
         }
         let label = match (busy, n) { (true, _) => "Working…".into(), (_, 0) => "Set this rule".into(), _ => format!("Delete {} for good", ui::plural(n, "version")) };
         let back = button(t, "limit-back", "Change the rule", Kind::Plain, !busy, cx.listener(|this, _, _, cx| {

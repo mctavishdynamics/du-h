@@ -38,7 +38,7 @@ display. `cargo xtask test-setup` prepares it: `DRIVE_TEST_DESKTOP` names the wi
   | Delete, then Ctrl+Z | "... is in the trash.", then "The last change is taken back." |
   | Ctrl+U, choose a file | "Uploading 1 file." without a key pressed |
   | Tab through the whole page, Shift+Tab back | every button by its name, none twice, none silent |
-  | Ctrl+L | "Unlock passphrase" again |
+  | Ctrl+L | "Unlock passphrase" again; while a transfer goes on first "Lock now?", and Ctrl+L once more locks |
 
   It passes when each line was heard and nothing had to be guessed. What was silent, wrong or said
   twice is a fault to repair before the release. Write one line below for each pass.

@@ -46,6 +46,8 @@ pub enum Modal {
     AddAccess,
     /// A new unlock passphrase.
     Passphrase,
+    /// A lock would stop work that goes on.
+    Lock,
     /// The unlock passphrase is forgotten.
     Forgot,
     Limits,

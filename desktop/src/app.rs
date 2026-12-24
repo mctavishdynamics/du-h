@@ -861,7 +861,7 @@ impl Render for Drive {
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 this.close(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &LockNow, window, cx| if this.phase == Phase::Open { this.lock(window, cx) }))
+            .on_action(cx.listener(|this, _: &LockNow, window, cx| if this.phase == Phase::Open { this.ask_lock(window, cx) }))
             .on_action(cx.listener(|this, _: &ReadAgain, _, cx| this.read_again(cx)))
             .on_action(cx.listener(|this, _: &Larger, window, cx| this.resize(Some(true), window, cx)))
             .on_action(cx.listener(|this, _: &Smaller, window, cx| this.resize(Some(false), window, cx)))
