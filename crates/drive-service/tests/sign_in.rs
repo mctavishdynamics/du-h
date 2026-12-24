@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -83,7 +84,13 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     // vault does not exist, so an authenticated request finds nothing.
     let head = format!("{u}/v1/vaults/{}/head", "0".repeat(32));
     let create = |csrf: Option<&str>| {
-        let mut r = ureq::post(&format!("{u}/v1/vaults")).set("cookie", &session);
+        // The headers of a device, which the service checks with the body.
+        let mut r = ureq::post(&format!("{u}/v1/vaults"))
+            .set("cookie", &session)
+            .set("drive-device", &"1".repeat(32))
+            .set("drive-time", &clock().to_string())
+            .set("drive-nonce", &"2".repeat(32))
+            .set("drive-signature", &drive_protocol::b64::encode(&[0; 64]));
         if let Some(c) = csrf {
             r = r.set("drive-csrf", c);
         }
@@ -96,6 +103,31 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     assert_eq!(create(Some(&"0".repeat(64))), 401);
     assert_eq!(create(Some(&csrf)), 400, "signed in; the body is empty");
     let _ = head;
+    // What does not exist is never the page of the client.
+    for path in ["/v1/nothing", "/auth/nothing"] {
+        let (status, _, _, body) = get(&format!("{u}{path}"), "", None);
+        assert_eq!(status, 404, "{path}");
+        assert!(body.contains("notFound"), "{path}: {body}");
+    }
+    assert_eq!(get(&format!("{u}/some/page"), "", None).0, 200);
+
+    // Not every request writes when the session was used.
+    w.sql("UPDATE web_sessions SET last_seen = now() + interval '1 hour'");
+    let seen = || query(&w, "SELECT last_seen FROM web_sessions");
+    let before = seen();
+    for _ in 0..5 {
+        assert_eq!(create(Some(&csrf)), 400);
+    }
+    assert_eq!(seen(), before);
+    w.sql("UPDATE web_sessions SET last_seen = now()");
+
+    // Three sign-ins began and two came back; the provider was asked for its
+    // addresses once. More than a thousand never wait at a time.
+    assert_eq!(get(&format!("{u}/auth/sign-in"), "", None).0, 303);
+    assert_eq!(w.idp.asked[1].load(Ordering::SeqCst), 1);
+    w.sql("INSERT INTO sign_ins SELECT int8send(n), '', '', now() + interval '1 minute' FROM generate_series(1, 1000) n");
+    assert_eq!(get(&format!("{u}/auth/sign-in"), "", None).0, 429);
+    w.sql("DELETE FROM sign_ins");
 
     // The database holds no usable session, and an idle one ends.
     let kept: Vec<Vec<u8>> = w._rt.block_on(async {
@@ -282,4 +314,70 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
     assert!(!file.exists());
     assert_ne!(d.cli(&["mkdir", "/Three"]).0, 0);
     assert_eq!(d.cli(&["status"]).1["locked"], false);
+}
+
+/// A token that leaves out for whom or by whom it was made is refused.
+#[test]
+fn a_token_says_who_made_it_and_for_whom() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let device = drive_archive::crypto::SigningKey::generate();
+    let ask = |token: &str| {
+        let store = drive_remote::RemoteStore::new(&w.service.url, token)
+            .with_device(drive_archive::Id::random(), &device.seed());
+        let path = format!("/v1/vaults/{}/head", drive_archive::Id::random());
+        problem_code(store.send::<Value>("GET", &path, &[]))
+    };
+    assert_eq!(ask(&w.idp.token("owner")), "notFound");
+    let now = clock();
+    let whole =
+        serde_json::json!({"iss": w.idp.issuer, "aud": AUDIENCE, "sub": "owner", "exp": now + 600});
+    assert_eq!(ask(&w.idp.sign(&whole)), "notFound");
+    for claim in ["iss", "aud", "sub", "exp"] {
+        let mut part = whole.clone();
+        part.as_object_mut().unwrap().remove(claim);
+        assert_eq!(ask(&w.idp.sign(&part)), "unauthorized", "without {claim}");
+    }
+    let mut early = whole;
+    early["nbf"] = serde_json::json!(now + 300);
+    assert_eq!(ask(&w.idp.sign(&early)), "unauthorized");
+}
+
+/// A key that the provider took back stops counting, an outage of the
+/// provider signs nobody out, and a flood of unknown keys asks it once.
+#[test]
+fn the_keys_of_the_provider_are_asked_for_again() {
+    let Some(w) = World::configured("", "identity_keys_seconds = 1\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &session);
+    w.idp.keys.store(2, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    dev.head(vault).expect("an outage signs nobody out");
+    w.idp.keys.store(1, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    let path = format!("/v1/vaults/{vault}/head");
+    assert_eq!(
+        problem_code(dev.send::<Value>("GET", &path, &[])),
+        "unauthorized"
+    );
+
+    let Some(w) = World::new() else { return };
+    w.idp.keys.store(2, Ordering::SeqCst);
+    let token = w.idp.token("owner");
+    std::thread::scope(|s| {
+        for _ in 0..50 {
+            s.spawn(|| {
+                let store = drive_remote::RemoteStore::new(&w.service.url, &token)
+                    .with_device(drive_archive::Id::random(), &[7; 32]);
+                let code = problem_code(store.send::<Value>("GET", &path, &[]));
+                assert_eq!(code, "identityProviderUnavailable");
+            });
+        }
+    });
+    assert_eq!(w.idp.asked[0].load(Ordering::SeqCst), 1);
 }

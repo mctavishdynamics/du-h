@@ -63,5 +63,5 @@ COPY --from=web /licenses/web.txt /tmp/web.txt
 RUN cat /tmp/rust.txt /tmp/web.txt >/usr/share/doc/drive/THIRD-PARTY.txt && rm /tmp/rust.txt /tmp/web.txt
 USER drive
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/healthz
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/readyz
 ENTRYPOINT ["drive-service", "--config", "/etc/drive/service.toml"]

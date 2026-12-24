@@ -150,10 +150,11 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
         .unwrap()
         .path();
     fs::write(&object, b"damaged").unwrap();
+    let config = w.service.config.clone();
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
             .arg("--config")
-            .arg(&w.service.config)
+            .arg(&config)
             .args(args)
             .output()
             .unwrap();
@@ -171,6 +172,17 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(count("1 damaged objects"), 1);
     assert_eq!(copy_of(&dev).check.unwrap().repaired, 1);
+    assert_eq!(count("missing objects"), 0, "the first copy is no message");
+
+    // So is an object that is gone from the main storage.
+    w.service.stop();
+    let main = w.target.join("archive/objects").join(vault.hex());
+    fs::remove_file(main.join(object.file_name().unwrap())).unwrap();
+    run(&["check-target", "local-1"]);
+    w.service.restart("");
+    wait_for("the restore is told", || {
+        count("1 missing objects at the storage local-1") == 1
+    });
 
     // The restore test of the database backup, as the backup container
     // writes it: a failure is told, and so is the next good one.
@@ -201,4 +213,170 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
         );
     }
     assert!(!fs::read_to_string(&w.service.log).unwrap().contains(TOPIC));
+}
+
+fn health(w: &World, path: &str) -> (u16, serde_json::Value) {
+    let r = match ureq::get(&format!("{}{path}", w.service.url)).call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    (
+        r.status(),
+        serde_json::from_str(&r.into_string().unwrap()).unwrap(),
+    )
+}
+
+/// An empty folder in the place of the main disk is a disk that is away.
+#[test]
+fn an_empty_folder_is_not_the_main_disk() {
+    let (url, got) = receiver(0);
+    let limits = format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
+    let Some(mut w) = World::configured("", &limits) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, kit, _) = new_vault(&w);
+    add_file(&mut s, "a.txt", b"on the disk");
+    let count = |word: &str| {
+        let got = got.lock().unwrap();
+        got.iter().filter(|(_, text)| text.contains(word)).count()
+    };
+
+    let aside = w.dir.path().join("aside");
+    fs::rename(&w.target, &aside).unwrap();
+    let refused = s.stage_bytes(b"new", 0, "b.txt").unwrap_err();
+    assert!(refused.message.contains("targetUnavailable"), "{refused:?}");
+    assert!(!w.target.exists(), "nothing is made below the mount point");
+    fs::create_dir_all(w.target.join("archive")).unwrap();
+    assert!(s.stage_bytes(b"new", 0, "b.txt").is_err());
+    wait_for("the health", || health(&w, "/healthz").0 == 503);
+    assert_eq!(health(&w, "/healthz").1["targets"]["local-1"], false);
+    assert_eq!(health(&w, "/readyz").0, 200, "a restart helps no disk");
+    wait_for("the alert", || count("local-1 does not answer") == 1);
+    assert_eq!(fs::read_dir(w.target.join("archive")).unwrap().count(), 0);
+
+    fs::remove_dir_all(&w.target).unwrap();
+    fs::rename(&aside, &w.target).unwrap();
+    wait_for("the health", || health(&w, "/healthz").0 == 200);
+    wait_for("the end of the alert", || count("No longer the case") == 1);
+    add_file(&mut s, "b.txt", b"new");
+    assert_eq!(restore_from_root(&w, &kit, "a.txt"), b"on the disk");
+
+    // A service from before marks knew no mark. This one takes the disk
+    // into use when it shows the vault, and never an empty folder.
+    w.service.stop();
+    let mark = w.target.join("archive/target.json");
+    let forget = |w: &World| {
+        w.sql("DELETE FROM service_state WHERE name LIKE 'target-mark:%'");
+        fs::remove_file(&mark).unwrap();
+    };
+    forget(&w);
+    w.service.restart("");
+    assert!(mark.exists());
+    add_file(&mut s, "c.txt", b"after the update");
+    w.service.stop();
+    forget(&w);
+    fs::rename(&w.target, &aside).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "no start without the history");
+    assert!(!w.target.exists());
+}
+
+/// A copy that never ended its first check is told, a copy that is away
+/// fails neither health nor readiness, and what the owner sees names it.
+#[test]
+fn a_copy_that_was_never_checked_is_told() {
+    let (url, got) = receiver(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("copy");
+    let Some(w) = World::configured(
+        &format!(
+            "[[targets]]\nkind = \"server-local\"\nid = \"copy\"\nroot = \"{}\"\nreplica = true\n",
+            copy.display()
+        ),
+        &format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n"),
+    ) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let told = |word: &str| got.lock().unwrap().iter().any(|(_, t)| t.contains(word));
+    wait_for("the health", || health(&w, "/healthz").0 == 200);
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    wait_for("the copy is named", || {
+        health(&w, "/healthz").1["degraded"] == serde_json::json!(["copy"])
+    });
+    assert_eq!(health(&w, "/healthz").0, 200);
+    assert_eq!(health(&w, "/readyz").0, 200);
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+
+    w.sql("DELETE FROM target_checks WHERE target_id = 'copy'");
+    w.sql(
+        "UPDATE target_health SET first_seen = now() - interval '10 days' WHERE target_id = 'copy'",
+    );
+    wait_for("the alert", || {
+        told("check of the storage copy does not finish")
+    });
+    w.sql("INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable) VALUES ('copy', 9, 0, 0, 0, 2)");
+    wait_for("the unreadable objects", || {
+        told("2 stored objects at copy could not be read")
+    });
+}
+
+/// A database that takes no change is told once, and so is its return. The
+/// test message needs neither the database nor a storage.
+#[test]
+fn a_database_that_refuses_changes_is_told() {
+    let (url, got) = receiver(0);
+    let limits = format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
+    let Some(mut w) = World::configured("", &limits) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let count = |word: &str| {
+        let got = got.lock().unwrap();
+        got.iter().filter(|(_, text)| text.contains(word)).count()
+    };
+    let name = w.db.rsplit_once('/').unwrap().1.to_string();
+    let connections = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+         WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    w.admin(&[format!(
+        "ALTER DATABASE {name} SET default_transaction_read_only = on"
+    )]);
+    w.sql(connections);
+    wait_for("the alert", || count("does not accept changes") == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        count("does not accept changes"),
+        1,
+        "one problem, one message"
+    );
+    w.admin(&[format!(
+        "ALTER DATABASE {name} RESET default_transaction_read_only"
+    )]);
+    w.sql(connections);
+    wait_for("its end", || count("No longer the case: The database") == 1);
+
+    w.service.stop();
+    let config = fs::read_to_string(&w.service.config)
+        .unwrap()
+        .replace(&w.db, "postgres://nobody@127.0.0.1:1/none")
+        .replace(&w.target.display().to_string(), "/proc/nothing");
+    let other = w.dir.path().join("broken.toml");
+    fs::write(&other, config).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&other)
+        .arg("test-alert")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(count("Alerts of the drive arrive here"), 1);
 }

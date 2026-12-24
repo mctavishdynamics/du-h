@@ -54,7 +54,8 @@ export anchor CatalogProtocol:
                 again.
             errors:
                 reservationExpired, signatureInvalid, grantDenied,
-                bindingMismatch.
+                bindingMismatch, missingReceipts listing manifests whose objects
+                are not stored any more.
         commitStatus:
             needs: Operation identifier.
             returns:
@@ -95,7 +96,9 @@ export anchor CatalogProtocol:
                 the highest revision whose records and objects it holds, the lag
                 behind the visible head, the objects still to copy, and the
                 revision that a client last confirmed through an independent
-                path, with its time.
+                path, with its time. Also the last check of each target, and the
+                space of the vault as getUsage of the transfer protocol gives
+                it.
         confirmCoverage:
             needs:
                 The target, the revision number and digest that an authorized

@@ -31,7 +31,10 @@ fn a_vault_set_aside_comes_back_with_its_transfers() {
     let mut d = DaemonProc::spawn(&bin, &home, "");
     let create = |d: &DaemonProc, who: &str, pass: &str| {
         let token = file(&format!("token-{who}"), w.idp.token(who).as_bytes());
-        let kit = s(&w.dir.path().join(format!("kit-{who}")));
+        let kit = s(&w
+            .dir
+            .path()
+            .join(format!("kit-{}", drive_archive::Id::random().hex())));
         let (code, v) = d.cli(&[
             "create-vault",
             "--service",
@@ -66,7 +69,7 @@ fn a_vault_set_aside_comes_back_with_its_transfers() {
     assert_eq!(d.cli(&["jobs"]).1["jobs"].as_array().unwrap().len(), 0);
 
     // The same process serves another vault.
-    let second = create(&d, "somebody", &other);
+    let second = create(&d, "owner", &other);
     assert_ne!(first, second);
     assert_eq!(d.cli(&["mkdir", "/Second"]).0, 0);
     let (code, r) = d.cli(&["use-vault", &first[..8]]);

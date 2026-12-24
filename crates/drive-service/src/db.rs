@@ -4,8 +4,8 @@
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
-/// The schema, applied in one transaction at start. Each statement is safe
-/// to repeat.
+/// The first schema, applied in one transaction at start. Each statement is
+/// safe to repeat. It does not change any more: a change is a step.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS vaults (
     vault_id BYTEA PRIMARY KEY,
@@ -141,19 +141,6 @@ CREATE TABLE IF NOT EXISTS pairings (
 );
 CREATE INDEX IF NOT EXISTS pairings_by_vault ON pairings (vault_id, state);
 
--- The keys of later access epochs for each grant, sealed by an owner device
--- for the device of the grant. They are stored before the revision that needs
--- them, so an epoch can have several; the device proves which one is right.
-CREATE TABLE IF NOT EXISTS device_envelopes (
-    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
-    grant_id BYTEA NOT NULL,
-    access_epoch BIGINT NOT NULL,
-    digest BYTEA NOT NULL,
-    envelope BYTEA NOT NULL,
-    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (vault_id, grant_id, digest)
-);
-
 -- The copy of each vault to each target other than the primary: revisions
 -- 1..covered have their objects, manifests and records there. A
 -- confirmation is what a client found through its own read path.
@@ -213,15 +200,6 @@ CREATE TABLE IF NOT EXISTS target_health (
     error TEXT
 );
 
--- Whether the database is backed up: 'good' with the time of a late good
--- round, or 'off'. The backup container writes it, and makes the table too
--- when it is the first; keep both the same.
-CREATE TABLE IF NOT EXISTS backup_state (
-    one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one),
-    state TEXT NOT NULL,
-    at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 -- What is wrong now, and when the owner was last told.
 CREATE TABLE IF NOT EXISTS alerts (
     key TEXT PRIMARY KEY,
@@ -235,7 +213,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS extra_records (
     vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
     digest BYTEA NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint', 'envelope')),
+    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint')),
     number BIGINT NOT NULL,
     record_key TEXT NOT NULL,
     bytes BYTEA NOT NULL,
@@ -243,12 +221,6 @@ CREATE TABLE IF NOT EXISTS extra_records (
     stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (vault_id, digest)
 );
-
--- Key envelopes too, since recovery keys can be replaced: their number is
--- the head at which they arrived.
-ALTER TABLE extra_records DROP CONSTRAINT IF EXISTS extra_records_kind_check;
-ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind_check
-    CHECK (kind IN ('snapshot', 'checkpoint', 'envelope'));
 
 -- Deletion plans of owner devices, with their dry run or last result.
 CREATE TABLE IF NOT EXISTS deletion_plans (
@@ -356,14 +328,140 @@ CREATE TABLE IF NOT EXISTS devices_seen (
 );
 "#;
 
-/// The version of this schema. Every change of it raises the number;
-/// migrations only run forward.
+/// The changes since the first schema, in order. Each runs once, in the
+/// transaction of the start, on a new database and on one of any earlier
+/// service. A step that shipped never changes. All of them leave a database
+/// that a service from before the step can still work with, so that an update
+/// can go back; a step that cannot do that raises `SCHEMA_VERSION`.
+const STEPS: &[&str] = &[
+    // 1: what each request, and each question for the head, looks up.
+    r#"
+CREATE INDEX device_nonces_by_expiry ON device_nonces (expires_at);
+"#,
+    // 2: the end of an upload session after its commit, objects that are gone
+    // but keep their receipt, and what each vault stores as one number. The
+    // number follows the receipts by triggers, so that it is right whoever
+    // writes them. `removed` is false while an object of a failed upload
+    // still has to be deleted.
+    r#"
+ALTER TABLE upload_sessions DROP CONSTRAINT upload_sessions_state_check;
+ALTER TABLE upload_sessions ADD CONSTRAINT upload_sessions_state_check
+    CHECK (state IN ('open', 'fenced', 'expired', 'committed'));
+CREATE INDEX upload_sessions_open ON upload_sessions (vault_id) WHERE state = 'open';
+CREATE INDEX upload_sessions_ended ON upload_sessions (last_activity)
+    WHERE state IN ('fenced', 'expired');
+CREATE INDEX segment_attempts_lost ON segment_attempts (session_id) WHERE state <> 'won';
+CREATE INDEX manifests_by_session ON manifests (session_id);
+CREATE INDEX receipts_by_object ON receipts (object_id);
+ALTER TABLE receipts ADD COLUMN deleted_at TIMESTAMPTZ;
+ALTER TABLE staging_removed ADD COLUMN removed BOOLEAN NOT NULL DEFAULT true;
+CREATE INDEX staging_to_remove ON staging_removed (at) WHERE NOT removed;
+CREATE TABLE vault_usage (
+    vault_id BYTEA PRIMARY KEY REFERENCES vaults(vault_id),
+    stored_bytes BIGINT NOT NULL
+);
+CREATE FUNCTION count_receipts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO vault_usage (vault_id, stored_bytes)
+            SELECT s.vault_id, -sum(r.length) FROM old_rows r
+            JOIN upload_sessions s ON s.session_id = r.session_id
+            WHERE r.deleted_at IS NULL GROUP BY s.vault_id
+            ON CONFLICT (vault_id) DO UPDATE
+                SET stored_bytes = vault_usage.stored_bytes + EXCLUDED.stored_bytes;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO vault_usage (vault_id, stored_bytes)
+            SELECT s.vault_id, sum(r.length) FROM new_rows r
+            JOIN upload_sessions s ON s.session_id = r.session_id
+            WHERE r.deleted_at IS NULL GROUP BY s.vault_id
+            ON CONFLICT (vault_id) DO UPDATE
+                SET stored_bytes = vault_usage.stored_bytes + EXCLUDED.stored_bytes;
+    END IF;
+    RETURN NULL;
+END $$;
+INSERT INTO vault_usage (vault_id, stored_bytes)
+    SELECT s.vault_id, sum(r.length) FROM receipts r
+    JOIN upload_sessions s ON s.session_id = r.session_id GROUP BY s.vault_id;
+CREATE TRIGGER count_new_receipts AFTER INSERT ON receipts
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+CREATE TRIGGER count_changed_receipts AFTER UPDATE ON receipts
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+CREATE TRIGGER count_gone_receipts AFTER DELETE ON receipts
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+"#,
+    // 3: what a check could not read, and since when a target is known.
+    r#"
+ALTER TABLE target_checks ADD COLUMN unreadable BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE target_health ADD COLUMN first_seen TIMESTAMPTZ NOT NULL DEFAULT now();
+"#,
+    // 4: lookups that read whole tables.
+    r#"
+CREATE INDEX revisions_unsettled ON revisions (vault_id, number) WHERE state <> 'visible';
+CREATE INDEX sidecars_by_key ON sidecars (record_key);
+CREATE INDEX sidecars_by_job ON sidecars (job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX staging_removed_by_key ON staging_removed (key);
+"#,
+    // 5: what was there before and had to be written again.
+    r#"
+ALTER TABLE target_checks ADD COLUMN vanished BIGINT NOT NULL DEFAULT 0;
+"#,
+    // 6: whether the database is backed up: 'good' with the time of a late
+    // good round, or 'off'. The backup container writes it, and makes the
+    // table too when it is the first; keep both the same.
+    r#"
+CREATE TABLE IF NOT EXISTS backup_state (
+    one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one),
+    state TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    // 7: the keys of later access epochs for each grant, sealed by an owner
+    // device for the device of the grant. They are stored before the revision
+    // that needs them, so an epoch can have several; the device proves which
+    // one is right. Key envelopes are extra records too, since recovery keys
+    // can be replaced: their number is the head at which they arrived.
+    r#"
+CREATE TABLE device_envelopes (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    grant_id BYTEA NOT NULL,
+    access_epoch BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    envelope BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, grant_id, digest)
+);
+ALTER TABLE extra_records DROP CONSTRAINT extra_records_kind_check;
+ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind_check
+    CHECK (kind IN ('snapshot', 'checkpoint', 'envelope'));
+"#,
+];
+
+/// Runs at every start: marks what a service without step 2 left unmarked,
+/// before the step or because an update went back for a while.
+const CATCH_UP: &str = r#"
+UPDATE upload_sessions s SET state = 'committed' WHERE s.state <> 'committed'
+    AND EXISTS (SELECT 1 FROM manifests m WHERE m.session_id = s.session_id AND m.visible);
+UPDATE receipts c SET deleted_at = r.at FROM staging_removed r
+    WHERE r.object_id = c.object_id AND c.deleted_at IS NULL;
+UPDATE receipts c SET deleted_at = d.at FROM (
+        SELECT decode(right(l.key, 32), 'hex') AS object_id, min(l.at) AS at FROM deletion_log l
+        LEFT JOIN deletion_plans p ON p.plan_id = l.plan_id
+        WHERE l.result IN ('deleted', 'absent')
+            AND (p.state = 'done' OR l.plan_id = decode(repeat('00', 16), 'hex'))
+        GROUP BY 1) d
+    WHERE d.object_id = c.object_id AND c.deleted_at IS NULL;
+"#;
+
+/// The version of this schema. A step that an older service cannot work with
+/// raises it, and `OLDEST_SERVICE` with it; migrations only run forward.
 pub const SCHEMA_VERSION: i32 = 1;
 
-/// The oldest schema version whose service can work with this schema. New
-/// tables and columns that an older service may leave alone keep it; a change
-/// that would make an older service fail or write wrongly sets it to the new
-/// version. `cargo xtask deploy` asks for both before an update.
+/// The oldest schema version whose service can work with this schema.
+/// `cargo xtask deploy` asks for both numbers before an update.
 pub const OLDEST_SERVICE: i32 = 1;
 
 pub async fn connect(url: &str) -> Result<PgPool, String> {
@@ -407,6 +505,34 @@ pub async fn connect(url: &str) -> Result<PgPool, String> {
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("cannot apply the schema: {e}"))?;
+    }
+    let done: Option<String> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE name = 'schema_step'")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| format!("schema step: {e}"))?;
+    let done: usize = done
+        .map_or(Ok(0), |d| d.parse())
+        .map_err(|_| "the schema step is not a number")?;
+    for (i, step) in STEPS.iter().enumerate().skip(done) {
+        sqlx::raw_sql(*step)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("schema step {}: {e}", i + 1))?;
+    }
+    sqlx::raw_sql(CATCH_UP)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("cannot bring the records up to date: {e}"))?;
+    if done < STEPS.len() {
+        sqlx::query(
+            "INSERT INTO service_state (name, value) VALUES ('schema_step', $1) \
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )
+        .bind(STEPS.len().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("schema step: {e}"))?;
     }
     if found.unwrap_or(0) < SCHEMA_VERSION {
         sqlx::query("INSERT INTO schema_version (version, oldest_service) VALUES ($1, $2)")

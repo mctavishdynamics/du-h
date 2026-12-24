@@ -108,7 +108,11 @@ async fn items_of(
     Ok(out)
 }
 
-async fn recorded(state: &AppState, target: &str, key: &str) -> std::result::Result<bool, String> {
+pub(crate) async fn recorded(
+    state: &AppState,
+    target: &str,
+    key: &str,
+) -> std::result::Result<bool, String> {
     let n: i64 =
         sqlx::query_scalar("SELECT count(*) FROM replicas WHERE target_id = $1 AND key = $2")
             .bind(target)
@@ -167,7 +171,33 @@ pub(crate) async fn read_source(
             Err(e) => last = format!("target {}: {e}", t.target_id()),
         }
     }
-    Err(last)
+    match from_database(state, item).await? {
+        Some(b) => Ok(b),
+        None => Err(last),
+    }
+}
+
+/// The bytes of a signed record that the database keeps too.
+async fn from_database(
+    state: &AppState,
+    item: &Item,
+) -> std::result::Result<Option<Bytes>, String> {
+    let kept: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT bytes FROM revisions WHERE digest = $1 AND record_key = $2 \
+         UNION ALL SELECT bytes FROM extra_records WHERE digest = $1 AND record_key = $2 \
+         UNION ALL SELECT bytes FROM manifests \
+           WHERE digest = $1 AND record_key = $2 AND bytes IS NOT NULL \
+         UNION ALL SELECT bootstrap FROM vaults WHERE bootstrap_digest = $1",
+    )
+    .bind(item.digest.0.as_slice())
+    .bind(&item.key)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(kept
+        .into_iter()
+        .find(|b| Digest::of(b) == item.digest)
+        .map(Bytes::from))
 }
 
 /// Copies one item to `target` and checks the copy.
@@ -177,6 +207,8 @@ async fn copy_item(
     vault: Id,
     item: &Item,
 ) -> std::result::Result<(), String> {
+    state.round("replicate");
+    fault::panic_once("panic-in-replication");
     let tid = target.target_id();
     if recorded(state, tid, &item.key).await? {
         return Ok(());
@@ -310,7 +342,7 @@ async fn advance(
             tracing::warn!("replication of vault {vault} to {tid}: {e}");
             sqlx::query(
                 "UPDATE replica_progress SET last_error = $4, \
-                 lease_until = now() + make_interval(secs => least(300, power(2, attempts))) \
+                 lease_until = now() + make_interval(secs => least(300, power(2, least(attempts, 9)))) \
                  WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $3",
             )
             .bind(vault.0.as_slice())
@@ -451,7 +483,12 @@ pub async fn worker(state: SharedState) {
     if state.targets.len() < 2 {
         return;
     }
+    // Also after a panic, whose lease nobody holds.
+    if let Err(e) = reconcile(&state).await {
+        tracing::warn!("replication: {e}");
+    }
     loop {
+        state.round("replicate");
         if let Err(e) = run_once(&state).await {
             tracing::debug!("replication: {e}");
         }
@@ -530,7 +567,7 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         let seen = sqlx::query(
             "SELECT extract(epoch FROM h.failing_since)::bigint, \
                extract(epoch FROM c.finished_at)::bigint, coalesce(c.checked, 0), \
-               coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0) \
+               coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0), coalesce(c.unreadable, 0) \
              FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
              LEFT JOIN target_checks c ON c.target_id = $1",
         )
@@ -556,12 +593,15 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 copied: seen.get::<i64, _>(3) as u64,
                 repaired: seen.get::<i64, _>(4) as u64,
                 lost: seen.get::<i64, _>(5) as u64,
+                unreadable: seen.get::<i64, _>(6) as u64,
             }),
         });
     }
+    let mut db = state.db.acquire().await?;
     Ok(wire::Coverage {
         head: head as u64,
         targets,
+        usage: Some(crate::transfer::usage_of(state, &mut db, vault).await?),
     })
 }
 

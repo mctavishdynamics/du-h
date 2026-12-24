@@ -21,7 +21,8 @@ use drive_client::{Session, Store};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
 
-const LIMITS: &str = "deletion_grace_seconds = 3\nabandoned_staging_seconds = 2\n";
+const LIMITS: &str =
+    "deletion_grace_seconds = 3\nabandoned_staging_seconds = 2\nstaging_cleanup_seconds = 1\n";
 
 fn replica_target(dir: &Path) -> String {
     format!(
@@ -357,7 +358,7 @@ fn a_plan_also_covers_a_target_that_was_added_after_it() {
     let (early, late) = (tmp.path().join("replica"), tmp.path().join("late"));
     let Some(mut w) = World::configured(
         &replica_target(&early),
-        "deletion_grace_seconds = 8\nabandoned_staging_seconds = 2\n",
+        "deletion_grace_seconds = 8\nabandoned_staging_seconds = 2\nstaging_cleanup_seconds = 1\n",
     ) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
@@ -412,4 +413,241 @@ fn a_plan_also_covers_a_target_that_was_added_after_it() {
             .map(|p| p.file_name().unwrap().to_owned())
             .collect::<Vec<_>>()
     );
+}
+
+/// The used bytes that the service answers, checked against the receipts.
+fn used(w: &World, dev: &drive_remote::RemoteStore, vault: Id) -> wire::Usage {
+    let usage = dev.usage(vault).unwrap();
+    assert_eq!(dev.coverage(vault).unwrap().usage, Some(usage));
+    assert_eq!(
+        query(
+            w,
+            "SELECT coalesce(sum(length), 0) FROM receipts WHERE deleted_at IS NULL"
+        ),
+        usage.used_bytes.to_string()
+    );
+    usage
+}
+
+fn refusal(s: &mut Session, bytes: usize) -> String {
+    match s.stage_bytes(&sample(bytes, "too much"), 0, "more") {
+        Ok(_) => panic!("the upload does not fit"),
+        Err(e) => e.message,
+    }
+}
+
+/// The quota counts each stored byte once, and a purge and a canceled
+/// upload give their bytes back.
+#[test]
+fn the_quota_counts_what_is_stored() {
+    let Some(w) = World::configured("", &format!("{LIMITS}quota_bytes = 1100000\n")) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "first.bin", &sample(450_000, "1"));
+    let first = used(&w, &dev, vault);
+    assert!((450_000..470_000).contains(&first.used_bytes), "{first:?}");
+    assert_eq!((first.reserved_bytes, first.quota_bytes), (0, 1_100_000));
+    add_file(&mut s, "second.bin", &sample(200_000, "2"));
+    assert!(refusal(&mut s, 400_000).contains("quotaExceeded"));
+
+    // An open upload holds its place, once.
+    let bound = segment_object_bound(300_000);
+    let operation = Id::random();
+    let open = dev.start_upload(vault, operation, &[bound]).unwrap();
+    assert_eq!(used(&w, &dev, vault).reserved_bytes, bound);
+    let sealed = drive_client::seal_segment(&Identity::generate(), &sample(300_000, "3"));
+    let sid = Id::parse_hex(&open.session_id).unwrap();
+    dev.put_segment(
+        sid,
+        0,
+        Id::random(),
+        sealed.reference.object_id,
+        &sealed.object,
+    )
+    .unwrap();
+    let full = used(&w, &dev, vault);
+    assert_eq!(full.reserved_bytes, 0);
+    assert!(refusal(&mut s, 100_000).contains("quotaExceeded"));
+
+    // The cleanup of the canceled upload makes room again.
+    dev.cancel_upload(sid, operation).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while used(&w, &dev, vault).used_bytes == full.used_bytes {
+        assert!(
+            Instant::now() < deadline,
+            "the canceled upload still counts"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    add_file(&mut s, "third.bin", &sample(300_000, "4"));
+
+    // So does a purge, once its plan ran.
+    assert!(refusal(&mut s, 300_000).contains("quotaExceeded"));
+    purge_version(&mut s, "/first.bin", 0);
+    let plan = submit(&dev, &s, &["local-1"]);
+    let before = used(&w, &dev, vault).used_bytes;
+    wait_state(&dev, vault, &plan.plan_id, "done");
+    assert_eq!(before - used(&w, &dev, vault).used_bytes, first.used_bytes);
+    add_file(&mut s, "fourth.bin", &sample(300_000, "5"));
+}
+
+/// A commit never names a file whose objects the cleanup took.
+#[test]
+fn a_commit_after_the_cleanup_of_its_upload_is_refused() {
+    let Some(w) = World::configured("", LIMITS) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    let data = sample(100_000, "late");
+    let staged = s.stage_bytes(&data, 0, "late.bin").unwrap();
+    let (number, digest) = s.head();
+    w.sql(
+        "UPDATE upload_sessions SET state = 'expired', last_activity = now() - interval '31 days'",
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !object_files(&w.target, vault).is_empty() {
+        assert!(Instant::now() < deadline, "the staged object stays");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut op = Operation::new(OpKind::CreateFile, Id::random());
+    op.parent_id = Some(s.state.root());
+    op.name = Some(b"late.bin".to_vec());
+    op.version_id = Some(staged.version_id);
+    op.manifest_digest = Some(staged.manifest_digest);
+    let refused = dev
+        .reserve(vault, number, digest, &[staged.version_id])
+        .unwrap_err();
+    assert!(refused.message.contains("missingReceipts"), "{refused:?}");
+    // A client that names no version in its reservation is refused later.
+    let refused = s.commit(vec![op], &[]).unwrap_err();
+    assert!(refused.message.contains("missingReceipts"), "{refused:?}");
+    assert_eq!(dev.head(vault).unwrap().visible.unwrap().number, number);
+    s.reload().unwrap();
+    add_file(&mut s, "late.bin", &data);
+    assert_eq!(object_files(&w.target, vault).len(), 1);
+}
+
+/// Committed uploads are never looked at again, however many there are, and
+/// an attempt that lost behind them still goes.
+#[test]
+fn the_cleanup_passes_committed_uploads_by() {
+    let Some(w) = World::configured("", LIMITS) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    add_file(&mut s, "kept.txt", b"kept");
+    let state = "SELECT string_agg(DISTINCT state, ',') FROM upload_sessions";
+    assert_eq!(query(&w, state), "committed");
+    let v = vault.hex();
+    // 1500 committed uploads of long ago, and one after them whose first
+    // attempt lost.
+    w.sql(&format!(
+        "WITH n AS (SELECT n, uuid_send(gen_random_uuid()) AS id FROM generate_series(1, 1501) n), \
+         u AS (INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
+             target_id, state, last_activity) \
+           SELECT id, '\\x{v}', id, id, '{{10}}', 'local-1', 'committed', \
+             now() - interval '60 days' + n * interval '1 second' FROM n RETURNING 1), \
+         a AS (INSERT INTO segment_attempts SELECT id, 0, id, id, 10, id, 'won' FROM n RETURNING 1) \
+         INSERT INTO receipts (session_id, segment_index, attempt_id, object_id, length, digest, target_id) \
+           SELECT id, 0, id, id, 10, id, 'local-1' FROM n"
+    ));
+    let lost = Id::random();
+    w.sql(&format!(
+        "INSERT INTO segment_attempts SELECT session_id, 0, '\\x{lost}', '\\x{lost}', 4, '\\x00', 'retired' \
+         FROM upload_sessions ORDER BY last_activity DESC OFFSET 1 LIMIT 1"
+    ));
+    let folder = w.target.join(layout::OBJECTS_PREFIX).join(&v);
+    fs::write(folder.join(lost.hex()), b"lost").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while folder.join(lost.hex()).exists() {
+        assert!(Instant::now() < deadline, "the lost attempt stays");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ticks = || -> u64 {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", w.service.child.id())).unwrap();
+        let f: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        f[11].parse::<u64>().unwrap() + f[12].parse::<u64>().unwrap()
+    };
+    let before = ticks();
+    std::thread::sleep(Duration::from_secs(5));
+    let spent = ticks() - before;
+    assert!(
+        spent < 50,
+        "{spent} hundredths of a second in five idle seconds"
+    );
+    assert_eq!(query(&w, "SELECT count(*) FROM staging_removed"), "1");
+    assert_eq!(object_files(&w.target, vault).len(), 1);
+}
+
+/// The dry run of a large plan is quick, and tells what it does not know.
+#[test]
+fn a_dry_run_of_thousands_of_objects_is_quick() {
+    let Some(w) = World::configured("", "deletion_grace_seconds = 3600\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (s, _kit, vault) = new_vault(&w);
+    w.sql(&format!(
+        "WITH s AS (INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, \
+             bounds, target_id, state) \
+           VALUES ('\\x01', '\\x{vault}', '\\x01', '\\x01', '{{}}', 'local-1', 'committed')) \
+         INSERT INTO receipts (session_id, segment_index, attempt_id, object_id, length, digest, target_id) \
+           SELECT '\\x01', n, '\\x01', substr(sha256(int8send(n)), 1, 16), 7, sha256(int8send(n)), 'local-1' \
+           FROM generate_series(1, 100000) n"
+    ));
+    w.sql("ANALYZE receipts");
+    let digests = query(
+        &w,
+        "SELECT string_agg(encode(digest, 'hex'), ',') FROM receipts WHERE segment_index <= 10000",
+    );
+    let mut locators: Vec<Locator> = digests
+        .split(',')
+        .map(|d| Locator {
+            target_id: "local-1".into(),
+            key: layout::object_key(&vault, &Id::parse_hex(&d[..32]).unwrap()),
+            length: 7,
+            digest: drive_archive::Digest::parse_hex(d).unwrap(),
+        })
+        .collect();
+    locators[0].length = 8;
+    let (number, digest) = s.head();
+    let plan = DeletionPlan {
+        vault_id: vault,
+        plan_id: Id::random(),
+        number,
+        revision_digest: digest,
+        signer_device: s.state.device(),
+        created_at: clock(),
+        reason: "purged versions".into(),
+        locators,
+    };
+    let (bytes, sig) = plan.sign(&s.keys.device);
+    let dev = device_store(&w, &s);
+    let start = Instant::now();
+    let info = dev.submit_plan(vault, &bytes, &sig).unwrap();
+    let took = start.elapsed();
+    assert_eq!(
+        (info.report.delete.len(), info.report.keep.len()),
+        (9999, 1)
+    );
+
+    // Through another vault the plan cannot be found, and its identifier
+    // cannot be used for another plan.
+    let (theirs, _, other) = new_vault(&w);
+    let through = device_store(&w, &theirs);
+    let refused = through.cancel_plan(other, &info.plan_id).unwrap_err();
+    assert!(refused.message.contains("nothing matches"), "{refused:?}");
+    let mut second = plan;
+    second.vault_id = other;
+    second.signer_device = theirs.state.device();
+    let (bytes, sig) = second.sign(&theirs.keys.device);
+    let refused = through.submit_plan(other, &bytes, &sig).unwrap_err();
+    assert!(refused.message.contains("operationConflict"), "{refused:?}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }

@@ -4,11 +4,13 @@
 //! clients show what an alert says. An alert names a target and a count,
 //! never a vault, a file or a key.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use drive_archive::{layout, Id};
 use sqlx::Row;
 
-use crate::{AppState, SharedState};
+use crate::storage::{StorageAdapter, MARK_KEY};
+use crate::{Alerts, AppState, SharedState};
 
 type Res<T> = std::result::Result<T, String>;
 
@@ -24,16 +26,127 @@ struct Problem {
     after: f64,
 }
 
-/// Asks every target for an answer and keeps the result.
+/// Learns the mark that a target must show. The first use of a target writes
+/// it there and into the database. A target that the database knows from
+/// before marks existed gets one only when it shows a vault: otherwise it
+/// may be the folder of a disk that is not mounted.
+pub(crate) async fn take_into_use(state: &AppState, at: usize) -> Res<()> {
+    let target = &state.marked[at];
+    if target.known() {
+        return Ok(());
+    }
+    let id = target.target_id();
+    let away = |why: String| format!("target {id}: {why}");
+    let name = format!("target-mark:{id}");
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE name = $1")
+            .bind(&name)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(e)?;
+    if let Some(mark) = kept {
+        target.expect(mark.into());
+        return Ok(());
+    }
+    let new_mark = || {
+        serde_json::json!({
+            "about": "Names this storage for the drive service. Not part of the archive.",
+            "target": id,
+            "mark": Id::random().hex(),
+        })
+        .to_string()
+    };
+    let there = target.bare().read(MARK_KEY, 4096).await;
+    let mark = match there.map_err(|x| away(x.to_string()))? {
+        // The database is younger than the storage, as after a restore.
+        Some(bytes) => {
+            let said: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let of = said["target"].as_str().unwrap_or_default();
+            if of == id {
+                String::from_utf8(bytes.to_vec()).map_err(e)?
+            } else if state.targets.iter().any(|t| t.target_id() == of) {
+                return Err(away(format!("it carries the mark of the storage {of}")));
+            } else {
+                // A copy of a storage that is not used here, or a new name.
+                let mark = new_mark();
+                target
+                    .bare()
+                    .replace_damaged(MARK_KEY, mark.clone().into())
+                    .await
+                    .map_err(|x| away(x.to_string()))?;
+                mark
+            }
+        }
+        None => {
+            let used: bool = sqlx::query_scalar(
+                "SELECT CASE WHEN $2 THEN EXISTS (SELECT 1 FROM revisions WHERE state = 'visible') \
+                 ELSE EXISTS (SELECT 1 FROM replica_progress WHERE target_id = $1 AND covered > 0) END",
+            )
+            .bind(id)
+            .bind(at == 0)
+            .fetch_one(&state.db)
+            .await
+            .map_err(e)?;
+            if used && !shows_a_vault(state, target.bare()).await? {
+                return Err(away(
+                    "it shows none of its objects; is the disk mounted?".into(),
+                ));
+            }
+            let mark = new_mark();
+            target
+                .bare()
+                .write_new(MARK_KEY, mark.clone().into())
+                .await
+                .map_err(|x| away(x.to_string()))?;
+            mark
+        }
+    };
+    sqlx::query("INSERT INTO service_state (name, value) VALUES ($1, $2)")
+        .bind(&name)
+        .bind(&mark)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+    target.expect(mark.into());
+    Ok(())
+}
+
+async fn shows_a_vault(state: &AppState, target: &dyn StorageAdapter) -> Res<bool> {
+    let vaults: Vec<Vec<u8>> = sqlx::query_scalar("SELECT vault_id FROM vaults")
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    for v in vaults {
+        let vault = Id::from_slice(&v).map_err(|x| x.message)?;
+        let key = layout::bootstrap_key(&vault);
+        if target.stat(&key).await.map_err(e)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Asks every target for an answer, all at once, and keeps the results.
 pub async fn probe(state: &AppState) -> Res<()> {
-    for t in &state.targets {
-        let answer =
-            tokio::time::timeout(Duration::from_secs(20), t.stat("archive/health-probe")).await;
-        let error = match answer {
-            Ok(Ok(_)) => None,
-            Ok(Err(x)) => Some(x.to_string()),
-            Err(_) => Some("no answer within 20 seconds".into()),
+    let ask = |at: usize| async move {
+        let target = &state.marked[at];
+        let asked = async {
+            take_into_use(state, at).await?;
+            target.probe().await.map_err(e)
         };
+        match tokio::time::timeout(Duration::from_secs(20), asked).await {
+            Ok(r) => r.err(),
+            Err(_) => Some("no answer within 20 seconds".into()),
+        }
+    };
+    let answers = futures::future::join_all((0..state.marked.len()).map(ask)).await;
+    for (t, error) in state.targets.iter().zip(&answers) {
+        state.answers.lock().expect("answers").insert(
+            t.target_id().into(),
+            (std::time::Instant::now(), error.clone()),
+        );
+    }
+    for (t, error) in state.targets.iter().zip(answers) {
         sqlx::query(
             "INSERT INTO target_health (target_id, answered_at, failing_since, error) \
              VALUES ($1, CASE WHEN $2::text IS NULL THEN now() END, \
@@ -60,9 +173,10 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
         let id = t.target_id();
         let row = sqlx::query(
             "SELECT h.failing_since IS NOT NULL, coalesce(c.lost, 0), \
-               extract(epoch FROM now() - c.finished_at)::float8 / 86400, \
+               extract(epoch FROM now() - coalesce(c.finished_at, h.first_seen))::float8 / 86400, \
                EXISTS (SELECT 1 FROM replica_progress p WHERE p.target_id = $1 \
-                 AND p.last_error IS NOT NULL) \
+                 AND p.last_error IS NOT NULL), \
+               coalesce(c.unreadable, 0) \
              FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
              LEFT JOIN target_checks c ON c.target_id = $1",
         )
@@ -101,7 +215,18 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 after: 0.0,
             });
         }
-        // Two days late: the check fails each time, or the target is empty.
+        let unreadable: i64 = row.get(4);
+        if unreadable > 0 {
+            out.push(Problem {
+                key: format!("unreadable:{id}"),
+                text: format!(
+                    "{unreadable} stored objects at {id} could not be read or repaired. \
+                     The disk may be failing."
+                ),
+                after: 0.0,
+            });
+        }
+        // Two days late: the check fails each time, or never ended.
         if row
             .get::<Option<f64>, _>(2)
             .is_some_and(|days| days > crate::check::EVERY_DAYS + 2.0)
@@ -144,6 +269,15 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
             });
         }
     }
+    for name in state.stalled() {
+        out.push(Problem {
+            key: format!("stalled:{name}"),
+            text: format!(
+                "The background work \"{name}\" of the drive does not go on. Restart the service."
+            ),
+            after: 0.0,
+        });
+    }
     // Without a row no restore test was made here yet.
     let row = sqlx::query(
         "SELECT (SELECT problem FROM backup_tests WHERE finished_at IS NOT NULL \
@@ -172,12 +306,15 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
 }
 
 async fn send(state: &AppState, title: &str, text: &str, urgent: bool) -> Res<()> {
-    let Some(a) = &state.alerts else {
-        return Ok(());
-    };
+    match &state.alerts {
+        Some(a) => post(a, title, text, urgent).await,
+        None => Ok(()),
+    }
+}
+
+async fn post(a: &Alerts, title: &str, text: &str, urgent: bool) -> Res<()> {
     // The address is a secret, so no error may repeat it.
-    let r = state
-        .oidc
+    let r = a
         .http
         .post(&a.url)
         .header("Title", title)
@@ -246,16 +383,25 @@ pub async fn tell(state: &AppState) -> Res<()> {
     }
     // A repair needs no action, but a disk that damages files does.
     let repaired = sqlx::query(
-        "SELECT target_id, repaired, finished_at::text FROM target_checks \
-         WHERE repaired > 0 AND told_at IS DISTINCT FROM finished_at",
+        "SELECT target_id, repaired, finished_at::text, vanished FROM target_checks \
+         WHERE repaired + vanished > 0 AND told_at IS DISTINCT FROM finished_at",
     )
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
     for r in repaired {
+        let counted = [
+            (r.get::<i64, _>(1), "damaged"),
+            (r.get::<i64, _>(3), "missing"),
+        ];
+        let what: Vec<String> = counted
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what} objects"))
+            .collect();
         let text = format!(
-            "{} damaged objects at the storage {} were repaired from another copy.",
-            r.get::<i64, _>(1),
+            "{} at the storage {} were restored from another copy.",
+            what.join(" and "),
             r.get::<String, _>(0)
         );
         send(state, "Drive: damage repaired", &text, true).await?;
@@ -273,12 +419,9 @@ pub async fn tell(state: &AppState) -> Res<()> {
 }
 
 /// The owner sees that alerts arrive, before one is needed.
-pub async fn test(state: &AppState) -> Res<()> {
-    if state.alerts.is_none() {
-        return Err("the configuration has no [alerts]".into());
-    }
-    send(
-        state,
+pub async fn test(alerts: Option<&Alerts>) -> Res<()> {
+    post(
+        alerts.ok_or("the configuration has no [alerts]")?,
         "Drive: test",
         "Alerts of the drive arrive here.",
         false,
@@ -286,20 +429,75 @@ pub async fn test(state: &AppState) -> Res<()> {
     .await
 }
 
+const DATABASE: &str =
+    "The database of the drive does not accept changes: nothing can be uploaded. \
+     Its disk may be full.";
+
+/// The state of the database, in memory: a database that takes no change
+/// cannot keep its own alert.
+#[derive(Default)]
+pub struct Database {
+    failing_since: Option<Instant>,
+    told: Option<Instant>,
+}
+
+impl Database {
+    async fn round(&mut self, state: &AppState) -> Res<()> {
+        let write = sqlx::query(
+            "INSERT INTO service_state (name, value) VALUES ('written', now()::text) \
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&state.db);
+        let problem = match tokio::time::timeout(Duration::from_secs(20), write).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(x)) => Some(x.to_string()),
+            Err(_) => Some("no answer within 20 seconds".into()),
+        };
+        let Some(problem) = problem else {
+            self.failing_since = None;
+            if self.told.is_some() {
+                let text = format!("No longer the case: {DATABASE}");
+                send(state, "Drive: resolved", &text, false).await?;
+                self.told = None;
+            }
+            return Ok(());
+        };
+        tracing::error!("the database: {problem}");
+        let since = *self.failing_since.get_or_insert_with(Instant::now);
+        let after = state.alerts.as_ref().map_or(600.0, |a| a.after);
+        let day = Duration::from_secs(86400);
+        if since.elapsed().as_secs_f64() >= after && self.told.is_none_or(|t| t.elapsed() >= day) {
+            send(state, "Drive: needs attention", DATABASE, true).await?;
+            self.told = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
+/// Looks at everything once and tells what is due.
+pub async fn round(state: &AppState, database: &mut Database) {
+    if let Err(x) = database.round(state).await {
+        tracing::warn!("alerts: {x}");
+    }
+    if let Err(x) = probe(state).await {
+        tracing::warn!("health of the targets: {x}");
+    }
+    if state.alerts.is_some() {
+        if let Err(x) = tell(state).await {
+            tracing::warn!("alerts: {x}");
+        }
+    }
+}
+
 pub async fn worker(state: SharedState) {
     let every = state
         .alerts
         .as_ref()
         .map_or(60.0, |a| (a.after / 10.0).clamp(1.0, 60.0));
+    let mut database = Database::default();
     loop {
-        if let Err(x) = probe(&state).await {
-            tracing::warn!("health of the targets: {x}");
-        }
-        if state.alerts.is_some() {
-            if let Err(x) = tell(&state).await {
-                tracing::warn!("alerts: {x}");
-            }
-        }
+        state.round("health");
+        round(&state, &mut database).await;
         tokio::time::sleep(Duration::from_secs_f64(every)).await;
     }
 }

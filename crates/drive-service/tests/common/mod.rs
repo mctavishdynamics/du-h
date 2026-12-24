@@ -83,10 +83,16 @@ async fn sweep(admin: &str) {
 pub struct Idp {
     pub issuer: String,
     pub key: SigningKey,
+    /// What it answers when asked for its keys: 0 its key, 1 no key, 2 an
+    /// error.
+    pub keys: Arc<std::sync::atomic::AtomicUsize>,
+    /// How often it was asked for its keys, and for its addresses.
+    pub asked: Arc<[std::sync::atomic::AtomicUsize; 2]>,
 }
 
 impl Idp {
     pub fn start(rt: &tokio::runtime::Runtime) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let key = SigningKey::generate();
         let listener = StdListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -95,18 +101,39 @@ impl Idp {
         let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": x, "kid": "k1", "alg": "EdDSA", "use": "sig"}]});
         let issuer = format!("http://{addr}");
         let flow = signin::routes(issuer.clone(), SigningKey::from_seed(&key.seed()));
+        let keys = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let (answer, counted, discovered) = (keys.clone(), asked.clone(), asked.clone());
         rt.spawn(async move {
             let app = flow.route(
                 "/jwks",
                 axum::routing::get(move || {
-                    let j = jwks.clone();
-                    async move { axum::Json(j) }
+                    counted[0].fetch_add(1, Ordering::SeqCst);
+                    let j = match answer.load(Ordering::SeqCst) {
+                        0 => Ok(jwks.clone()),
+                        1 => Ok(json!({"keys": []})),
+                        _ => Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                    };
+                    async move { j.map(axum::Json) }
                 }),
             );
+            let app = app.layer(axum::middleware::from_fn(
+                move |r: axum::extract::Request, next: axum::middleware::Next| {
+                    if r.uri().path().starts_with("/.well-known/") {
+                        discovered[1].fetch_add(1, Ordering::SeqCst);
+                    }
+                    next.run(r)
+                },
+            ));
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             axum::serve(listener, app).await.unwrap();
         });
-        Self { issuer, key }
+        Self {
+            issuer,
+            key,
+            keys,
+            asked,
+        }
     }
 
     pub fn token(&self, subject: &str) -> String {
@@ -116,6 +143,11 @@ impl Idp {
     /// A session that was good until an hour ago.
     pub fn ended_token(&self, subject: &str) -> String {
         issue(&self.issuer, &self.key, subject, AUDIENCE, -3600, None)
+    }
+
+    /// A token with exactly these claims.
+    pub fn sign(&self, claims: &serde_json::Value) -> String {
+        sign(&self.key, claims)
     }
 }
 
@@ -128,17 +160,21 @@ fn issue(
     seconds: i64,
     nonce: Option<&str>,
 ) -> String {
-    // PKCS#8 v1 of an Ed25519 seed.
-    let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
-    der.extend_from_slice(&*key.seed());
-    let mut header = Header::new(Algorithm::EdDSA);
-    header.kid = Some("k1".into());
     let now = drive_service::now();
     let mut claims = json!({"iss": issuer, "sub": subject, "aud": audience, "iat": now, "exp": now as i64 + seconds});
     if let Some(n) = nonce {
         claims["nonce"] = json!(n);
     }
-    encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
+    sign(key, &claims)
+}
+
+fn sign(key: &SigningKey, claims: &serde_json::Value) -> String {
+    // PKCS#8 v1 of an Ed25519 seed.
+    let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
+    der.extend_from_slice(&*key.seed());
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some("k1".into());
+    encode(&header, claims, &EncodingKey::from_ed_der(&der)).unwrap()
 }
 
 /// The authorization code flow with PKCE for two clients: the service
@@ -523,7 +559,8 @@ impl World {
         })
     }
 
-    fn admin(&self, sql: &[String]) {
+    /// Statements in the database that every test server has.
+    pub fn admin(&self, sql: &[String]) {
         self.run_sql(&admin_url().unwrap(), sql);
     }
 
@@ -1054,4 +1091,93 @@ impl Drop for S3Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Makes COMMIT of each new revision take two seconds.
+pub fn slow_commits(w: &World) {
+    w.sql("CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NULL; END $$");
+    w.sql("CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON revisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow()");
+}
+
+/// The address of a proxy before the service that takes one request to
+/// `path` to the service and closes its connection a second later, as a
+/// client that goes away does. Every other request passes.
+pub fn leaving_client(w: &World, path: &'static str) -> String {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let to = w.service.url.strip_prefix("http://").unwrap().to_string();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let left = Arc::new(AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, mut server) = (client.unwrap(), TcpStream::connect(&to).unwrap());
+            let (mut from, mut back) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut back);
+                let _ = back.shutdown(Shutdown::Both);
+            });
+            let left = left.clone();
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                let mut leaves = None;
+                loop {
+                    match client.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if server.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                            if contains(&buf[..n], path.as_bytes())
+                                && !left.swap(true, Ordering::SeqCst)
+                            {
+                                // The body may come in a later part.
+                                let wait = Some(Duration::from_millis(50));
+                                client.set_read_timeout(wait).unwrap();
+                                leaves = Some(Instant::now() + Duration::from_secs(1));
+                            }
+                        }
+                        Err(_) if leaves.is_some() => {}
+                        Err(_) => break,
+                    }
+                    if leaves.is_some_and(|at| Instant::now() >= at) {
+                        let _ = client.shutdown(Shutdown::Both);
+                        break;
+                    }
+                }
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    url
+}
+
+/// Another session of the same device, through the service at `url`.
+pub fn session_at(w: &World, session: &Session, url: &str) -> Session {
+    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut remote =
+        RemoteStore::new(url, &w.idp.token("owner")).with_device(session.state.device(), &seed);
+    remote.backoff.attempts = 1;
+    let store = VaultStore {
+        remote,
+        vault: session.state.vault(),
+    };
+    Session::open(Arc::new(store), session.state.clone(), clock).expect("open session")
+}
+
+/// The one value that a query of the service's database gives, as text.
+pub fn query(w: &World, sql: &str) -> String {
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.expect("test database");
+        let v: Option<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT ({sql})::text")))
+                .fetch_one(&pool)
+                .await
+                .expect("a query");
+        v.unwrap_or_default()
+    })
 }

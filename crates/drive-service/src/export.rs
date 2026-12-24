@@ -16,6 +16,11 @@ use crate::{fault, AppState, SharedState};
 /// How long an exporter holds the lease of one job.
 const LEASE_SECONDS: f64 = 60.0;
 
+/// Digests as a parameter of a query.
+pub(crate) fn digest_list(digests: &[Digest]) -> Vec<Vec<u8>> {
+    digests.iter().map(|d| d.0.to_vec()).collect()
+}
+
 /// Exports every revision that has a job, then advances visibility. It
 /// returns the number of revisions exported.
 pub async fn run_once(state: &AppState) -> Result<usize, String> {
@@ -71,7 +76,7 @@ pub async fn run_once(state: &AppState) -> Result<usize, String> {
                 tracing::warn!("export of revision {number} of vault {vault}: {e}");
                 sqlx::query(
                     "UPDATE export_jobs SET last_error = $3, \
-                     lease_until = now() + make_interval(secs => least(300, power(2, attempts))) \
+                     lease_until = now() + make_interval(secs => least(300, power(2, least(attempts, 9)))) \
                      WHERE vault_id = $1 AND number = $2 AND lease_epoch = $4",
                 )
                 .bind(vault.0.as_slice())
@@ -113,21 +118,20 @@ async fn export_one(state: &AppState, vault: Id, number: i64) -> Result<(), Stri
     }
     // The export binds what the revision needs: its manifests are stored.
     let opened = Revision::open(&bytes).map_err(|e| e.message)?;
-    for d in &opened.revision.manifest_digests {
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
-        )
-        .bind(vault.0.as_slice())
-        .bind(d.0.as_slice())
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-        if found == 0 {
-            return Err(format!(
-                "manifest {} of the revision is not stored",
-                d.short()
-            ));
-        }
+    let needed = &opened.revision.manifest_digests;
+    let stored: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT digest FROM manifests WHERE vault_id = $1 AND digest = ANY($2)")
+            .bind(vault.0.as_slice())
+            .bind(digest_list(needed))
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let stored: std::collections::HashSet<Vec<u8>> = stored.into_iter().collect();
+    if let Some(d) = needed.iter().find(|d| !stored.contains(d.0.as_slice())) {
+        return Err(format!(
+            "manifest {} of the revision is not stored",
+            d.short()
+        ));
     }
     for target in &state.roots {
         if number == 1 {
@@ -190,15 +194,21 @@ async fn advance_visible(state: &AppState) -> Result<(), String> {
             let opened = Revision::open(&bytes).map_err(|e| e.message)?;
             fault::point("before-visible");
             let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
-            for d in &opened.revision.manifest_digests {
-                sqlx::query(
-                    "UPDATE manifests SET visible = true WHERE vault_id = $1 AND digest = $2",
-                )
-                .bind(&vault)
-                .bind(d.0.as_slice())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Their upload sessions are over: they reserve nothing and the
+            // staging cleanup never looks at them again.
+            let digests = digest_list(&opened.revision.manifest_digests);
+            for sql in [
+                "UPDATE manifests SET visible = true WHERE vault_id = $1 AND digest = ANY($2)",
+                "UPDATE upload_sessions SET state = 'committed' WHERE state <> 'committed' \
+                 AND session_id IN (SELECT session_id FROM manifests \
+                   WHERE vault_id = $1 AND digest = ANY($2))",
+            ] {
+                sqlx::query(sql)
+                    .bind(&vault)
+                    .bind(&digests)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
             sqlx::query(
                 "UPDATE revisions SET state = 'visible', visible_at = now() \
@@ -233,12 +243,15 @@ pub async fn reconcile(state: &AppState) -> Result<(), String> {
         let key: String = row.get(3);
         let len: i32 = row.get(4);
         let mut everywhere = true;
-        for target in &state.roots {
-            if !verify_read_back(target.as_ref(), &key, len as u64, &digest)
-                .await
-                .map_err(|e| e.to_string())?
-            {
-                everywhere = false;
+        for (i, target) in state.roots.iter().enumerate() {
+            match verify_read_back(target.as_ref(), &key, len as u64, &digest).await {
+                Ok(there) => everywhere &= there,
+                Err(e) if i == 0 => return Err(e.to_string()),
+                // The exporter waits for a root that is away.
+                Err(e) => {
+                    tracing::warn!("revision {number} waits for a recovery root: {e}");
+                    everywhere = false;
+                }
             }
         }
         if everywhere && number > 1 || everywhere && bootstrap_everywhere(state, &vault).await? {
@@ -278,17 +291,12 @@ async fn bootstrap_everywhere(state: &AppState, vault: &[u8]) -> Result<bool, St
     let bytes: Vec<u8> = row.get(0);
     let digest = Digest::from_slice(&row.get::<Vec<u8>, _>(1)).map_err(|e| e.message)?;
     let id = Id::from_slice(vault).map_err(|e| e.message)?;
-    for target in &state.roots {
-        if !verify_read_back(
-            target.as_ref(),
-            &layout::bootstrap_key(&id),
-            bytes.len() as u64,
-            &digest,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        {
-            return Ok(false);
+    for (i, target) in state.roots.iter().enumerate() {
+        let key = layout::bootstrap_key(&id);
+        match verify_read_back(target.as_ref(), &key, bytes.len() as u64, &digest).await {
+            Ok(true) => {}
+            Err(e) if i == 0 => return Err(e.to_string()),
+            Ok(false) | Err(_) => return Ok(false),
         }
     }
     Ok(true)
@@ -312,6 +320,7 @@ async fn expire_sessions(state: &AppState) -> Result<(), String> {
 pub async fn worker(state: SharedState) {
     let mut ticks = 0u64;
     loop {
+        state.round("export");
         if let Err(e) = run_once(&state).await {
             tracing::warn!("export: {e}");
         }

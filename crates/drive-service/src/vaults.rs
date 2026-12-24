@@ -194,8 +194,13 @@ pub async fn authorize(
             .await
         {
             Ok(()) => {
+                // To the minute, so that parallel requests of a device do
+                // not wait for one row.
                 sqlx::query(
-                    "INSERT INTO devices_seen (vault_id, device_id, last_seen) VALUES ($1, $2, now()) \
+                    "INSERT INTO devices_seen (vault_id, device_id, last_seen) \
+                     SELECT $1, $2, now() WHERE NOT EXISTS (SELECT 1 FROM devices_seen \
+                       WHERE vault_id = $1 AND device_id = $2 \
+                       AND last_seen > now() - interval '1 minute') \
                      ON CONFLICT (vault_id, device_id) DO UPDATE SET last_seen = now()",
                 )
                 .bind(index.vault.0.as_slice())

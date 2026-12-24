@@ -446,6 +446,9 @@ pub struct TargetCheck {
     pub copied: u64,
     pub repaired: u64,
     pub lost: u64,
+    /// What the check could neither read nor repair.
+    #[serde(default)]
+    pub unreadable: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -454,6 +457,20 @@ pub struct Coverage {
     /// The latest visible revision.
     pub head: u64,
     pub targets: Vec<TargetCoverage>,
+    /// Absent in the answer of an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+/// The space of a vault. What is free is the quota less both other numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Stored ciphertext, one copy counted.
+    pub used_bytes: u64,
+    /// What uploads that are not finished may still store.
+    pub reserved_bytes: u64,
+    pub quota_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

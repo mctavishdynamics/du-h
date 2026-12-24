@@ -13,11 +13,14 @@ export anchor StorageAdapter:
         deleteExactReplica:
             Deletes one object at one locator and provider version, only for an
             executed deletion plan.
+        replaceDamaged:
+            Puts bytes that match the digest in the place of an object that a
+            check found damaged, in one step.
     localDisk:
         A server-local target writes a temporary file in the same directory,
         syncs it, renames it into place, and syncs the directory. These steps
         are implemented and fault-tested explicitly.
     rules:
         - No other storage operation exists. Nothing overwrites a published
-            object.
+            object whose bytes are right.
         - Objects carry no user metadata, tags or meaningful content types.

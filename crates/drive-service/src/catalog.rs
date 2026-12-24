@@ -2,6 +2,8 @@
 //! commits. A commit is accepted in one short transaction that stores the
 //! exact signed bytes and persists an export job.
 
+use std::collections::HashSet;
+
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -75,8 +77,7 @@ pub async fn create_vault(
         ));
     }
     let vault = bootstrap.vault_id;
-    let slot = state.vaults.slot(vault);
-    let mut slot = slot.lock().await;
+    let slot = state.vaults.slot(vault).lock_owned().await;
 
     // A repeat returns the existing result; another vault with this
     // identifier is a conflict.
@@ -136,6 +137,24 @@ pub async fn create_vault(
 
     let key = layout::new_record_key(&vault);
     let mut tx = state.db.begin().await?;
+    if state.oidc.owner_subject().is_none() {
+        // The first account that creates a vault owns the deployment.
+        sqlx::query("SELECT pg_advisory_xact_lock(4242002)")
+            .execute(&mut *tx)
+            .await?;
+        let taken: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE account <> $1)")
+                .bind(&account.key)
+                .fetch_one(&mut *tx)
+                .await?;
+        if taken {
+            return Err(Problem::new(
+                StatusCode::FORBIDDEN,
+                "accountDenied",
+                "this deployment belongs to another account",
+            ));
+        }
+    }
     sqlx::query(
         "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
          VALUES ($1, $2, $3, $4, $5)",
@@ -157,10 +176,7 @@ pub async fn create_vault(
         &key,
     )
     .await?;
-    tx.commit().await?;
-    *slot = Some(index);
-    fault::point("after-accept");
-    state.export_notify.notify_one();
+    accept(&state, slot, tx, index).await?;
     Ok((
         StatusCode::CREATED,
         Json(wire::CreatedVault {
@@ -169,6 +185,32 @@ pub async fn create_vault(
             state: "accepted".into(),
         }),
     ))
+}
+
+/// Commits an accepted revision and puts the index after it into the slot of
+/// its vault. The work is a task of its own: when the client goes away, its
+/// handler ends at once, but the lock of the vault is held until the
+/// database answered, so nobody reads the authority from before the commit.
+/// After an uncertain answer the slot is empty and the next request loads
+/// the vault from the database.
+async fn accept(
+    state: &SharedState,
+    mut slot: tokio::sync::OwnedMutexGuard<Option<VaultIndex>>,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    next: VaultIndex,
+) -> Result<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        *slot = None;
+        tx.commit().await?;
+        *slot = Some(next);
+        drop(slot);
+        fault::point("after-accept");
+        state.export_notify.notify_one();
+        Ok(())
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("the commit task: {e}")))?
 }
 
 async fn insert_accepted(
@@ -243,9 +285,10 @@ pub async fn get_head(
     let vault = parse_id(&vault)?;
     reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
     let rows = sqlx::query(
-        "SELECT number, digest, state FROM revisions WHERE vault_id = $1 \
-         AND (state <> 'visible' OR number = (SELECT max(number) FROM revisions \
-         WHERE vault_id = $1 AND state = 'visible')) ORDER BY number",
+        "(SELECT number, digest, state FROM revisions WHERE vault_id = $1 AND state = 'visible' \
+           ORDER BY number DESC LIMIT 1) \
+         UNION ALL (SELECT number, digest, state FROM revisions \
+           WHERE vault_id = $1 AND state <> 'visible' ORDER BY number)",
     )
     .bind(vault.0.as_slice())
     .fetch_all(&state.db)
@@ -405,6 +448,30 @@ async fn keep_manifest(state: &AppState, vault: Id, digest: &Digest, key: &str) 
     Ok(bytes.to_vec())
 }
 
+/// The most versions that one change may name.
+const MAX_LISTED: usize = 100_000;
+
+/// Which of `wanted`, values of a column of the manifests, have a manifest
+/// with every object still there. The objects of an upload that was cleaned
+/// up, or that a deletion plan takes, are not.
+async fn stored(
+    state: &AppState,
+    vault: Id,
+    column: &'static str,
+    wanted: &[Vec<u8>],
+) -> Result<HashSet<Vec<u8>>> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT m.{column} FROM manifests m WHERE m.vault_id = $1 AND m.{column} = ANY($2) \
+         AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.session_id = m.session_id \
+           AND r.deleted_at IS NOT NULL)"
+    )))
+    .bind(vault.0.as_slice())
+    .bind(wanted)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 // -- reserve ------------------------------------------------------------------------
 
 pub async fn reserve(
@@ -481,20 +548,22 @@ pub async fn reserve(
     }
 
     // Every referenced version must be fully stored.
-    let mut missing = Vec::new();
-    for v in &req.versions {
-        let version = parse_id(v)?;
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND version_id = $2",
-        )
-        .bind(vault.0.as_slice())
-        .bind(version.0.as_slice())
-        .fetch_one(&state.db)
-        .await?;
-        if found == 0 {
-            missing.push(v.clone());
-        }
+    if req.versions.len() > MAX_LISTED {
+        return Err(Problem::bad_request("too many versions in one reservation"));
     }
+    let versions = req
+        .versions
+        .iter()
+        .map(|v| Ok(parse_id(v)?.0.to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    let stored = stored(&state, vault, "version_id", &versions).await?;
+    let missing: Vec<&String> = req
+        .versions
+        .iter()
+        .zip(&versions)
+        .filter(|(_, v)| !stored.contains(*v))
+        .map(|(v, _)| v)
+        .collect();
     if !missing.is_empty() {
         return Err(
             Problem::conflict("missingReceipts", "some versions are not fully stored")
@@ -559,8 +628,7 @@ pub async fn commit(
     body: Bytes,
 ) -> Result<Json<wire::CommitStatus>> {
     let vault = parse_id(&vault)?;
-    let slot = state.vaults.slot(vault);
-    let mut slot = slot.lock().await;
+    let mut slot = state.vaults.slot(vault).lock_owned().await;
     let index = index_of(&state, &mut slot, vault).await?;
     let who = authorize(
         &state,
@@ -645,20 +713,22 @@ pub async fn commit(
             "the revision does not bind this vault, reservation, operation, device and predecessor",
         ));
     }
-    for d in &rev.manifest_digests {
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
+    if rev.manifest_digests.len() > MAX_LISTED {
+        return Err(Problem::bad_request("too many manifests in one revision"));
+    }
+    let named = crate::export::digest_list(&rev.manifest_digests);
+    let stored = stored(&state, vault, "digest", &named).await?;
+    let missing: Vec<String> = named
+        .iter()
+        .filter(|d| !stored.contains(*d))
+        .map(hex::encode)
+        .collect();
+    if !missing.is_empty() {
+        return Err(Problem::conflict(
+            "missingReceipts",
+            "some files of this change are not stored any more; upload them again",
         )
-        .bind(vault.0.as_slice())
-        .bind(d.0.as_slice())
-        .fetch_one(&state.db)
-        .await?;
-        if found == 0 {
-            return Err(binding_mismatch(format!(
-                "manifest {} has no stored record",
-                d.short()
-            )));
-        }
+        .with(json!({ "manifests": missing })));
     }
     let (next, signer_caps) = index.after(&opened).map_err(|e| {
         Problem::new(
@@ -701,11 +771,7 @@ pub async fn commit(
         &key,
     )
     .await?;
-    tx.commit().await?;
-    *slot = Some(next);
-    drop(slot);
-    fault::point("after-accept");
-    state.export_notify.notify_one();
+    accept(&state, slot, tx, next).await?;
     Ok(Json(wire::CommitStatus {
         state: settled(&state, vault, rev.number).await?,
         number: Some(rev.number),
