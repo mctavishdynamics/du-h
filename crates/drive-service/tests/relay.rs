@@ -544,7 +544,8 @@ fn a_change_of_thousands_of_files_is_quick() {
     dev.publish(vault, &reservation, &bytes).unwrap();
     let took = reserved + start.elapsed();
     eprintln!("5000 files: {took:?}");
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    // Far below what a query for each file takes, also on a busy computer.
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 /// Requests in quick succession leave the notes of the last one alone.
