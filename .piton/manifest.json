@@ -88,6 +88,7 @@
     ".claude/reference/recovery/ReaderConformance.md",
     ".claude/reference/recovery/ReaderOutcomes.md",
     ".claude/reference/recovery/RecoveredImport.md",
+    ".claude/reference/recovery/RecoveredRestore.md",
     ".claude/reference/recovery/RecoveryReader.md",
     ".claude/reference/recovery/RestoreWriting.md",
     ".claude/reference/service/Service.md",

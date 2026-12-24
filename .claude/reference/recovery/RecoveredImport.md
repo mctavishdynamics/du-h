@@ -31,6 +31,7 @@ How the desktop daemon brings the content of an old vault, read with its kit fro
 - An old version whose new identifier is in the catalog is done. That is decided by the history and never by a note of this computer, so that an interruption at any moment, also between a commit and its answer, makes no duplicate.
 - The daemon journals its request and, by old version, the segments that the service confirmed. After a restart it sends only the others.
 - The passphrase of a protected kit and the keys of the old vault are never on the disk. After a lock or a restart the daemon reads the kit again from its file, and asks for the passphrase when it has one.
+- An import that began before there is a vault here is kept in a private file without any key. After a restart it goes on by itself, or asks for the passphrase of the kit or the credentials of the bucket.
 - A canceled import keeps what is in the new vault. The same import can be started again there and brings what is missing.
 
 ## Other Devices
@@ -55,6 +56,7 @@ importing: Versions are on their way.
 paused: By the person.
 waitingForNetwork: The storage or the service does not answer.
 needsPassphrase: The kit is protected, and the daemon was locked or started.
+needsKeys: The daemon was started before there was a vault, and the credentials of the bucket are missing.
 locked: The vault is locked.
 blocked: The person has to do something, which the reason says.
 complete: All is done, except for what the problems name.
