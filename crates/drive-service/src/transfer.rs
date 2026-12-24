@@ -48,7 +48,7 @@ fn storage_problem(e: StorageError) -> Problem {
     }
 }
 
-async fn vault_index(state: &AppState, vault: Id) -> Result<VaultIndex> {
+pub(crate) async fn vault_index(state: &AppState, vault: Id) -> Result<VaultIndex> {
     let slot = state.vaults.slot(vault);
     let mut slot = slot.lock().await;
     index_of(state, &mut slot, vault).await
@@ -225,13 +225,13 @@ async fn session_by_operation(
 }
 
 /// An upload session as the handlers need it.
-struct SessionRow {
-    id: Id,
-    vault: Id,
-    operation: Id,
-    device: Id,
-    bounds: Vec<i64>,
-    state: String,
+pub(crate) struct SessionRow {
+    pub(crate) id: Id,
+    pub(crate) vault: Id,
+    pub(crate) operation: Id,
+    pub(crate) device: Id,
+    pub(crate) bounds: Vec<i64>,
+    pub(crate) state: String,
 }
 
 async fn load_session(state: &AppState, session: Id) -> Result<SessionRow> {
@@ -258,7 +258,7 @@ async fn load_session(state: &AppState, session: Id) -> Result<SessionRow> {
 
 /// Authorizes a request on an upload session: the device that owns it,
 /// with a contribute grant that is still current.
-async fn session_request(
+pub(crate) async fn session_request(
     state: &AppState,
     session: Id,
     method: &Method,
@@ -284,7 +284,7 @@ async fn session_request(
     Ok(s)
 }
 
-fn fenced(s: &SessionRow) -> Result<()> {
+pub(crate) fn fenced(s: &SessionRow) -> Result<()> {
     if s.state != "open" {
         return Err(Problem::conflict(
             "sessionFenced",
@@ -297,7 +297,10 @@ fn fenced(s: &SessionRow) -> Result<()> {
 /// Locks a session until the end of the transaction and refuses when it is
 /// not open any more: a cancel then waits for the write, or the write sees
 /// the cancel.
-async fn still_open(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, s: &SessionRow) -> Result<()> {
+pub(crate) async fn still_open(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    s: &SessionRow,
+) -> Result<()> {
     let now: String =
         sqlx::query_scalar("SELECT state FROM upload_sessions WHERE session_id = $1 FOR SHARE")
             .bind(s.id.0.as_slice())

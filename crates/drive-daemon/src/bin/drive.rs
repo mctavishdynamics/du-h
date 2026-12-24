@@ -395,6 +395,10 @@ enum Command {
     Ls {
         #[arg(default_value = "/")]
         path: String,
+        /// Show what the devices are uploading into the folder instead. None
+        /// of it is saved yet.
+        #[arg(long)]
+        uploading: bool,
     },
     /// Create a vault folder.
     Mkdir { path: String },
@@ -1535,7 +1539,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Search { terms, trash } => {
             tell(json!({"op": "search", "query": terms.join(" "), "trash": trash}))
         }
-        Command::Ls { path } => tell(json!({"op": "ls", "path": path})),
+        Command::Ls { path, uploading } => {
+            let op = if uploading { "uploading" } else { "ls" };
+            tell(json!({"op": op, "path": path}))
+        }
         Command::Mkdir { path } => tell(json!({"op": "tree", "change": "mkdir", "path": path})),
         Command::Rename { path, name } => {
             tell(json!({"op": "tree", "change": "rename", "path": path, "arg": name}))

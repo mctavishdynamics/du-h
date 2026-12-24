@@ -7,6 +7,7 @@ import { dropped, picked, settleMove } from "./intake";
 import { coarse, covering, evidence, Icon, IconButton, Menu, Name, State, roomy, Strip, worst, Dialog, narrow, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import { STATES } from "./Pages";
+import { UploadingHere } from "./Uploading";
 import { Viewer } from "./Viewer";
 import {
   arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, indexing, jobs, key, loadFolder,
@@ -861,6 +862,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
             <Show when={p.recent ? found() : folder()} fallback={
               <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
+              <Show when={!p.recent && !found()}><UploadingHere /></Show>
               <Show when={(entries().length || above(layout())) && !grid()}>
                 <div class="head cols">
                   <Header by="name" label="Name" />

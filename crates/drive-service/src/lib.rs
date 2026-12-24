@@ -17,6 +17,7 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod pending;
 pub mod problem;
 pub mod records;
 pub mod replicate;
@@ -762,6 +763,11 @@ pub fn router(state: SharedState) -> Router {
             post(transfer::put_manifest).layer(records()),
         )
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
+        .route(
+            "/uploads/{session}/preview",
+            put(pending::put).delete(pending::discard),
+        )
+        .route("/vaults/{vault}/pending-previews", get(pending::list))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), signed_in));
     let v1 = Router::new()

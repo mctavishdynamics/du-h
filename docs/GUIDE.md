@@ -118,6 +118,10 @@ cannot read them.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 
+- **See a file before it is there.** While a computer sends a large picture, video or PDF, your other devices
+  show a small picture of it above the files of the folder. It is marked as provisional: the file is not saved
+  yet, and the picture goes when the upload ends or is canceled. `drive ls --uploading <folder>` lists them.
+
 - **Search in what files say.** A search looks at names and folders, at the text of documents and at the
   tags of pictures, songs and videos. It covers plain text, Markdown, CSV and logs, PDF (the computer needs
   `poppler-utils`), Word, Excel, PowerPoint and OpenDocument files. The position of a photo is left out. Of a

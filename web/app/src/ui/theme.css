@@ -191,6 +191,10 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .head button.right { text-align: right; }
 .rows { position: relative; margin-bottom: 72px; /* the last row stays clear of the tray and of messages */ }
 .list { position: absolute; inset: 0; outline: none; }
+.uploading { display: flex; gap: 12px; padding: 8px; margin: 0; list-style: none; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.uploading li { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px; width: 18rem; flex: none; align-content: center; }
+.uploading img { grid-row: 1 / 3; width: 64px; height: 48px; object-fit: contain; opacity: 0.75; }
+.uploading .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arriving { color: var(--text-2); }
 .arriving > .now { grid-column: 2; }
 .arriving .name { opacity: 0.75; }

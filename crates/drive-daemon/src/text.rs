@@ -513,6 +513,19 @@ pub fn answer(op: &str, v: &Value) -> String {
             t
         }
         "index" => indexed(v),
+        "uploading" => list(
+            &v["uploading"],
+            "No preview of an upload into this folder.",
+            &["STATE", "SIZE", "FROM", "NAME"],
+            |u| {
+                vec![
+                    "not saved yet".into(),
+                    bytes(&u["size"]),
+                    cell(&u["from"]),
+                    cell(&u["name"]),
+                ]
+            },
+        ),
         "jobs" => {
             let mut t = list(
                 &v["jobs"],
@@ -1402,6 +1415,11 @@ mod tests {
         assert_eq!(
             answer("ls", &json!({"entries": []})),
             "The folder is empty.\n"
+        );
+        let u = json!({"uploading": [{"name": BAD, "size": 1400, "from": "desk", "provisional": true}]});
+        assert_eq!(
+            answer("uploading", &u),
+            format!("STATE          SIZE    FROM  NAME\nnot saved yet  1.4 kB  desk  {SAFE}\n")
         );
         let found = json!({"total": 9, "results": [
             {"path": format!("/{BAD}"), "kind": "file", "trashed": true}]});

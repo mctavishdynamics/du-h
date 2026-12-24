@@ -372,7 +372,7 @@ fn picture(described: &Value) -> Result<(String, bool), String> {
 }
 
 /// Whether this computer has what a recipe needs beside FFmpeg.
-fn can_make(r: Recipe, name: &[u8]) -> bool {
+pub(crate) fn can_make(r: Recipe, name: &[u8]) -> bool {
     if r == CONTENT_INDEX {
         return extract_for(name).is_some_and(extract::able);
     }
@@ -412,10 +412,11 @@ pub fn dimensions(described: &Value) -> Result<(u64, u64), String> {
 
 /// Makes the still derivatives of a recipe from the verified plaintext in
 /// `work/in`.
-fn stills(
+pub(crate) fn stills(
     work: &Path,
     name: &str,
     r: Recipe,
+    roles: &[&str],
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<(String, SidecarContent)>, String> {
     if r == IMAGE_PREVIEWS && raw::is_raw(name) {
@@ -442,7 +443,7 @@ fn stills(
         ""
     };
     let mut out = Vec::new();
-    for role in r.roles {
+    for &role in roles {
         let px = role_pixels(role);
         let name = format!("{role}.jpg");
         let mut args: Vec<String> = ["-loglevel", "error", "-nostdin", "-y"]
@@ -564,7 +565,7 @@ fn copy_source(
     Ok(false)
 }
 
-fn has_caps(s: &Session, need: u64) -> bool {
+pub(crate) fn has_caps(s: &Session, need: u64) -> bool {
     s.history.head().is_some_and(|h| {
         h.state.capabilities(
             s.state.device(),
@@ -598,7 +599,7 @@ impl Daemon {
         format!("no picture {}", v.version_id.hex())
     }
 
-    fn scratch(&self) -> PathBuf {
+    pub(crate) fn scratch(&self) -> PathBuf {
         scratch_root(&self.paths.state)
     }
 
@@ -720,7 +721,7 @@ impl Daemon {
                 if !copy_source(source, &digest, &work.0.join("in"), &stop)? {
                     return Err("the source changed".into());
                 }
-                stills(&work.0, &meta.name, r, &stop)
+                stills(&work.0, &meta.name, r, r.roles, &stop)
             })()
             .map_err(|e: String| {
                 eprintln!("previews of an upload: {e}");
@@ -905,7 +906,7 @@ impl Daemon {
     }
 
     /// Checks the size of a source and the space for it and its result.
-    fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
+    pub(crate) fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
         if [IMAGE_PREVIEWS, PDF_PREVIEWS].contains(&r) && size > MAX_IMAGE {
             return Err("the file is larger than a decoder may read".into());
         }
@@ -1215,7 +1216,7 @@ impl Daemon {
             let made = if t.recipe == VIDEO_SCRUB {
                 vec![(SCRUB.to_string(), scrub::sheet(&work.0, &stop)?)]
             } else {
-                stills(&work.0, &t.name, t.recipe, &stop)?
+                stills(&work.0, &t.name, t.recipe, t.recipe.roles, &stop)?
             };
             let records = self.with_session(|s| {
                 Ok(made

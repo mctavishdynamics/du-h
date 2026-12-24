@@ -9,6 +9,7 @@ pub mod account;
 mod batch;
 mod compare;
 pub mod daemon;
+mod early;
 pub mod extract;
 pub mod hardware;
 mod held;

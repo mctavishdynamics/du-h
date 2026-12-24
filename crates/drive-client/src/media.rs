@@ -364,13 +364,31 @@ impl Session {
     /// its signer may have lost its rights since.
     pub fn check_opened(&self, opened: &OpenedSidecar, version: &VersionEntry) -> Result<()> {
         let s = &opened.sidecar;
-        if s.vault_id != self.state.vault() {
-            return Err(ArchiveError::invalid("the derivative names another vault"));
+        if s.provisional {
+            return Err(ArchiveError::invalid(
+                "the derivative is bound to an upload that was not finished",
+            ));
         }
         if s.source_version != version.version_id || s.source_manifest != version.manifest_digest {
             return Err(ArchiveError::invalid(
                 "the derivative is bound to another version",
             ));
+        }
+        self.check_signer(opened, caps::READ | caps::DERIVE)?;
+        match recipe(&s.recipe) {
+            Some(r) if s.recipe_version >= r.shown_from => {}
+            Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
+            None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
+        }
+        Ok(())
+    }
+
+    /// The signer of a derivative of this vault holds `need` at the verified
+    /// head and was never revoked.
+    pub(crate) fn check_signer(&self, opened: &OpenedSidecar, need: u64) -> Result<()> {
+        let s = &opened.sidecar;
+        if s.vault_id != self.state.vault() {
+            return Err(ArchiveError::invalid("the derivative names another vault"));
         }
         let Some(head) = self.history.head() else {
             return Err(ArchiveError::invalid("no verified head"));
@@ -391,15 +409,10 @@ impl Session {
             head.number,
             s.created_at,
         );
-        if bits & (caps::READ | caps::DERIVE) != caps::READ | caps::DERIVE {
+        if bits & need != need {
             return Err(ArchiveError::auth(
                 "the signer of the derivative holds no derive grant",
             ));
-        }
-        match recipe(&s.recipe) {
-            Some(r) if s.recipe_version >= r.shown_from => {}
-            Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
-            None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
         }
         Ok(())
     }
@@ -414,7 +427,7 @@ impl Session {
         records
             .iter()
             .filter_map(|b| self.check_sidecar(b, version).ok())
-            .filter(|o| o.sidecar.role == role && !o.sidecar.provisional)
+            .filter(|o| o.sidecar.role == role)
             .max_by_key(|o| (o.sidecar.recipe_version, o.sidecar.created_at))
             .and_then(|o| {
                 let c = self.sidecar_content(&o.sidecar).ok()?;

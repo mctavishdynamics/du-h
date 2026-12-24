@@ -368,6 +368,13 @@ async fn store_sidecar(
             "a sidecar names another vault or signer",
         ));
     }
+    // The preview of a pending upload has a place of its own.
+    if s.provisional {
+        return Err(unprocessable(
+            "bindingMismatch",
+            "a provisional sidecar is for no stored version",
+        ));
+    }
     if let Some((_, key)) = job {
         if s.job_key != key {
             return Err(unprocessable(

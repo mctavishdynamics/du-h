@@ -800,6 +800,26 @@ pub fn dispatch(
                 None => json!({ "state": "pending" }),
             }
         }
+        // The uploads of other devices into a folder. The attachment is the
+        // answer to `pendingRequest`.
+        "pendingRequest" => svc.signed("GET", &RemoteStore::pending_path(vault), &Digest::of(&[])),
+        "pendingOpen" => {
+            let list: wire::Sidecars = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the previews do not parse"))?;
+            let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
+            let folder = match text(req, "folder")? {
+                "" => s.state.root(),
+                id => Id::parse_hex(id)?,
+            };
+            let labels = labels(s);
+            let shown = s.pending_in(&records, folder).into_iter().map(|p| {
+                let mut v = p.json();
+                v["from"] = json!(labels.get(&p.device));
+                v["data"] = json!(wire::b64::encode(&p.jpeg));
+                v
+            });
+            json!({ "uploading": shown.collect::<Vec<_>>() })
+        }
         // The plan of the streaming copy, in the form of `readPlan`; the
         // attachment is the answer to `sidecarsRequest`.
         "proxyPlan" => {

@@ -29,7 +29,7 @@ fn shorten(name: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
 }
 
 /// The picture in an answer of the daemon.
-fn picture(v: Value) -> Option<Arc<Image>> {
+pub(super) fn picture(v: Value) -> Option<Arc<Image>> {
     use base64::Engine;
     use gpui::ImageFormat;
     let format = match text(&v, "contentType") {
@@ -591,6 +591,7 @@ impl Drive {
                     .when(failed, |d| d.child(button(t, "search-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.run_search(cx); cx.notify() }))))
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
             })
+            .children(self.uploading_strip(t))
             .when(n > 0 && !self.grid, |d| d.child(
                 columns().h(em(28.)).border_b_1().border_color(t.border)
                     .child(div().flex_1().flex().child(self.sorter(t, "by-name", "Name", By::Name, cx)))

@@ -23,6 +23,17 @@ export interface ContentCoverage {
   cut: number;
 }
 
+/** What another device is uploading: a provisional preview of a file that is
+ *  not saved. `data` is a small JPEG in base64. */
+export interface Uploading {
+  upload: string;
+  name: string;
+  size: number;
+  from?: string;
+  provisional: true;
+  data: string;
+}
+
 /** The fragments of the content index: being read here, being made on other
  *  devices, and how many of those are not there yet. */
 export interface IndexState {

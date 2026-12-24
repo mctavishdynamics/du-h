@@ -12,6 +12,7 @@ pub mod content;
 pub mod epochs;
 pub mod media;
 pub mod pairing;
+pub mod pending;
 pub mod recovery;
 pub mod resolve;
 pub mod rotation;

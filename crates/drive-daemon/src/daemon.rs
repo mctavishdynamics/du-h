@@ -2467,6 +2467,9 @@ impl Daemon {
             to,
             &why,
         );
+        if matches!(to, "blocked" | "failed") {
+            self.drop_early(id);
+        }
         if to == "waitingForNetwork" {
             let mut retry = self.retry.lock().expect("retry");
             let tries = retry.get(&id).map_or(0, |(n, _)| *n);
@@ -2621,7 +2624,7 @@ impl Daemon {
         Stop::Blocked(format!("source changed: {why}; restart as a new version"))
     }
 
-    fn check_source(meta: &Meta) -> Result<(), Stop> {
+    pub(crate) fn check_source(meta: &Meta) -> Result<(), Stop> {
         match Fingerprint::of(Path::new(&meta.source)) {
             Ok(f) if meta.fingerprint.is_still(&f, Path::new(&meta.source)) => Ok(()),
             Ok(_) => Err(Self::changed("its size, times or identity differ")),
@@ -2717,7 +2720,7 @@ impl Daemon {
     fn transfer(
         self: &Arc<Self>,
         job: &Job,
-        meta: &Meta,
+        meta: &Arc<Meta>,
         meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
         let session_id = job
@@ -2738,6 +2741,7 @@ impl Daemon {
         let queue = Mutex::new(pending.into_iter());
         let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+        let early = self.preview_early(job, meta);
         std::thread::scope(|scope| {
             for _ in 0..MAX_WORKERS {
                 scope.spawn(|| loop {
@@ -2770,6 +2774,7 @@ impl Daemon {
             }
         });
         let mut errors = errors.into_inner().expect("errors");
+        early.end(!errors.is_empty());
         for first in [
             |e: &Stop| matches!(e, Stop::Blocked(_)),
             |e: &Stop| !matches!(e, Stop::Interrupted),

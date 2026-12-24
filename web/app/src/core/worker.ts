@@ -480,6 +480,17 @@ async function pairings() {
   return core.callWith({ op: "pairingsOpen" }, answer).ok;
 }
 
+/** The uploads of other devices into a folder. An older service has none. */
+async function uploading(folder: string) {
+  try {
+    const answer = await control(core.call({ op: "pendingRequest" }));
+    return core.callWith({ op: "pendingOpen", folder }, answer).ok;
+  } catch (e) {
+    if (e instanceof Refused && e.status === 404) return { uploading: [] };
+    throw e;
+  }
+}
+
 async function coverage() {
   const answer = await control(core.call({ op: "coverageRequest" }));
   core.call({ op: "answered" });
@@ -545,6 +556,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         if (m.req.op === "refresh") return { ok: await refresh() };
         if (m.req.op === "coverage") return { ok: await coverage() };
         if (m.req.op === "pairings") return { ok: await pairings() };
+        if (m.req.op === "uploading") return { ok: await uploading(m.req.folder as string) };
         if (m.req.op === "rebuildIndex") {
           void readIndex(true);
           return { ok: {} };

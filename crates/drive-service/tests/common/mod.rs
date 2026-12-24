@@ -1420,3 +1420,65 @@ pub fn query(w: &World, sql: &str) -> String {
         v.unwrap_or_default()
     })
 }
+
+/// A device of the same person joins the vault of `owner`.
+pub fn join(w: &World, owner: &mut Session, capabilities: u64) -> Session {
+    use drive_archive::model::Bootstrap;
+    use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys};
+    use drive_protocol as wire;
+    let keys = PairingKeys::generate();
+    let remote = || {
+        w.store("owner")
+            .with_device(keys.device_id, &keys.signing.seed())
+    };
+    let created = remote()
+        .create_pairing(&wire::CreatePairing {
+            vault_id: None,
+            device_id: keys.device_id.hex(),
+            signing_key: hex::encode(keys.signing.public()),
+            unwrap_recipient: keys.unwrap_recipient(),
+            platform: "linux".into(),
+            capabilities,
+            code_version: drive_client::pairing::CODE_VERSION,
+        })
+        .unwrap();
+    let (bootstrap, _) = Bootstrap::open(&created.bootstrap).unwrap();
+    let request = Id::parse_hex(&created.request_id).unwrap();
+    let code = fingerprint(
+        &bootstrap.trust_anchor,
+        request,
+        keys.device_id,
+        &keys.signing.public(),
+        &keys.unwrap_recipient(),
+    );
+    let of_owner = device_store(w, owner);
+    drive_remote::approve_pairing(
+        owner,
+        &of_owner,
+        request,
+        &code,
+        "worker",
+        Some(capabilities),
+    )
+    .unwrap();
+    let info = remote().get_pairing(request).unwrap();
+    let vault = owner.state.vault();
+    let store = || {
+        Arc::new(VaultStore {
+            remote: remote(),
+            vault,
+        })
+    };
+    let state = complete_pairing(
+        store(),
+        &keys,
+        bootstrap.trust_anchor,
+        vault,
+        Id::parse_hex(info.grant_id.as_deref().unwrap()).unwrap(),
+        &wire::b64::decode(info.envelope.as_deref().unwrap()).unwrap(),
+        "worker",
+        clock,
+    )
+    .unwrap();
+    Session::open(store(), state, clock).unwrap()
+}

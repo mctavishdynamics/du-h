@@ -72,7 +72,7 @@ impl Drive {
 
     /// As `read`, for what is asked again and again: `then` says whether
     /// something on screen changed.
-    fn look(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static) {
+    pub(super) fn look(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static) {
         let ticket = self.requests.ticket(Some(what));
         self.send(request, Some(ticket), cx, then);
     }
@@ -89,6 +89,7 @@ impl Drive {
         cx.spawn_in(window, async move |this, cx| {
             // The time that has passed since each of the slower readings.
             let (mut history, mut asking, mut words) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            let mut early = Duration::from_secs(3);
             loop {
                 let Ok((ticket, answer)) = this.update(cx, |t, _| {
                     let paths = t.paths.clone();
@@ -132,6 +133,10 @@ impl Drive {
                     if this.view == View::Settings {
                         this.load_index(cx);
                     }
+                    if this.view == View::Files && this.list.found.is_none() && this.list.ready() && early >= Duration::from_secs(3) {
+                        early = Duration::ZERO;
+                        this.load_uploading(cx);
+                    }
                     // Fragments that arrive change the matches on screen.
                     if this.view == View::Files && this.list.found.as_ref().is_some_and(super::files::index_moves) {
                         this.search_again(cx);
@@ -148,7 +153,7 @@ impl Drive {
                 });
                 let Ok(every) = every else { return };
                 cx.background_executor().timer(every).await;
-                for t in [&mut history, &mut asking, &mut words] {
+                for t in [&mut history, &mut asking, &mut words, &mut early] {
                     *t += every;
                 }
             }

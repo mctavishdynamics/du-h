@@ -29,6 +29,7 @@ pub mod cleanup;
 pub mod http;
 pub mod imported;
 pub mod limit;
+pub mod pending;
 pub mod workers;
 use http::Http;
 

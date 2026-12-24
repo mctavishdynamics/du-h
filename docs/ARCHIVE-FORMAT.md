@@ -823,8 +823,8 @@ Public part:
 | 4 | manifest digest of the source version | digest |
 | 5 | recipe identifier, such as `image-thumbnail` | text |
 | 6 | recipe version | u64 |
-| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `proxy-low`, `proxy-low-piece`, `scrub` or `index` | text |
-| 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `proxy-low`, `proxy-low-piece`, `scrub`, `index` or `upload-preview` | text |
+| 8 | provisional: 1 when bound to a pending upload (section 18.4), else 0 | u64 |
 | 9 | signer device id | id |
 | 10 | creation time, Unix seconds | u64 |
 | 11 | job key: the stable key of the job that made it | digest |
@@ -903,3 +903,27 @@ A field body has the name of the field as tag 1 and its value as tag 2, both UTF
 The value of the field `text` is the distinct words of the file in the order of their
 first place, with one space between two. A fragment without fields says that nothing
 could be read. A reader of the archive needs none of this and ignores the record.
+
+### 18.4 Preview of a pending upload
+
+A sidecar with field 8 = 1 is no derivative of a version and no object of the archive: a
+service keeps it only while the upload is open, and no reader ever meets it in the
+storage. Its recipe and its role are `upload-preview`, its version is 1. Field 3 is the
+id of the version that the upload will make. Field 4 is not the digest of a manifest but
+the BLAKE3 digest of the 23 ASCII bytes `drive-pending-upload:v1` followed by the 16 bytes of the
+operation id of the upload. Field 11 is the BLAKE3 digest of the operation id. Its content type is
+`application/x-drive-upload-preview`, its width and height are those of the picture, and
+its payload is this body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | operation id | id |
+| 2 | folder id | id |
+| 3 | name of the file | text |
+| 4 | size of the file in bytes | u64 |
+| 5 | a JPEG picture of at most 320 pixels on the longer edge and 163840 bytes | bytes |
+
+A client shows it only as the provisional preview of a file that is not saved: the signer
+holds read, contribute and derive at the verified head and has never been revoked, field 4
+belongs to the operation id in the payload, and the catalog does not have the version of
+field 3. A sidecar with field 8 = 1 is never shown for a version, whatever it names.

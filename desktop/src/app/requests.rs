@@ -28,6 +28,7 @@ pub enum Reading {
     Refresh,
     Service,
     Limit,
+    Uploading,
     /// The restore and the import of an old vault.
     Old,
 }

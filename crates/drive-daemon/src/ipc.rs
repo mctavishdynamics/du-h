@@ -289,6 +289,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["keepBoth"] == true,
             ),
             "ls" => daemon.ls(text(req, "path")?),
+            "uploading" => daemon.uploading(req),
             "view" => {
                 if req["view"] == "search" {
                     daemon.index_due();
@@ -422,6 +423,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "history",
         "job",
         "ls",
+        "uploading",
         "owner-status",
         "pair-status",
         "pairings",

@@ -1837,3 +1837,29 @@ fn an_owner_orders_a_worker(cx: &mut TestAppContext) {
     let last = asks(&fake, "worker-order")[1]["change"].clone();
     assert_eq!(last, json!({"kinds": ["previews", "index"], "cores": 2, "memoryMiB": 0, "diskMiB": 0, "hours": "22:00-06:00"}));
 }
+
+#[gpui::test]
+fn uploads_of_other_devices_show_as_not_saved(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let over = Arc::new(AtomicBool::new(false));
+    let ended = over.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "uploading" if ended.load(Ordering::SeqCst) => Ok(json!({"uploading": []})),
+        "uploading" => Ok(json!({"uploading": [
+            {"upload": "11", "name": "holiday.mov", "size": 5_000_000, "from": "Laptop", "here": false, "provisional": true,
+             "contentType": "image/jpeg", "data": "/9j/"},
+            {"upload": "22", "name": "mine.mov", "size": 5, "from": "Desk", "here": true, "provisional": true}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the upload", &drive, cx, |d| !d.uploading.1.is_empty());
+    let label = spot("uploading-0", cx).label;
+    assert!(label.contains("holiday.mov. Provisional preview, not saved yet.") && label.contains("from Laptop"), "{label}");
+    assert_eq!(drive.read_with(cx, |d, _| d.uploading.1.len()), 1, "its own upload has a line of its own");
+    // It is no item of the folder.
+    assert!(drive.read_with(cx, |d, _| d.list.rows.iter().all(|e| e["name"] != "holiday.mov")));
+    over.store(true, Ordering::SeqCst);
+    until("the end of it", &drive, cx, |d| d.uploading.1.is_empty());
+    assert!(spots("uploading-0", cx).is_empty());
+}

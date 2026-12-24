@@ -50,6 +50,7 @@ mod tests;
 mod pages_test;
 mod transfers;
 mod trash;
+mod uploading;
 mod uploads;
 mod worker;
 
@@ -242,6 +243,8 @@ pub struct Drive {
     search_failed: String,
     /// How much of the content of files the search knows.
     index: Value,
+    /// The folder that was asked about, and what others upload into it.
+    uploading: (String, Vec<uploading::Upload>),
     pictures: Pictures<Arc<Image>>,
     /// Why some have none, which waiting does not change.
     unpictured: HashMap<String, String>,
@@ -525,6 +528,7 @@ impl Drive {
             searching: false,
             search_failed: String::new(),
             index: Value::Null,
+            uploading: Default::default(),
             pictures: Pictures::new(),
             unpictured: HashMap::new(),
             sheets: HashMap::new(),

@@ -708,6 +708,9 @@ pub struct SubmitResult {
     pub pieces: Vec<String>,
 }
 
+/// The largest preview of a pending upload, as a sealed record.
+pub const PENDING_BYTES: usize = 192 << 10;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarBytes {

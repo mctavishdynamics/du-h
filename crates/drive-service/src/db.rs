@@ -540,6 +540,25 @@ CREATE TABLE worker_notes (
     PRIMARY KEY (vault_id, device_id, kind)
 );
 "#,
+    // 12: the provisional preview of an open upload. It goes in the moment
+    // in which the upload ends, whether it was committed, canceled, fenced by
+    // a revocation or expired.
+    r#"
+CREATE TABLE pending_previews (
+    session_id BYTEA PRIMARY KEY REFERENCES upload_sessions(session_id) ON DELETE CASCADE,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    record BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX pending_previews_by_vault ON pending_previews (vault_id, stored_at);
+CREATE FUNCTION drop_pending_preview() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM pending_previews WHERE session_id = NEW.session_id;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER drop_pending_preview AFTER UPDATE OF state ON upload_sessions
+    FOR EACH ROW WHEN (NEW.state <> 'open') EXECUTE FUNCTION drop_pending_preview();
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

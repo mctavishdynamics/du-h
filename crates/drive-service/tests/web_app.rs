@@ -112,12 +112,16 @@ fn the_browser_client_works_end_to_end() {
     std::fs::write(w.dir.path().join("pass"), "worker passphrase\n").unwrap();
     let orders = [("DRIVE_TEST_ORDERS_MS", "500")];
     let worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &orders);
+    // Another computer that adds files, whose line the steps make slow.
+    let second = w.dir.path().join("laptop");
+    let _laptop = DaemonProc::spawn_with(&bin, &second, "", &[], &[("DRIVE_TEST_EARLY_MS", "0")]);
     let out = Command::new("node")
         .arg(app.join("test/e2e.mjs"))
         .arg(&w.service.url)
         .arg(w.dir.path())
         .env("DRIVE_BIN", &bin)
         .env("DRIVE_HOME", &home)
+        .env("DRIVE_HOME_2", &second)
         .output()
         .unwrap();
     let report = format!(
