@@ -236,6 +236,8 @@ pub struct Service {
     remote: RemoteStore,
     uploads: BTreeMap<String, Upload>,
     views: Views,
+    /// The original times of imported versions.
+    imported: drive_remote::imported::Labels,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
     /// The checked indexes of the streaming copies that the page plays.
@@ -250,6 +252,7 @@ impl Service {
             connection,
             uploads: BTreeMap::new(),
             views: Views::default(),
+            imported: Default::default(),
             verifies: HashMap::new(),
             proxies: HashMap::new(),
             counter: 0,
@@ -894,11 +897,13 @@ pub fn dispatch(
         // What a cleanup would delete now, and the cleanup itself.
         "cleanupOutlook" => {
             let o = svc.remote.cleanup_outlook(s, trigger(req))?;
-            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes() })
+            json!({ "expired": o.expired.len(), "versions": o.versions.len(),
+                    "limitWaits": o.waits.is_some(), "objects": o.objects.len(), "bytes": o.bytes() })
         }
         "planCleanup" => {
             let (o, plans) = svc.remote.clean_up(s, trigger(req))?;
-            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes(),
+            json!({ "expired": o.expired.len(), "versions": o.versions.len(),
+                    "limitWaits": o.waits.is_some(), "objects": o.objects.len(), "bytes": o.bytes(),
                     "plans": plans })
         }
         "snapshot" => {
@@ -906,7 +911,17 @@ pub fn dispatch(
             svc.remote.put_record(vault, &s.checkpoint())?;
             json!({ "revision": snap.number })
         }
-        _ => return svc.views.answer(s, op, req),
+        // How many versions the vault keeps: see `drive_remote::limit`.
+        _ => match drive_remote::limit::answer(s, op, req)? {
+            Some(v) => v,
+            None => {
+                let mut answer = svc.views.answer(s, op, req)?;
+                if let Some(v) = answer.as_mut().filter(|_| op == "versions") {
+                    svc.imported.mark(s, v);
+                }
+                return Ok(answer);
+            }
+        },
     };
     Ok(Some(answer))
 }

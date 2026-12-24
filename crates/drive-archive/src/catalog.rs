@@ -55,6 +55,9 @@ pub struct VersionEntry {
     /// The revision that committed it.
     pub revision: u64,
     pub purged: bool,
+    /// The last revision that made another version current instead of this
+    /// one. A catalog that began at a snapshot does not know earlier ones.
+    pub replaced: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +101,15 @@ impl Node {
 
     pub fn current_version(&self) -> Option<&VersionEntry> {
         self.current.map(|i| &self.versions[i])
+    }
+
+    /// Makes the version at `index` current at revision `number`.
+    fn make_current(&mut self, index: usize, number: u64) {
+        if let Some(old) = self.current.filter(|old| *old != index) {
+            self.versions[old].replaced = Some(number);
+        }
+        self.current = Some(index);
+        self.current_since = number;
     }
 
     /// Versions that are kept but not current, oldest first.
@@ -361,8 +373,7 @@ impl Catalog {
                 let version_id = version.version_id;
                 let node = self.file_mut(op.node_id)?;
                 node.versions.push(version);
-                node.current = Some(node.versions.len() - 1);
-                node.current_since = number;
+                node.make_current(node.versions.len() - 1, number);
                 self.used_versions.insert(version_id);
             }
             OpKind::Rename => {
@@ -410,8 +421,7 @@ impl Catalog {
                 if Some(node.versions[index].manifest_digest) != op.manifest_digest {
                     return Err("the version restore names another manifest".into());
                 }
-                node.current = Some(index);
-                node.current_since = number;
+                node.make_current(index, number);
             }
             OpKind::Purge => {
                 let node = self.nodes.get(&op.node_id).ok_or("unknown node")?;
@@ -476,6 +486,7 @@ impl Catalog {
             manifest_digest,
             revision: number,
             purged: false,
+            replaced: None,
         })
     }
 
@@ -646,6 +657,7 @@ impl Catalog {
                     manifest_digest: v.digest(2)?,
                     revision: v.u64(3)?,
                     purged: false,
+                    replaced: None,
                 };
                 if !in_range(entry.revision) || !c.used_versions.insert(entry.version_id) {
                     return Err(bad("holds a version that no history gives"));

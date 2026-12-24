@@ -43,6 +43,7 @@ from ./qualification/ProviderContractTests import ProviderContractTests
 from ./qualification/QualityTargets import QualityTargets
 from ./qualification/RecoveryDrill import RecoveryDrill
 from ./recovery/ReaderConformance import ReaderConformance
+from ./recovery/RecoveredImport import RecoveredImport
 from ./recovery/RecoveryReader import RecoveryReader
 from ./sharing/TeamSharing import TeamSharing
 from ./storage/GarbageCollection import GarbageCollection
@@ -50,6 +51,7 @@ from ./storage/HetznerLimits import HetznerLimits
 from ./storage/Placement import Placement
 from ./storage/Replication import Replication
 from ./storage/StorageTargets import StorageTargets
+from ./storage/VersionLimit import VersionLimit
 from ./transfer/DownloadContract import DownloadContract
 from ./transfer/TransferDefaults import TransferDefaults
 from ./transfer/DirectTransfers import DirectTransfers
@@ -90,7 +92,7 @@ export anchor CoverageMap:
             @{TransferScheduling}, @{TransferStates}, @{TransferDefaults}.
         recovery:
             @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
-            @{EvidenceStatus}, @{RestoreNames}.
+            @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport}.
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
             @{ImagePreviews}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
@@ -98,7 +100,8 @@ export anchor CoverageMap:
             @{NodeNames}.
         storageAndOperations:
             @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
-            @{GarbageCollection}, @{OwnerConsole}, @{Installation},
+            @{GarbageCollection}, @{VersionLimit}, @{OwnerConsole},
+            @{Installation},
             @{Observability}, @{DatabaseOperations}, @{Upgrades}, @{Migration},
             @{RouteEvaluation}.
         designStudy: @{DesignStudyEvidence}.

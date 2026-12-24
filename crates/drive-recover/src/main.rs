@@ -173,8 +173,9 @@ enum Command {
         #[arg(long)]
         salvage: bool,
     },
-    /// Write the recovered catalog, without content, to a file that a fresh
-    /// vault can import.
+    /// Write the recovered catalog, without content, to a file for scripts.
+    /// To bring the content and its versions into a new vault, use
+    /// `drive import-recovered` on the desktop.
     ExportCatalog {
         #[command(flatten)]
         common: Common,

@@ -228,6 +228,21 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 )
             }
             "upload-progress" => daemon.upload_progress(text(req, "watch")?, req["stop"] == true),
+            "import" => daemon.import(
+                Path::new(text(req, "source")?),
+                text(req, "dest")?,
+                req["dryRun"] == true,
+            ),
+            "compare" => daemon.compare(
+                Path::new(text(req, "source")?),
+                text(req, "dest")?,
+                req["full"] == true,
+            ),
+            "import-recovered" => daemon.import_start(req, secret(req, "passphrase")),
+            "import-status" => daemon.import_status(req["problemsFrom"].as_u64().unwrap_or(0)),
+            "import-pause" => daemon.import_pause(),
+            "import-resume" => daemon.import_resume(secret(req, "passphrase")),
+            "import-cancel" => daemon.import_cancel(),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,
@@ -293,6 +308,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             ),
             "gc-plan" if req["preview"] == true => daemon.gc_preview(req["expireTrash"] == true),
             "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
+            "version-limit" => daemon.version_limit(req),
+            "set-version-limit" => daemon.set_version_limit(req),
+            "confirm-version-limit" => daemon.confirm_version_limit(req),
             "gc-list" => daemon.gc_list(),
             "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),
             "send-keys" => daemon.send_keys(),
@@ -390,7 +408,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" => 10,
+        "status" | "jobs" | "upload-progress" | "import-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,
