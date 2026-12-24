@@ -96,7 +96,10 @@ impl Drive {
 /// The versions of this window and of the service: one when they are the
 /// same.
 fn built(window: &str, service: &str) -> String {
-    let short = |s: &str| if s == "unknown" { String::new() } else { s.chars().take(12).collect::<String>() };
+    let short = |s: &str| {
+        let (commit, changes) = s.split_once('+').map_or((s, ""), |(c, _)| (c, " with changes"));
+        if commit == "unknown" { String::new() } else { commit.chars().take(12).collect::<String>() + changes }
+    };
     match (short(window), short(service)) {
         (w, s) if w == s => w,
         (w, s) if w.is_empty() => format!("service {s}"),
@@ -113,6 +116,7 @@ mod tests {
     fn both_versions_are_named_when_they_differ() {
         assert_eq!(built("aaaaaaaaaaaabb", "aaaaaaaaaaaabb"), "aaaaaaaaaaaa");
         assert_eq!(built("aaaaaaaaaaaabb", "c0ffee"), "window aaaaaaaaaaaa, service c0ffee");
+        assert_eq!(built("aaaaaaaaaaaabb+changes", "aaaaaaaaaaaabb"), "window aaaaaaaaaaaa with changes, service aaaaaaaaaaaa");
         assert_eq!(built("", "c0ffee"), "service c0ffee");
         assert_eq!(built("", "unknown"), "");
     }

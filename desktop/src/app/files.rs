@@ -694,7 +694,7 @@ impl Drive {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
                         None => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
                             // The full width makes a long reason wrap.
-                            .child(map::spot(div().id("no-picture"), "no-picture", "").w_full().text_center().child(self.no_picture(&e, role)))
+                            .child(map::spot(div().id("no-picture"), "no-picture", "").role(Role::Label).aria_label(self.no_picture(&e, role)).w_full().text_center().child(self.no_picture(&e, role)))
                             .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
                             .into_any_element(),
                     }))

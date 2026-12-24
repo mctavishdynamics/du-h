@@ -257,7 +257,12 @@ fn install_desktop() -> Result<(), String> {
     // the installed version whole.
     let desktop = root.join("desktop");
     let drive = build(root, &["-p", "drive-daemon"])?.join("drive");
-    let window = build(&desktop, &[])?.join("drive-desktop");
+    let commit = commit_of(root);
+    if commit.is_none() {
+        println!("Note: Git names no commit here, so Settings will not show the version.");
+    }
+    run(&mut window_build(&desktop, commit.as_deref()))?;
+    let window = desktop.join("target/release/drive-desktop");
     let readers = build_readers(root)?;
 
     println!("Installing");
@@ -310,17 +315,52 @@ fn check_libraries(target: &Path) -> Result<(), String> {
 
 /// Builds the workspace in `dir` and returns the folder of its programs.
 fn build(dir: &Path, args: &[&str]) -> Result<PathBuf, String> {
+    run(&mut cargo_build(dir, args))?;
+    Ok(dir.join("target/release"))
+}
+
+fn cargo_build(dir: &Path, args: &[&str]) -> Command {
     println!("Building in {}", dir.display());
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // An explicit folder, so that a CARGO_TARGET_DIR of the user does not
     // move the result.
-    let target = dir.join("target");
-    run(Command::new(cargo)
+    let mut command = Command::new(cargo);
+    command
         .current_dir(dir)
         .args(["build", "--release", "--locked", "--target-dir"])
-        .arg(&target)
-        .args(args))?;
-    Ok(target.join("release"))
+        .arg(dir.join("target"))
+        .args(args);
+    command
+}
+
+/// The build of the window, which shows this commit in Settings.
+fn window_build(desktop: &Path, commit: Option<&str>) -> Command {
+    let mut command = cargo_build(desktop, &[]);
+    match commit {
+        Some(c) => command.env("DRIVE_COMMIT", c),
+        // One that the shell happens to name is not that of this tree.
+        None => command.env_remove("DRIVE_COMMIT"),
+    };
+    command
+}
+
+/// The commit of a tree, with `+changes` after it when what the programs are
+/// built from is not as committed. None outside a repository.
+fn commit_of(root: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let commit = String::from_utf8(git(&["rev-parse", "HEAD"])?).ok()?;
+    let sources = ["crates", "desktop", "Cargo.toml", "Cargo.lock"];
+    let changes = git(&[&["status", "--porcelain", "--"], &sources[..]].concat())?;
+    let mark = if changes.is_empty() { "" } else { "+changes" };
+    Some(format!("{}{mark}", commit.trim()))
 }
 
 /// Puts a copy in place.
@@ -422,6 +462,47 @@ fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_built_with_the_commit_of_the_tree() {
+        let top = env::temp_dir().join(format!("drive-commit-{}", std::process::id()));
+        fs::create_dir_all(top.join("desktop")).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&top)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        assert_eq!(commit_of(&top), None, "no commit yet");
+        fs::write(top.join("desktop/a.rs"), "1").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "t"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        // A note beside the sources changes no program.
+        fs::write(top.join("note.txt"), "x").unwrap();
+        assert_eq!(commit_of(&top).as_deref(), Some(&*head));
+        let marked = format!("{head}+changes");
+        fs::write(top.join("desktop/b.rs"), "new").unwrap();
+        assert_eq!(commit_of(&top).as_deref(), Some(&*marked));
+        fs::remove_file(top.join("desktop/b.rs")).unwrap();
+        fs::write(top.join("desktop/a.rs"), "2").unwrap();
+        assert_eq!(commit_of(&top).as_deref(), Some(&*marked));
+
+        let told = |commit: Option<&str>| {
+            let c = window_build(&top.join("desktop"), commit);
+            let found = c.get_envs().find(|e| e.0 == "DRIVE_COMMIT").unwrap().1;
+            found.map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(told(Some(&marked)), Some(marked.clone()));
+        assert_eq!(told(None), None);
+        fs::remove_dir_all(top).unwrap();
+    }
 
     #[test]
     fn what_is_installed_is_removed_and_the_state_stays() {

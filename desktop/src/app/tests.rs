@@ -429,17 +429,28 @@ fn a_screen_reader_follows_the_arrows(cx: &mut TestAppContext) {
         let tree: Value = serde_json::from_str(&cx.update(|window, _| window.debug_a11y_tree_json()).unwrap()).unwrap();
         let id = tree["active_descendant_focus"].clone();
         assert!(!id.is_null(), "{tree}");
-        id
+        let is = |n: &Value| (text(&n["aria"], "role").to_string(), text(&n["aria"], "label").to_string());
+        let every: Vec<_> = tree["nodes"].as_object().unwrap().values().map(is).collect();
+        (is(&tree["nodes"][id.as_str().unwrap()]), every)
     };
+    // As the checklist for a pass with Orca in README.md has it.
+    cx.simulate_keystrokes("home");
+    assert_eq!(follows(cx).0, ("ListBoxOption".into(), "Folder dir".into()));
     cx.simulate_keystrokes("down");
-    let first = follows(cx);
-    cx.simulate_keystrokes("down");
-    assert_ne!(follows(cx), first);
+    let ((role, label), _) = follows(cx);
+    assert_eq!(role, "ListBoxOption");
+    assert!(label.starts_with("Stored and committed. a.txt"), "{label}");
+    cx.simulate_keystrokes("shift-down");
+    let ((_, label), every) = follows(cx);
+    assert!(label.contains("b.txt"), "{label}");
+    assert!(every.contains(&("Button".into(), "Actions for 2 selected items".into())), "{every:?}");
     // The menu, too.
-    cx.simulate_keystrokes("shift-f10");
-    let first = follows(cx);
+    cx.simulate_keystrokes("home down shift-f10");
+    let ((role, first), every) = follows(cx);
+    assert_eq!((role.as_str(), first.as_str()), ("MenuItem", "Open a read-only copy"));
+    assert!(every.contains(&("Menu".into(), "Actions".into())));
     cx.simulate_keystrokes("down");
-    assert_ne!(follows(cx), first);
+    assert_eq!(follows(cx).0.1, "Preview");
 }
 
 #[gpui::test]

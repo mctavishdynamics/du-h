@@ -675,7 +675,7 @@ impl Drive {
     pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(undo) = self.last_undo.take() {
             self.close_toast();
-            self.change("undo", undo, "", cx);
+            self.change("undo", undo, "The last change is taken back.", cx);
         }
     }
 
