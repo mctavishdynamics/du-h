@@ -116,6 +116,11 @@ impl Paths {
     pub fn old_vault(&self, job: &str) -> PathBuf {
         self.state.join(format!("{job}-old-vault.json"))
     }
+    /// The vault that removed this device, from the verified removal until
+    /// the next vault. A start that finds it goes on with the erasure.
+    pub fn removed(&self) -> PathBuf {
+        self.state.join("removed")
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }

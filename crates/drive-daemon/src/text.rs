@@ -533,6 +533,18 @@ pub fn answer(op: &str, v: &Value) -> String {
                     ]
                 },
             );
+            for j in v["jobs"].as_array().into_iter().flatten() {
+                if let Some(at) = j["expiresAt"].as_u64() {
+                    t += &format!(
+                        "Job {} keeps what was sent until {}; after that it starts over.\n",
+                        cell(&j["job"]),
+                        time(at)
+                    );
+                }
+                if let Some(what) = j["incident"].as_str() {
+                    t += &format!("Job {}: {}.\n", cell(&j["job"]), clean(what));
+                }
+            }
             let blocked = |j: &Value| j["state"] == "blocked";
             if v["jobs"].as_array().is_some_and(|l| l.iter().any(blocked)) {
                 t += "A blocked job waits for you. When its reason is gone: `drive resume JOB`. \
@@ -777,6 +789,9 @@ pub fn answer(op: &str, v: &Value) -> String {
                 format!("The vault {vault} is ready to use.\n\n")
             };
             t += &kit_file(v, "drive test-kit");
+            if let Some(why) = v["nameProblem"].as_str() {
+                t += &format!("\nIts name was not saved: {}\n", clean(why));
+            }
             if let Some(why) = v["keyringProblem"].as_str() {
                 t += &format!("\nThe keyring does not unlock it: {}\n", clean(why));
             }
@@ -878,6 +893,10 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
                 cell(&v["newest"])
             ),
         },
+        "export-kit" => format!(
+            "The recovery kit is in {}. Prove that it works: `drive test-kit KIT`.",
+            cell(&v["kit"])
+        ),
         "refresh-kit" => format!(
             "The renewed kit is in {}. The old file keeps working.",
             cell(&v["kit"])
@@ -1170,6 +1189,13 @@ fn status(v: &Value) -> String {
         say(format!("WARNING: {}", clean(w)));
     }
     if v["vault"].is_null() {
+        if v["removed"] == true {
+            say(
+                "An owner device removed this computer from its vault. Its keys, settings and \
+                 jobs are gone; files that you downloaded are still there."
+                    .into(),
+            );
+        }
         say("There is no vault on this computer. Create one or pair this device.".into());
         if let Some(code) = v["pairingCode"].as_str() {
             say(format!(
@@ -1204,6 +1230,11 @@ fn status(v: &Value) -> String {
                  `drive test-kit KIT`."
                     .into(),
             );
+            if v["kitKept"] == true {
+                say(
+                    "If the file is lost, save it again with `drive export-kit --out FILE`.".into(),
+                );
+            }
         }
     }
     if v["sessionRefused"] == true {

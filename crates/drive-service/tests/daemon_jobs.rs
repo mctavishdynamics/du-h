@@ -344,3 +344,41 @@ fn transfers_wait_for_the_unlock() {
     }
     assert_eq!(fs::read(desk.dir.join("to/first.bin")).unwrap(), first);
 }
+
+#[test]
+fn a_purge_drops_the_previews_at_once() {
+    let Some(w) = media_world() else { return };
+    let desk = Desk::new(&w);
+    for (name, how) in [("one.png", "cli"), ("two.png", "view")] {
+        let file = desk.at(name);
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=64x64",
+            "-frames:v",
+            "1",
+            &file,
+        ]);
+        desk.ok(&["upload", &file, "/", "--wait"]);
+        let path = format!("/{name}");
+        thumbnail(&desk, &path, |_| true);
+        let s = desk.session(&w);
+        let id = s.resolve(&path).unwrap();
+        let version = s.catalog.nodes[&id].current_version().unwrap().version_id;
+        let made = || {
+            let all = device_store(&w, &s).sidecars(s.state.vault(), version, None);
+            all.unwrap().len()
+        };
+        assert!(made() > 0);
+        desk.ok(&["trash", &path]);
+        if how == "cli" {
+            let r = desk.ok(&["purge", &path, "--yes"]);
+            assert_eq!(r["derivativesDropped"], true, "{r}");
+        } else {
+            let ask = json!({"op": "view", "view": "purgeItem", "params": {"id": id.hex()}});
+            desk.call(ask).unwrap();
+        }
+        assert_eq!(made(), 0, "{how}");
+    }
+}

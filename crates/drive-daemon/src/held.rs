@@ -65,6 +65,8 @@ pub(crate) const UPDATE: &str = "update this app";
 pub(crate) const LOCKED: &str = "the device is locked";
 pub(crate) const NO_VAULT: &str =
     "there is no vault on this computer; create one, or pair this device with one";
+pub(crate) const REMOVED: &str =
+    "an owner device removed this device from the vault; pair it again to use the vault here";
 pub(crate) const AWAY: &str = "the service is not reachable; try again";
 
 /// The service refused the account session, not the device.
@@ -100,7 +102,9 @@ impl Daemon {
 
     /// Why there are no keys at hand.
     fn shut(&self) -> &'static str {
-        if self.paths.keystore().exists() {
+        if self.paths.removed().exists() {
+            REMOVED
+        } else if self.paths.keystore().exists() {
             LOCKED
         } else {
             NO_VAULT
@@ -220,6 +224,13 @@ impl Daemon {
                 *self.refused.lock().expect("refused") = None;
                 *self.warning.lock().expect("warning") = s.warning();
             }
+            // The signed history says so, and never the service alone.
+            Err(e) if e.kind == ErrorKind::Removed => {
+                if let Err(e) = self.erase() {
+                    eprintln!("not everything of the removed device is erased: {e}");
+                }
+                return Err(ArchiveError::new(ErrorKind::Removed, REMOVED));
+            }
             Err(e) => {
                 self.away
                     .store(e.kind == ErrorKind::Access, Ordering::SeqCst);
@@ -259,14 +270,14 @@ impl Daemon {
                 }
             },
         };
-        let source = store.source()?;
-        if self.era().number != era.number {
-            return Err(ArchiveError::invalid(LOCKED));
-        }
         let state = match &before {
             Some(s) => s.state.clone(),
             None => self.device_state().map_err(ArchiveError::invalid)?,
         };
+        let source = drive_client::session::read_source(store.as_ref(), &state)?;
+        if self.era().number != era.number {
+            return Err(ArchiveError::invalid(LOCKED));
+        }
         let clock = drive_client::system_clock;
         let mut s = Session::open_on(store, source, state, clock, before.as_deref())?;
         s.segment_bytes = self.segment_bytes;

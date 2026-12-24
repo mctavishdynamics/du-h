@@ -174,6 +174,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 Path::new(text(req, "kitOut")?),
                 secret(req, "kitPassphrase"),
                 req["keyring"] == true,
+                req["name"].as_str(),
             ),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
@@ -205,6 +206,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 secret(req, "passphrase"),
                 secret(req, "newPassphrase"),
             ),
+            "export-kit" => {
+                daemon.export_kit(Path::new(text(req, "out")?), secret(req, "passphrase"))
+            }
             "test-kit" => daemon.test_kit(Path::new(text(req, "path")?), secret(req, "passphrase")),
             "preview-data" => daemon.preview_data(
                 text(req, "path")?,
@@ -282,6 +286,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "change")?,
                 text(req, "path")?,
                 req["arg"].as_str(),
+                req["keepBoth"] == true,
             ),
             "ls" => daemon.ls(text(req, "path")?),
             "view" => daemon.view(text(req, "view")?, &req["params"]),
@@ -365,7 +370,10 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::daemon::KIT_PROTECTED => Some("kitProtected"),
         crate::held::LOCKED => Some("locked"),
         crate::held::AWAY => Some("offline"),
+        crate::held::REMOVED => Some("removed"),
         crate::batch::STOPPED => Some("stopped"),
+        e if e.starts_with("folder gone: ") => Some("folderGone"),
+        e if e.starts_with("a sibling named ") => Some("collision"),
         e if e.starts_with(crate::batch::COLLISION) => Some("collision"),
         _ => None,
     }
@@ -374,8 +382,8 @@ fn code_of(error: &str) -> Option<&'static str> {
 /// Why the daemon did not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    /// `kitProtected`, `locked`, `offline`, `stopped` or `collision`, for those that
-    /// have a name. `silent` is the word of the client itself: the daemon
+    /// `kitProtected`, `locked`, `offline`, `removed`, `stopped`, `folderGone`
+    /// or `collision`, for those that have a name. `silent` is the word of the client itself: the daemon
     /// runs and did not answer in time.
     pub code: Option<String>,
     pub text: String,
