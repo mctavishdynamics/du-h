@@ -401,7 +401,9 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             s.ensure_probe()?;
             recovery::round_trip(
                 kit,
-                vec![s.store.source()?],
+                // A kit of a later key opens the older history through the
+                // supplementary envelopes, which a device does not read.
+                vec![s.store.recovery_source(true)?],
                 &Session::probe_path(),
                 &s.probe_bytes(),
             )?;

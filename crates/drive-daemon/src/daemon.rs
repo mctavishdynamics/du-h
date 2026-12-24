@@ -1075,7 +1075,7 @@ impl Daemon {
             s.ensure_probe().map_err(|e| e.message)?;
             drive_client::recovery::round_trip(
                 kit,
-                vec![s.store.source().map_err(|e| e.message)?],
+                vec![s.store.recovery_source(true).map_err(|e| e.message)?],
                 &Session::probe_path(),
                 &s.probe_bytes(),
             )
