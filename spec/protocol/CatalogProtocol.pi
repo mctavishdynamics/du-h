@@ -23,7 +23,9 @@ export anchor CatalogProtocol:
         getRevisions:
             needs: A starting revision and a cursor.
             returns:
-                Signed revision records in order, with their exported state.
+                Signed revision records in order, with their exported state. The
+                branches of a fork that the owner has to resolve come with the
+                state forked.
         getRecords:
             needs:
                 The bootstrap, or identifiers of manifests, snapshots,
@@ -35,14 +37,15 @@ export anchor CatalogProtocol:
                 that is not there yet is read from the target once and kept.
         reserve:
             needs:
-                Operation identifier, predecessor revision and digest, expected
-                current versions of affected nodes, referenced version
-                identifiers.
+                Operation identifier, predecessor revision and digest,
+                referenced version identifiers.
             returns: A reservation identifier and its lifetime.
             errors:
                 staleHead with the current head, reservationBusy with
                 retry-after, missingReceipts listing versions not fully stored,
-                grantDenied.
+                grantDenied, historyForked while the owner has to resolve a
+                fork, historyIncomplete while storage lacks a part of the
+                history that the database does not have.
         commit:
             needs:
                 Reservation identifier, operation identifier and the signed
@@ -96,8 +99,9 @@ export anchor CatalogProtocol:
                 the highest revision whose records and objects it holds, the lag
                 behind the visible head, the objects still to copy, and the
                 revision that a client last confirmed through an independent
-                path, with its time. Also the last check of each target, and the
-                space of the vault as getUsage of the transfer protocol gives
+                path, with its time. Also what keeps a copy behind, the free
+                space and the last check of each target, whether the database is
+                backed up and when that was last tested, and the space of the vault as getUsage of the transfer protocol gives
                 it.
         confirmCoverage:
             needs:

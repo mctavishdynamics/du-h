@@ -2,24 +2,26 @@
 //! receipts after durable verification, manifests that match the receipts,
 //! cancellation and ranged reads of visible versions.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use drive_archive::model::{caps, Manifest};
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
+use crate::config::Limits;
 use crate::problem::{Problem, Result};
-use crate::storage::{verify_read_back, ObjectStat, StorageAdapter, StorageError};
+use crate::storage::{verify_read_back, StorageError};
 use crate::vaults::{authorize, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
@@ -100,6 +102,7 @@ pub async fn start_upload(
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
+    crate::health::has_room(&state, requested).await?;
     let mut tx = state.db.begin().await?;
     // Two uploads that start at once each see the reservation of the other.
     sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
@@ -301,6 +304,113 @@ async fn touch(state: &AppState, session: Id) -> Result<()> {
     Ok(())
 }
 
+// -- the transfer budget -------------------------------------------------------------
+
+/// The budget in permits of a KiB.
+pub(crate) fn budget_permits(limits: &Limits) -> u32 {
+    let most = tokio::sync::Semaphore::MAX_PERMITS as u64;
+    (limits.transfer_budget_bytes / 1024).clamp(1, most.min(u64::from(u32::MAX))) as u32
+}
+
+/// How long a transfer waits for its share before the client tries again.
+const SHARE_WAIT: Duration = Duration::from_secs(30);
+
+/// A body that stands still for this long gives its share back.
+const BODY_STALL: Duration = Duration::from_secs(60);
+
+/// The same for a client that does not take what it asked for. A player that
+/// pauses may be slower.
+const READER_STALL: Duration = Duration::from_secs(300);
+
+/// Takes a share of the budget for `bytes` in memory. A share larger than
+/// the whole budget waits for all of it, never for ever.
+async fn share(state: &AppState, bytes: u64) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    let permits = bytes
+        .div_ceil(1024)
+        .clamp(1, u64::from(budget_permits(&state.limits)));
+    let wait = state.budget.clone().acquire_many_owned(permits as u32);
+    match tokio::time::timeout(SHARE_WAIT, wait).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(Problem::internal("the transfer budget closed")),
+        Err(_) => Err(Problem::unavailable(
+            "transferBusy",
+            "the service transfers as much as it may at once",
+            5,
+        )),
+    }
+}
+
+/// Reads the body of a segment only within the transfer budget: twice its
+/// length, since the read back of the stored object is in memory too.
+pub async fn within_budget(
+    State(state): State<SharedState>,
+    request: Request,
+    next: Next,
+) -> Result<Response> {
+    let length: u64 = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| {
+            Problem::new(
+                StatusCode::LENGTH_REQUIRED,
+                "lengthRequired",
+                "a segment is sent with its length",
+            )
+        })?;
+    if length > drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT as u64 + 2 * 65536 {
+        return Err(Problem::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "badRequest",
+            "the body is larger than a segment",
+        ));
+    }
+    let _share = share(&state, 2 * length).await?;
+    let (parts, body) = request.into_parts();
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::with_capacity(length as usize);
+    loop {
+        match tokio::time::timeout(BODY_STALL, stream.next()).await {
+            Ok(None) => break,
+            Ok(Some(Ok(chunk))) if bytes.len() + chunk.len() <= length as usize => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => return Err(Problem::bad_request("the body did not arrive as declared")),
+            Err(_) => {
+                return Err(Problem::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "bodyStalled",
+                    "the body stood still for a minute",
+                )
+                .retry(1))
+            }
+        }
+    }
+    let request = Request::from_parts(parts, Body::from(bytes));
+    Ok(next.run(request).await)
+}
+
+/// A body that holds its share of the budget until the client took it.
+fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
+    let (to, from) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(1);
+    tokio::spawn(async move {
+        let _share = share;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let part = rest.split_to(rest.len().min(256 * 1024));
+            // The client is gone, or takes nothing: the answer ends short of
+            // its length, which the client sees.
+            if to.send_timeout(Ok(part), READER_STALL).await.is_err() {
+                return;
+            }
+        }
+    });
+    Body::from_stream(futures::stream::unfold(from, |mut from| async move {
+        from.recv().await.map(|part| (part, from))
+    }))
+}
+
 // -- putSegment ---------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -332,6 +442,9 @@ pub async fn put_segment(
     body: Bytes,
 ) -> Result<Json<wire::Receipt>> {
     let session = parse_id(&session)?;
+    // Before the look at the session: a cancel that comes now waits for this
+    // write, and one that came before is seen.
+    let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
     let attempt = parse_id(&q.attempt)?;
     let object = parse_id(&q.object)?;
@@ -452,14 +565,7 @@ pub async fn put_segment(
     }
     tx.commit().await?;
 
-    // The relay buffers at most its transfer budget across requests.
-    let permits = (body.len() as u64).div_ceil(1024).max(1) as u32;
-    let _permit = state
-        .budget
-        .acquire_many(permits)
-        .await
-        .map_err(|_| Problem::internal("the transfer budget closed"))?;
-    let _writing = state.writes.enter(session);
+    fault::pause("before-object-write").await;
     let target = state.primary();
     let key = layout::object_key(&s.vault, &object);
     target
@@ -607,6 +713,7 @@ pub async fn put_manifest(
     body: Bytes,
 ) -> Result<Json<wire::ManifestReceipt>> {
     let session = parse_id(&session)?;
+    let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
     let req: wire::PutManifest = parse_json(&body)?;
     let opened = Manifest::open(&req.manifest)
@@ -817,25 +924,23 @@ pub async fn read_range(
         caps::READ,
     )
     .await?;
-    // Only objects of a visible version are readable.
-    let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM manifests WHERE vault_id = $1 AND version_id = $2 AND visible \
-         AND segments ? $3",
+    // Only objects of a visible version are readable. The database knows the
+    // length, so the storage is asked once, for the bytes.
+    let length: i64 = sqlx::query_scalar(
+        "SELECT c.length FROM receipts c JOIN manifests m ON m.session_id = c.session_id \
+         WHERE c.object_id = $3 AND m.vault_id = $1 AND m.version_id = $2 AND m.visible LIMIT 1",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
-    .bind(object.hex())
-    .fetch_one(&state.db)
-    .await?;
-    if found == 0 {
-        return Err(Problem::not_found());
-    }
-    let key = layout::object_key(&vault, &object);
-    let (target, stat) = holder(&state, &vault, &key).await?;
+    .bind(object.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(Problem::not_found)?;
+    let length = length as u64;
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let (start, end, partial) = match range {
-        None => (0, stat.length, false),
-        Some(r) => match parse_range(r, stat.length) {
+        None => (0, length, false),
+        Some(r) => match parse_range(r, length) {
             Some((s, e)) => (s, e, true),
             None => {
                 let mut resp = Problem::new(
@@ -844,24 +949,24 @@ pub async fn read_range(
                     "the range is outside the object",
                 )
                 .into_response();
-                if let Ok(v) = format!("bytes */{}", stat.length).parse() {
+                if let Ok(v) = format!("bytes */{length}").parse() {
                     resp.headers_mut().insert(header::CONTENT_RANGE, v);
                 }
                 return Ok(resp);
             }
         },
     };
-    let bytes = target
-        // A pin names a version on the primary.
-        .range_read(
-            &key,
-            start..end,
-            q.pin
-                .as_deref()
-                .filter(|_| target.target_id() == state.primary().target_id()),
-        )
-        .await
-        .map_err(storage_problem)?;
+    let share = share(&state, end - start).await?;
+    let key = layout::object_key(&vault, &object);
+    let first = state
+        .primary()
+        .range_read(&key, start..end, q.pin.as_deref())
+        .await;
+    let bytes = match first {
+        Ok(b) if b.len() as u64 == end - start => b,
+        // It is away, lost the object or holds a damaged one.
+        _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
+    };
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header(header::ACCEPT_RANGES, "bytes")
@@ -869,29 +974,43 @@ pub async fn read_range(
     builder = if partial {
         builder.status(StatusCode::PARTIAL_CONTENT).header(
             header::CONTENT_RANGE,
-            format!("bytes {start}-{}/{}", end - 1, stat.length),
+            format!("bytes {start}-{}/{length}", end - 1),
         )
     } else {
         builder.status(StatusCode::OK)
     };
     builder
-        .body(Body::from(bytes))
+        .body(body_within(bytes, share))
         .map_err(|e| Problem::internal(e.to_string()))
 }
 
-/// The first target that has the object, the primary before the replicas.
+/// Reads a range after the primary did not give it: from the first target
+/// that has the whole object, the primary once more before the replicas.
 /// The object counts as missing only when every target answered and still
 /// shows other objects of the vault: a disk that is not mounted is a target
 /// that is away, and the client waits for it.
-async fn holder(
+async fn read_elsewhere(
     state: &AppState,
     vault: &Id,
     key: &str,
-) -> Result<(Arc<dyn StorageAdapter>, ObjectStat)> {
+    length: u64,
+    range: std::ops::Range<u64>,
+) -> Result<Bytes> {
     let mut away = None;
     for target in &state.targets {
         match target.stat(key).await {
-            Ok(Some(stat)) => return Ok((target.clone(), stat)),
+            Ok(Some(stat)) if stat.length == length => {
+                match target.range_read(key, range.clone(), None).await {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(e) => {
+                        away.get_or_insert(e);
+                    }
+                }
+            }
+            Ok(Some(stat)) => {
+                let what = format!("{key} has {} bytes instead of {length}", stat.length);
+                away.get_or_insert(StorageError::Damaged(what));
+            }
             Ok(None) => {
                 let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
                 match target.list_for_recovery(&folder, None, 1).await {
@@ -923,6 +1042,26 @@ async fn holder(
             )
         }
     })
+}
+
+/// A small whole record from the first target that has its exact bytes, the
+/// primary first. None when every target answered and none has them.
+pub(crate) async fn read_whole(
+    state: &AppState,
+    key: &str,
+    digest: &Digest,
+) -> Result<Option<Bytes>> {
+    let mut away = None;
+    for target in &state.targets {
+        match target.read(key, crate::replicate::RECORD_LIMIT).await {
+            Ok(Some(b)) if Digest::of(&b) == *digest => return Ok(Some(b)),
+            Ok(_) | Err(StorageError::Conflict(_) | StorageError::Damaged(_)) => {}
+            Err(e) => {
+                away.get_or_insert(e);
+            }
+        }
+    }
+    away.map_or(Ok(None), |e| Err(storage_problem(e)))
 }
 
 #[cfg(test)]

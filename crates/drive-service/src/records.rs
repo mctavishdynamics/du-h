@@ -154,6 +154,10 @@ pub async fn put_record(
         Some(row) => row.get::<String, _>(0),
         None => {
             let key = layout::new_record_key(&vault);
+            // Not while a deletion plan works on a batch: it looks for new
+            // snapshots before each.
+            let slot = state.vaults.slot(vault);
+            let _held = slot.lock().await;
             sqlx::query(
                 "INSERT INTO extra_records (vault_id, digest, kind, number, record_key, bytes, signer_device) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7)",

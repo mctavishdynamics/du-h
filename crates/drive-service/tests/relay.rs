@@ -140,7 +140,6 @@ fn the_service_refuses_what_the_protocol_forbids() {
             operation_id: Id::random().hex(),
             predecessor_number: n,
             predecessor_digest: d.hex(),
-            expected_versions: vec![],
             versions: vec![],
         })
         .unwrap()
@@ -522,7 +521,6 @@ fn a_change_of_thousands_of_files_is_quick() {
         operation_id: Id::random().hex(),
         predecessor_number: number,
         predecessor_digest: head.hex(),
-        expected_versions: vec![],
         versions: more.iter().map(Id::hex).collect(),
     })
     .unwrap();

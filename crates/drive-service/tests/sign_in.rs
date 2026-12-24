@@ -381,3 +381,39 @@ fn the_keys_of_the_provider_are_asked_for_again() {
     });
     assert_eq!(w.idp.asked[0].load(Ordering::SeqCst), 1);
 }
+
+/// The sign-in provider was lost: the owner has another subject there.
+#[test]
+fn an_operator_moves_the_vaults_to_a_new_account() {
+    let Some(mut w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (s, _kit, vault) = new_vault(&w);
+    let refused = reopen(&w, &s.state, "newcomer")
+        .err()
+        .expect("another account");
+    assert!(refused.message.contains("nothing matches"), "{refused}");
+    let from = query(&w, "SELECT account FROM vaults");
+    let issuer = from.strip_suffix("|owner").expect("issuer and subject");
+    let to = format!("{issuer}|newcomer");
+    for account in [&from, &to] {
+        w.sql(&format!(
+            "INSERT INTO web_sessions (digest, account, subject, last_seen) \
+             VALUES (sha256('{account}'), '{account}', 'x', now())"
+        ));
+    }
+    w.service.stop();
+    let (done, said) = service_command(&w, &["move-account", "--from", "nobody", "--to", &to]);
+    assert!(!done, "{said}");
+    let (done, said) = service_command(&w, &["move-account", "--from", &from, "--to", &to]);
+    assert!(done && said.contains(&vault.to_string()), "{said}");
+    assert_eq!(
+        query(&w, "SELECT string_agg(account, ',') FROM web_sessions"),
+        to
+    );
+    w.service.restart("");
+    let mut moved = reopen(&w, &s.state, "newcomer").unwrap();
+    add_file(&mut moved, "new.txt", b"new");
+    assert!(reopen(&w, &s.state, "owner").is_err());
+}
