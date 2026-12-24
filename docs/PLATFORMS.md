@@ -22,7 +22,9 @@ step below passed there, do not keep files with it that you have nowhere else.
 Wine is not Windows. It has no app containers, keeps access lists only roughly and does not tell of a screen
 lock. A test that passed in wine shows that the programs fit together, and not what Windows allows or refuses.
 
-WINDOW_STATE
+The window builds for Windows with the GNU tools. In wine it starts and then ends, because wine gives it no
+DirectX renderer, so nobody has seen it. For macOS it was only type-checked, without the shaders, which need the
+compiler of Xcode. Its general keys are the ones of Linux, with Control; only the text fields know Command.
 
 ## Finish it on Windows
 

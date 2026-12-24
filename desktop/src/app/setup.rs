@@ -9,6 +9,7 @@ use super::*;
 /// it said when it ended at once.
 fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, paths: &Paths, log: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
+    let session = session && cfg!(target_os = "linux");
     if program.is_absolute() && !program.exists() {
         return Err(format!("{}: there is no such file. Is the drive command installed?", program.display()));
     }
