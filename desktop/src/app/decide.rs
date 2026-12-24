@@ -43,9 +43,9 @@ impl Drive {
         cx.notify();
     }
 
-    fn ask_decision(&mut self, keep: Value, lost: Value, confirm: String, cx: &mut Context<Self>) {
+    fn ask_decision(&mut self, keep: Value, lost: Value, confirm: String, gone: String, cx: &mut Context<Self>) {
         self.fields.confirm.update(cx, |f, cx| f.set("", None, cx));
-        self.dialogs.show(Modal::Decide { keep, lost, confirm });
+        self.dialogs.show(Modal::Decide { keep, lost, confirm, gone });
         cx.notify();
     }
 
@@ -75,16 +75,27 @@ impl Drive {
                 body.push(div().child(format!("After revision {} two devices went on without each other, or somebody changed the service. Only one of these ends can be the history of the vault.", h["forkPoint"])).into_any_element());
                 "The history of this vault splits"
             }
+            "repair" => {
+                let bad = &h["bad"];
+                let who = bad["label"].as_str().map(|l| format!("; {l} wrote it")).unwrap_or_default();
+                body.push(div().child(format!("Revision {} is not one that a device of this vault may write{who}. The vault shows what was before it.", bad["revision"])).into_any_element());
+                if let Some(why) = bad["reason"].as_str() {
+                    body.push(div().text_size(em(12.)).text_color(t.text_2).child(format!("{}.", ui::sentence(why).trim_end_matches('.'))).into_any_element());
+                }
+                "This history cannot be trusted"
+            }
             // Damaged or missing records: there is no end to choose.
             _ => {
-                body.push(div().child(format!("{}.", ui::sentence(text(&self.status, "securityWarning")).trim_end_matches('.'))).into_any_element());
-                body.push(dim("Do not trust this service until you know why. Ask its operator, and keep every device that still has the files.".into()));
+                body.push(div().child(format!("{}.", ui::sentence(text(&self.status, "securityWarning")).trim_start_matches("Security warning: ").trim_end_matches('.'))).into_any_element());
                 if !self.history_failed.is_empty() {
                     body.push(dim(format!("The history could not be read: {}", self.history_failed)));
                 }
                 "This history cannot be trusted"
             }
         };
+        if !h.is_null() || !self.history_failed.is_empty() {
+            body.push(dim("Do not trust this service until you know why. Ask its operator, and keep every device that still has the files.".into()));
+        }
         if let Some(first) = body.first_mut() {
             let words = std::mem::replace(first, div().into_any_element());
             *first = div().flex().items_start().gap(em(10.)).child(div().flex_none().pt(em(2.)).child(icon("warn", tone))).child(div().flex_1().min_w(em(0.)).child(words)).into_any_element();
@@ -110,12 +121,20 @@ impl Drive {
             if c["hasLast"] == true {
                 list.push(("This computer", "Verified this one last".into()));
             }
+            let label = |d: &Value| d["label"].as_str().map_or_else(|| text(d, "device").get(..8).unwrap_or("").to_string(), str::to_string);
+            let removes: Vec<String> = c["removes"].as_array().into_iter().flatten().map(|d| label(d) + if d["owner"] == true { ", an owner device" } else { "" }).collect();
+            if !removes.is_empty() {
+                list.push(("Removes", removes.join("; ")));
+            }
+            let refused = c["refused"].as_str().map(|r| format!("{}.", ui::sentence(r).trim_end_matches('.')));
             let (keep, confirm) = (keep.clone(), text(c, "confirm").to_string());
+            let gone = c["abandon"].as_array().into_iter().flatten().map(|a| a["revision"].to_string()).collect::<Vec<_>>().join(" and ");
             let fork = text(h, "kind") == "fork";
             body.push(div().p(em(14.)).flex().flex_col().gap(em(10.)).rounded(em(6.)).border_1().border_color(t.border)
                 .child(facts(t, list))
-                .when(owner, |d| d.child(row().child(button(t, ("keep", i), if fork { "Keep this one…".to_string() } else { format!("Go on from revision {}…", keep["revision"]) }, Kind::Plain, true,
-                    cx.listener(move |this, _, _, cx| this.ask_decision(keep.clone(), Value::Null, confirm.clone(), cx))))))
+                .when_some(refused.clone(), |d, why| d.child(div().text_color(t.pending).child(format!("Not possible: {why}"))))
+                .when(owner, |d| d.child(row().child(button(t, ("keep", i), if fork { "Keep this one…".to_string() } else { format!("Go on from revision {}…", keep["revision"]) }, Kind::Plain, refused.is_none(),
+                    cx.listener(move |this, _, _, cx| this.ask_decision(keep.clone(), Value::Null, confirm.clone(), gone.clone(), cx))))))
                 .into_any_element());
         }
         if !h.is_null() && !owner {
@@ -130,8 +149,7 @@ impl Drive {
     }
 
     /// The confirmation: what is given up, and the words that say so.
-    pub(super) fn decide_dialog(&self, t: Theme, keep: &Value, confirm: &str, busy: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
-        let gone = confirm.trim_start_matches("abandon ").replace(' ', ", ");
+    pub(super) fn decide_dialog(&self, t: Theme, keep: &Value, confirm: &str, gone: &str, busy: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
         let typed = self.fields.confirm.read(cx).text().trim() == confirm;
         (format!("Go on from revision {}?", keep["revision"]), vec![
             div().child(format!("The history that ends with revision {gone} is given up. What was changed only there is no longer in the vault, on every device.")).into_any_element(),
@@ -187,7 +205,8 @@ impl Drive {
             Ok(v) => {
                 this.dialogs.close(number);
                 let confirm = format!("abandon {}", lost["revision"]);
-                this.ask_decision(v["last"].clone(), lost, confirm, cx);
+                let gone = lost["revision"].to_string();
+                this.ask_decision(v["last"].clone(), lost, confirm, gone, cx);
             }
             Err(e) => _ = this.dialogs.fail(number, ui::sentence(&e)),
         });

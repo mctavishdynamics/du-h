@@ -274,6 +274,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["to"].as_str(),
                 req["name"].as_str(),
                 req["newVersion"] == true,
+                req["keepBoth"] == true,
             ),
             "stop-playing" => {
                 daemon.stop_playing();

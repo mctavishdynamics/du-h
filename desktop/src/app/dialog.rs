@@ -33,13 +33,22 @@ impl Drive {
         }
         let from = self.list.parent_of(&picked);
         let ids: Vec<String> = picked.iter().map(|e| text(e, "id").to_string()).collect();
+        self.show_folders(ids, from, None, cx);
+    }
+
+    /// Asks for another folder for an upload whose folder is gone.
+    pub(super) fn show_place(&mut self, job: i64, name: String, cx: &mut Context<Self>) {
+        self.show_folders(Vec::new(), None, Some((job, name)), cx);
+    }
+
+    fn show_folders(&mut self, ids: Vec<String>, from: Option<String>, job: Option<(i64, String)>, cx: &mut Context<Self>) {
         self.ask(Self::view_change("folders", json!({})), cx, move |this, r, cx| {
             let all = match r {
                 Ok(v) => Folders::new(v["folders"].as_array().cloned().unwrap_or_default()),
                 Err(e) => return this.fail(&e, cx),
             };
             let top = text(&this.vault, "root").to_string();
-            let mut folders = vec![json!({"id": top, "depth": 0, "name": this.title()})];
+            let mut folders = vec![json!({"id": top, "depth": 0, "name": this.title(), "path": "/"})];
             let mut above: Vec<String> = Vec::new();
             // A folder cannot go into itself or into what it holds.
             let mut inside = None;
@@ -50,13 +59,13 @@ impl Drive {
                 inside = ids.iter().any(|i| i == text(f, "id")).then_some(depth);
                 if inside.is_none() {
                     above.truncate(depth);
-                    folders.push(json!({"id": f["id"], "depth": depth + 1, "name": f["name"], "in": above.join(" / ")}));
+                    folders.push(json!({"id": f["id"], "depth": depth + 1, "name": f["name"], "in": above.join(" / "), "path": format!("/{}{}{}", above.join("/"), if above.is_empty() { "" } else { "/" }, text(f, "name"))}));
                     above.push(text(f, "name").to_string());
                 }
             }
             let shown = (0..folders.len()).collect();
             this.fields.filter.update(cx, |f, cx| f.set("", None, cx));
-            this.dialogs.show(Modal::Move { ids, from, folders, shown });
+            this.dialogs.show(Modal::Move { ids, from, folders, shown, job });
         });
     }
 
@@ -84,8 +93,13 @@ impl Drive {
     fn move_chosen(&mut self, cx: &mut Context<Self>) {
         let Some((folder, true)) = self.chosen_folder() else { return };
         let to = text(folder, "id").to_string();
+        let path = text(folder, "path").to_string();
         let Some(o) = self.dialogs.open() else { return };
-        let Modal::Move { ids, from, .. } = &o.modal else { return };
+        let Modal::Move { ids, from, job, .. } = &o.modal else { return };
+        if let Some((job, _)) = job {
+            let request = json!({"op": "redirect", "job": job, "to": path});
+            return self.change_in(request, "The upload goes on there.", cx);
+        }
         let (ids, from, number) = (ids.clone(), from.clone(), o.number);
         self.dialogs.close(number);
         self.move_to(ids, from, to, cx);
@@ -341,7 +355,7 @@ impl Drive {
                 (if new { "New folder" } else { "Rename" }.into(), vec![self.fields.name.clone().into_any_element()],
                  vec![cancel("Cancel", cx), ok(if new { "Create" } else { "Rename" }, cx)])
             }
-            Modal::Move { ids, from, folders, shown } => {
+            Modal::Move { ids, from, folders, shown, job } => {
                 let filtered = !self.fields.filter.read(cx).text().trim().is_empty();
                 let mut rows: Vec<El> = shown.iter().enumerate().map(|(i, at)| {
                     let f = &folders[*at];
@@ -366,9 +380,9 @@ impl Drive {
                     rows.push(dim("No folder has this name."));
                 }
                 let (name, may) = self.chosen_folder().map_or((String::new(), false), |(f, may)| (text(f, "name").to_string(), may));
-                let words: SharedString = if name.is_empty() { "Move".into() } else { format!("Move to {name}").into() };
+                let words: SharedString = if job.is_some() { "Upload here".into() } else if name.is_empty() { "Move".into() } else { format!("Move to {name}").into() };
                 head.push(self.fields.filter.clone().into_any_element());
-                (format!("Move {}", ui::plural(ids.len(), "item")), rows, vec![cancel("Cancel", cx),
+                (match job { Some((_, name)) => format!("Where to put {name}?"), None => format!("Move {}", ui::plural(ids.len(), "item")) }, rows, vec![cancel("Cancel", cx),
                     ui::unless(ui::frame(t, "modal-ok", words.clone(), Kind::Primary, may, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))), may, "They are in this folder already.")
                         .child(div().max_w(em(280.)).truncate().child(words)).into_any_element()])
             }
@@ -444,16 +458,16 @@ impl Drive {
                 let gone = what["expiring"].as_array().cloned().unwrap_or_default();
                 let mut body = Vec::new();
                 if !gone.is_empty() {
-                    body.push(p(format!("{} of the trash {} past the 30 days and will be deleted for good:", ui::plural(gone.len(), "item"), if gone.len() == 1 { "is" } else { "are" })));
+                    body.push(p(format!("{} past 30 days in the trash {} for good now:", ui::plural(gone.len(), "item"), if gone.len() == 1 { "goes" } else { "go" })));
                     body.extend(gone.iter().take(8).map(|x| dim(&format!("{}, {}", text(x, "path"), ui::size(x["bytes"].as_u64().unwrap_or(0))))));
                     if gone.len() > 8 {
                         body.push(dim(&format!("and {} more", gone.len() - 8)));
                     }
                 }
-                body.push(p(format!("The storage gets back {} in {}, after a waiting period in which you can still cancel that part.", ui::size(what["bytes"].as_u64().unwrap_or(0)), ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "object"))));
-                let words = if busy { "Cleaning up…" } else if gone.is_empty() { "Free the storage" } else { "Delete for good" };
-                ("Clean up the storage?".into(), body, vec![cancel("Keep", cx), button(t, "modal-ok", words, Kind::Danger, !busy, cx.listener(|this, _, _, cx| {
-                    this.change_in(json!({"op": "gc-plan", "expireTrash": true}), "Done. The storage is freed after the waiting period.", cx)
+                body.push(p(format!("The service deletes {} that only deleted files use, at every place, after a waiting period. Until it ends you can cancel the plan here. Files that you still have are not touched.", ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "stored part"))));
+                let title = format!("Free {}?", ui::size(what["bytes"].as_u64().unwrap_or(0)));
+                (title, body, vec![cancel("Not now", cx), button(t, "modal-ok", if busy { "Planning…" } else { "Clean up" }, Kind::Danger, !busy, cx.listener(|this, _, _, cx| {
+                    this.change_in(json!({"op": "gc-plan", "expireTrash": true}), "Planned. The storage is freed after the waiting period.", cx)
                 })).into_any_element()])
             }
             Modal::Taken { ids, from, to, taken } => {
@@ -605,7 +619,7 @@ impl Drive {
                 (KitUse::Finish, _) => "Open it and finish",
                 (KitUse::Test, _) => "Test it",
             }, cx)]),
-            Modal::Decide { keep, confirm, .. } => self.decide_dialog(t, keep, confirm, busy, cx),
+            Modal::Decide { keep, confirm, gone, .. } => self.decide_dialog(t, keep, confirm, gone, busy, cx),
             Modal::LostEnd => ("Another device warns".into(), vec![
                 p("A device that saw a later end of the history shows its revision and digest. Copy both from there and paste them here.".into()),
                 self.field(t, "The end that the other device shows", &self.fields.end),

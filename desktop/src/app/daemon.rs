@@ -292,6 +292,7 @@ impl Drive {
         self.jobs_seen.clear();
         self.batches.clear();
         self.gathering.clear();
+        self.unpictured.clear();
         self.checked.clear();
         self.recovery = Value::Null;
         self.history = Value::Null;
@@ -400,7 +401,10 @@ impl Drive {
                     this.plans = r.unwrap_or(Value::Null);
                 })
             }
-            View::Settings => self.load_recovery(cx),
+            View::Settings => {
+                self.load_recovery(cx);
+                self.ask_service(cx);
+            }
             View::Recent => self.read(Reading::Search, Self::view_change("recent", json!({})), cx, |this, r, cx| {
                 if this.view != View::Recent {
                     return;

@@ -190,6 +190,14 @@ impl Drive {
         if self.runs(setup::FIRST) {
             return vec![standing(t, 2, Mark::Pending, "The vault is not in the storage yet".into(), "The service has it and stores its first revision as soon as it can. Then this window tests the kit by itself. Until then, do not rely on it.".into(), Vec::new())];
         }
+        if step == "replaced" {
+            let give = button(t, "cancel-kit", "Forget it", Kind::Primary, self.online && !self.runs("cancel-kit"), cx.listener(|this, _, _, cx| {
+                this.new_kit = None;
+                this.change("cancel-kit", json!({"op": "recovery-key-cancel"}), "It is forgotten. Delete its file; the newer kit is the one that counts.", cx);
+            }));
+            return vec![standing(t, 2, Mark::Pending, "The kit that was begun here is void".into(), "Another owner device replaced the recovery key meanwhile. The kit from there opens the vault, and the file that was saved here opens nothing.".into(),
+                vec![ui::unless(give, self.online, AWAY).into_any_element()])];
+        }
         let calm = |on: bool| if on { Kind::Primary } else { Kind::Plain };
         if finishing || matches!(step, "test" | "cover") {
             let (title, words) = if finishing {

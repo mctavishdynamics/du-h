@@ -217,6 +217,8 @@ pub struct Drive {
     searching: bool,
     search_failed: String,
     pictures: Pictures<Arc<Image>>,
+    /// Why some have none, which waiting does not change.
+    unpictured: HashMap<String, String>,
     grid: bool,
     panel: bool,
     unfolded: HashSet<String>,
@@ -461,6 +463,7 @@ impl Drive {
             searching: false,
             search_failed: String::new(),
             pictures: Pictures::new(),
+            unpictured: HashMap::new(),
             grid: kept.grid,
             panel: kept.panel,
             unfolded: HashSet::new(),
@@ -692,6 +695,15 @@ impl Drive {
             return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
                 .child(icon("warn", t.failure)).child(div().flex_1().min_w(em(0.)).child(words))
                 .child(button(t, "restart-daemon", if starting { "Restarting…" } else { "Restart" }, Kind::Plain, !starting, cx.listener(|this, _, _, cx| this.start_daemon(true, cx)))).into_any_element());
+        }
+        if self.status["denied"] == true {
+            let words = "The service refuses this computer: an owner may have removed it. To use it again, set this vault aside and join anew.";
+            return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
+                .child(icon("warn", t.failure)).child(div().flex_1().min_w(em(0.)).child(words))
+                .child(button(t, "denied", "Set it aside…", Kind::Plain, true, cx.listener(|this, _, _, cx| {
+                    this.dialogs.show(Modal::Leave { to: None });
+                    cx.notify();
+                }))).into_any_element());
         }
         if self.link.is_silent() {
             let words = "Connecting again to the background service of this computer.";

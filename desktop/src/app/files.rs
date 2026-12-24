@@ -150,11 +150,18 @@ impl Drive {
     pub(super) fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         while let Some(job) = self.pictures.next() {
             let ticket = self.requests.ticket(None);
-            let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| r.ok().and_then(picture));
+            let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| match r {
+                Ok(v) if v["state"] == "none" => (None, Some(text(&v, "reason").to_string())),
+                r => (r.ok().and_then(picture), None),
+            });
             cx.spawn(async move |this, cx| {
-                let picture = answer.await.ok().flatten();
+                let (picture, why) = answer.await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if this.requests.accept(ticket) {
+                        match why {
+                            Some(why) => _ = this.unpictured.insert(job.id.clone(), why),
+                            None => _ = this.unpictured.remove(&job.id),
+                        }
                         this.pictures.answer(&job.id, picture, Instant::now());
                         this.fetch_pictures(cx);
                         cx.notify();
@@ -164,6 +171,42 @@ impl Drive {
             })
             .detach();
         }
+    }
+
+    /// Why no picture is there.
+    fn no_picture(&self, e: &Value, role: &str) -> String {
+        if e["media"].is_null() {
+            let pdf = text(e, "name").to_lowercase().ends_with(".pdf");
+            return if pdf { "The pages of a PDF show in the browser, or here in a read-only copy." } else { "This kind of file has no preview." }.into();
+        }
+        match self.unpictured.get(&pictures::name(&key(e), role)) {
+            Some(why) => format!("There is no preview: {}. The file itself is not affected.", why.trim_end_matches('.')),
+            None => "Preview pending: waiting for a device that can make it. The file itself is complete.".into(),
+        }
+    }
+
+    /// Asks for the previews of a file, or of all that a folder holds.
+    pub(super) fn make_previews(&mut self, path: String, cx: &mut Context<Self>) {
+        self.running.insert("make-previews".into());
+        self.ask(json!({"op": "make-previews", "path": path}), cx, |this, r, cx| {
+            this.running.remove("make-previews");
+            let v = match r {
+                Ok(v) => v,
+                Err(e) => return this.fail(&e, cx),
+            };
+            let n = |key: &str| v[key].as_u64().unwrap_or(0) as usize;
+            let mut words = match (n("videos") + n("pictures"), n("waiting")) {
+                (0, _) => "There is nothing here that has a preview.".to_string(),
+                (_, 0) => "Every preview is made.".into(),
+                (_, left) => format!("{} being made.", ui::are(left, "preview")),
+            };
+            if n("failed") > 0 {
+                words = format!("{} could not be made.{}", ui::plural(n("failed"), "preview"), if n("waiting") > 0 { format!(" {words}") } else { String::new() });
+            }
+            this.pictures.again(Instant::now());
+            this.say(words, cx);
+        });
+        cx.notify();
     }
 
     fn picture_of(&self, e: &Value, role: &str) -> Option<Arc<Image>> {
@@ -627,7 +670,8 @@ impl Drive {
                 let flags = self.evidence(&e);
                 let f = self.list.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.list.path_of(&e);
-                let whole = path.clone();
+                let (whole, of) = (path.clone(), path.clone());
+                let makes = !e["media"].is_null() && !self.unpictured.contains_key(&pictures::name(&key(&e), role)) && self.can_write();
                 let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
                 let reading = self.runs(&format!("verify-{}", text(&e, "id")));
                 let write = self.can_write() && e["saving"] != true;
@@ -635,7 +679,9 @@ impl Drive {
                 body = body
                     .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                        None => div().p(em(16.)).text_color(t.text_2).child(if e["media"].is_null() { "This kind of file has no preview." } else { "Preview pending. The file itself is complete." }).into_any_element(),
+                        None => div().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2).child(self.no_picture(&e, role))
+                            .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
+                            .into_any_element(),
                     }))
                     .child(row()
                         .child(ui::unless(button(t, "side-open", "Open a read-only copy", if video { Kind::Plain } else { Kind::Primary }, self.online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), self.online, AWAY))

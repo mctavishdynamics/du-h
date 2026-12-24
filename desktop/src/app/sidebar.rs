@@ -52,6 +52,11 @@ impl Drive {
             .child(item("nav-transfers", "transfers", "Transfers", View::Transfers, count, cx))
             .child(item("nav-trash", "trash", "Trash", View::Trash, String::new(), cx))
             .child(div().flex_1().min_h(em(12.)))
+            .when_some(storage::filled(&self.coverage).filter(|p| *p >= storage::TIGHT), |d, part| {
+                let words = format!("{} % of the space used", (part * 100.).floor());
+                d.child(nav(t, "tight", words.clone(), false).text_color(t.pending).on_click(cx.listener(|this, _, _, cx| this.go(View::Storage, cx)))
+                    .child(icon("warn", t.pending)).child(words))
+            })
             .child(item("nav-storage", "storage", "Storage and copies", View::Storage, String::new(), cx))
             .child(item("nav-devices", "devices", "Devices", View::Devices, waits, cx))
             .child(item("nav-settings", "settings", "Settings", View::Settings, String::new(), cx))
@@ -69,6 +74,7 @@ impl Drive {
         match text(&self.recovery, "step") {
             "test" => return Some("New kit not opened"),
             "cover" => return Some("New kit not finished"),
+            "replaced" => return Some("New kit is void"),
             _ => {}
         }
         match text(&self.vault, "recovery") {

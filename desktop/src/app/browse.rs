@@ -24,6 +24,7 @@ pub(super) enum Act {
     Trash,
     UploadFiles,
     UploadFolder,
+    MakePreviews,
 }
 
 pub(super) struct Menu {
@@ -155,6 +156,9 @@ impl Drive {
             if picked.len() == 1 {
                 items.push((Act::Rename, SharedString::from("Rename")));
             }
+            if matches!(&picked[..], [e] if is_folder(e)) {
+                items.push((Act::MakePreviews, SharedString::from("Make missing previews")));
+            }
             items.extend([(Act::Move, "Move to a folder".into()), (Act::Trash, "Move to trash".into())]);
         }
         self.open_menu(at, items, window, cx);
@@ -220,6 +224,7 @@ impl Drive {
             Act::Sort(by) => self.sort_by(by, cx),
             Act::Transfer => self.go(View::Transfers, cx),
             Act::CopyPath => self.copy_paths(cx),
+            Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },
             Act::Preview | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
                 let Some(e) = one else { return };
                 match act {

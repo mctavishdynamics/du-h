@@ -217,6 +217,21 @@ impl Drive {
         Box::new(cx.listener(move |this, _, _, cx| this.on_job(what, Some(id), cx)))
     }
 
+    /// Gives a waiting upload another place or rule; it goes on with the
+    /// parts that are there already.
+    fn redirect(id: i64, how: Value, cx: &mut Context<Self>) -> Handler {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            let mut request = how.clone();
+            request["op"] = json!("redirect");
+            request["job"] = json!(id);
+            this.ask(request, cx, |this, r, cx| {
+                if let Err(e) = r {
+                    this.fail(&e, cx)
+                }
+            })
+        }))
+    }
+
     fn prioritize(id: i64, to: i64, cx: &mut Context<Self>) -> Handler {
         Box::new(cx.listener(move |this, _, _, cx| {
             this.ask(json!({"op": "priority", "job": id, "priority": to}), cx, |this, r, cx| {
@@ -315,6 +330,8 @@ impl Drive {
             note = format!("In {}", folder.display());
         }
         let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
+        let wanted = name.clone();
+        let (clash, homeless) = (upload && s == "blocked" && reason.starts_with("name collision"), upload && s == "blocked" && is_homeless(reason));
         let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
@@ -330,7 +347,7 @@ impl Drive {
             })
             .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
             .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
-            .child(div().flex_none().when(!slim, |d| d.w(em(150.))).flex().items_center().justify_end().gap(em(4.))
+            .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))
                 .when(open && self.jobs.len() > 1, |d| {
                     let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
                     d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(em(6.))))
@@ -338,7 +355,11 @@ impl Drive {
                 })
                 .when(open && moves(j), |d| d.child(icon_button(t, ("pause", n), "pause", format!("Pause {name}"), op("pause", cx))))
                 .when(s == "paused", |d| d.child(icon_button(t, ("resume", n), "play", format!("Resume {name}"), op("resume", cx))))
-                .when(s == "blocked", |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
+                .when(clash, |d| d
+                    .child(button(t, ("job-version", n), "New version", Kind::Plain, true, Self::redirect(id, json!({"newVersion": true}), cx)))
+                    .child(button(t, ("job-both", n), "Keep both", Kind::Plain, true, Self::redirect(id, json!({"keepBoth": true}), cx))))
+                .when(homeless, |d| d.child(button(t, ("job-place", n), "Choose a folder", Kind::Plain, self.can_write(), cx.listener(move |this, _, _, cx| this.show_place(id, wanted.clone(), cx)))))
+                .when(s == "blocked" && !clash && !homeless, |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
                 .when(s == "failed", |d| d.child(button(t, ("restart", n), "Try again", Kind::Plain, true, op("restart", cx))))
                 .when_some(arrived, |d, at| d.child(icon_button(t, ("show", n), "folder", format!("Show {name} in its folder"), cx.listener(move |this, _, _, cx| this.show_in_folder(at.clone(), cx)))))
                 .when(open, |d| d.child(icon_button(t, ("cancel", n), "close", format!("Cancel {name}"), op("cancel", cx))))
@@ -351,6 +372,11 @@ impl Drive {
 pub(super) fn megabytes(n: u64) -> String {
     let t = format!("{:.3}", n as f64 / 1e6);
     t.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The folder of an upload is gone.
+fn is_homeless(reason: &str) -> bool {
+    reason.starts_with("missing destination") || reason.contains("no longer in the vault")
 }
 
 #[cfg(test)]

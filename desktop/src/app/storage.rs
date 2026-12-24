@@ -38,12 +38,14 @@ impl Drive {
         } else {
             let (mark, title, words) = copies(&targets);
             body.push(standing(t, 4, mark, title, words, vec![]));
+            body.extend(self.space(t));
             body.push(section("Where the vault is stored").into_any_element());
         }
         for x in &targets {
             let lag = x["lag"].as_u64().unwrap_or(0) as usize;
             let role = match text(x, "role") { "primary" => "main copy", "root" => "recovery root", _ => "second copy" };
-            let mut note = if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind", ui::plural(lag, "revision")) };
+            let kind = match text(x, "kind") { "server-local" => ", on the server", "s3" => ", S3 storage", _ => "" };
+            let mut note = if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
             if let Some(e) = x["lastError"].as_str() {
                 note += &format!(". {e}");
             }
@@ -60,8 +62,18 @@ impl Drive {
                     (n, _) => format!("{} missing or damaged, and no copy has them", ui::plural(n, "object")),
                 };
             }
-            let bad = lost > 0 || !x["failingSince"].is_null();
-            body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
+            if let Some(n) = x["missing"].as_u64().filter(|n| *n > 0) {
+                note += &format!(". Lacks {} that no other place can give", ui::plural(n as usize, "object"));
+            }
+            if let Some(free) = x["space"]["freeBytes"].as_u64() {
+                note += &format!(". {} of {} free on it", ui::size(free), ui::size(x["space"]["totalBytes"].as_u64().unwrap_or(0)));
+            }
+            let bad = lost > 0 || !x["failingSince"].is_null() || x["missing"].as_u64().unwrap_or(0) > 0;
+            body.push(line(t).child(two(t, format!("{} ({role}{kind})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
+        }
+        if let Some((bad, words)) = backup(&self.coverage["databaseBackup"]) {
+            let id = map::spot(div().id("backup"), "backup", words.clone());
+            body.push(id.role(Role::Label).aria_label(words.clone()).text_size(em(12.)).text_color(if bad { t.pending } else { t.text_2 }).child(words).into_any_element());
         }
         body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Your own read paths", 13.)))
             .child(button(t, "check", if self.runs("access") { "Checking…" } else { "Check now" }, Kind::Plain, !self.runs("access") && !self.access.is_empty(), cx.listener(|this, _, _, cx| this.check_access(None, cx))))
@@ -87,8 +99,8 @@ impl Drive {
                 .into_any_element());
         }
         if self.owner() {
-            body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Deletion plans", 13.)))
-                .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.runs("plan"), cx.listener(|this, _, _, cx| {
+            body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Cleanup", 13.)))
+                .child(button(t, "plan", "Clean up", Kind::Plain, self.online && !self.runs("plan"), cx.listener(|this, _, _, cx| {
                     this.running.insert("plan".into());
                     cx.notify();
                     // First what it would delete, which changes nothing.
@@ -96,21 +108,21 @@ impl Drive {
                         this.running.remove("plan");
                         match r {
                             Ok(v) if v["preview"] != true => this.fail("this computer runs an older daemon; restart it first", cx),
-                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to delete.", cx),
+                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to free.", cx),
                             Ok(v) => this.dialogs.show(Modal::Cleanup(v)),
                             Err(e) => this.fail(&e, cx),
                         }
                         cx.notify();
                     });
                 }))).into_any_element());
-            body.push(div().text_color(t.text_2).child("A cleanup deletes what was in the trash for 30 days for good, and frees its storage after a waiting period.").into_any_element());
+            body.push(div().text_color(t.text_2).child("What you delete for good leaves the storage with a cleanup, after a waiting period. What was in the trash for 30 days goes with it.").into_any_element());
             if let Some(at) = self.plans["automatic"]["at"].as_i64() {
                 body.push(div().text_color(t.text_2).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
             }
             if let Some(why) = &self.unread {
                 body.push(div().child(why.clone()).into_any_element());
-            } else if self.plans["plans"].as_array().is_none_or(|p| p.is_empty()) {
-                body.push(div().child("Nothing is planned for deletion.").into_any_element());
+            } else if !self.plans["halted"].is_null() || self.plans["plans"].as_array().is_some_and(|p| !p.is_empty()) {
+                body.push(section("Planned deletions").into_any_element());
             }
             if let Some(h) = self.plans["halted"].as_str() {
                 body.push(div().text_color(t.pending).child(ui::sentence(h)).into_any_element());
@@ -129,23 +141,70 @@ impl Drive {
     }
 }
 
+/// The backup of the database of the service, in one line, and whether it
+/// needs somebody.
+fn backup(b: &Value) -> Option<(bool, String)> {
+    let safe = "Without it no file is lost, but a repair of the service takes longer.";
+    let at = |key: &str| b[key].as_i64().map(ui::when);
+    if let Some(why) = b["testProblem"].as_str() {
+        return Some((true, format!("Database backup: the last restore test failed ({why}). {safe}")));
+    }
+    Some(match b["state"].as_str()? {
+        "good" => (false, format!("Database backup: works, last {}{}.", at("at").unwrap_or("today".into()), at("testedAt").map(|w| format!("; a restore was tested {w}")).unwrap_or_default())),
+        "late" => (true, format!("Database backup: late{}. Its operator should look at the backup. {safe}", at("at").map(|w| format!(", the last one is from {w}")).unwrap_or_default())),
+        "off" => (true, format!("Database backup: off. The operator turns it on in the deployment. {safe}")),
+        _ => (false, format!("Database backup: not known; the service heard of none. {safe}")),
+    })
+}
+
+/// What the vault takes of its quota: used, held for uploads that are not
+/// finished, and all of it. Each file counts once, not once for each copy.
+pub(super) fn usage(coverage: &Value) -> Option<(u64, u64, u64)> {
+    let of = |key: &str| coverage["usage"][key].as_u64();
+    Some((of("usedBytes")?, of("reservedBytes").unwrap_or(0), of("quotaBytes").filter(|q| *q > 0)?))
+}
+
+/// The part of the space that is taken.
+pub(super) fn filled(coverage: &Value) -> Option<f64> {
+    usage(coverage).map(|(used, held, all)| ((used + held) as f64 / all as f64).min(1.))
+}
+
+impl Drive {
+    fn space(&self, t: Theme) -> Vec<El> {
+        let (Some((used, held, all)), Some(part)) = (usage(&self.coverage), filled(&self.coverage)) else { return Vec::new() };
+        let words = format!("{} of {} used", ui::size(used), ui::size(all));
+        let held_words = if held > 0 { format!(", {} held for uploads that are not finished", ui::size(held)) } else { String::new() };
+        vec![section("Space").into_any_element(), div().flex().flex_col().gap(em(6.))
+            .child(map::spot(div().id("space"), "space", words.clone()).role(Role::Meter).aria_label("Space used").aria_value(words.clone()).aria_numeric_value((part * 100.).round()).aria_min_numeric_value(0.).aria_max_numeric_value(100.)
+                .flex().flex_col().gap(em(6.)).child(words)
+                .child(div().w_full().max_w(em(420.)).h(em(6.)).rounded(em(3.)).bg(t.press())
+                    .child(div().h_full().min_w(em(3.)).rounded(em(3.)).bg(if part >= TIGHT { t.pending } else { t.accent }).w(gpui::relative(part as f32)))))
+            .child(div().text_size(em(12.)).text_color(t.text_2).child(format!("{} free{held_words}. Second copies do not count.", ui::size(all.saturating_sub(used + held))))).into_any_element()]
+    }
+}
+
+/// From here on the sidebar says it too.
+pub(super) const TIGHT: f64 = 0.8;
+
 /// What the owner has to know first about the copies: a problem before a
 /// count, and the count is what the service says.
 fn copies(all: &[Value]) -> (Mark, String, String) {
     let lag = |x: &Value| x["lag"].as_u64().unwrap_or(0);
-    let lost = |x: &&Value| x["check"]["lost"].as_u64().unwrap_or(0) > 0;
+    let lost = |x: &&Value| x["check"]["lost"].as_u64().unwrap_or(0) > 0 || x["missing"].as_u64().unwrap_or(0) > 0;
     let away = |x: &&Value| !x["failingSince"].is_null() || !x["lastError"].is_null();
     if let Some(x) = all.iter().find(lost) {
         return (Mark::Failed, format!("{} misses data that no copy has", text(x, "targetId")), "Keep every device that still has the files. The details are below.".into());
     }
     if let Some(x) = all.iter().find(away) {
-        return (Mark::Failed, format!("{} cannot be reached", text(x, "targetId")), "Copying goes on by itself when it answers.".into());
+        let full = all.iter().filter(|x| lag(x) == 0 && !away(x) && !lost(x)).count();
+        let others = if full > 0 { format!("{} everything. ", if full == 1 { "1 other place holds".into() } else { format!("{full} other places hold") }) } else { String::new() };
+        return (Mark::Failed, format!("{} cannot be reached", text(x, "targetId")), format!("{others}Copying goes on by itself when it answers."));
     }
     if all.len() == 1 {
         return (Mark::Pending, "There is only one copy".into(), "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.".into());
     }
     if let Some(x) = all.iter().find(|x| lag(x) > 0) {
-        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} still to be copied.", ui::plural(lag(x) as usize, "revision")));
+        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} and {} are still to be copied.", ui::plural(lag(x) as usize, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
 }

@@ -884,6 +884,7 @@ impl Daemon {
         to: Option<&str>,
         name: Option<&str>,
         new_version: bool,
+        keep_both: bool,
     ) -> Result<Value, String> {
         let job = self.find_job(id)?;
         if job.state != "blocked" {
@@ -892,7 +893,7 @@ impl Daemon {
                 job.state
             ));
         }
-        if to.is_none() && name.is_none() && !new_version {
+        if to.is_none() && name.is_none() && !new_version && !keep_both {
             return Err("name another folder or name, or make it a new version".into());
         }
         let old = self.meta(&job).map_err(|_| crate::held::LOCKED)?;
@@ -911,6 +912,19 @@ impl Daemon {
             if let Some(to) = to {
                 meta.folder = Some(s.resolve(to).map_err(|e| e.message)?.hex());
                 meta.dest = to.into();
+            }
+            if keep_both {
+                let folder = match &meta.folder {
+                    Some(id) => Id::parse_hex(id).map_err(|e| e.message)?,
+                    None => s.resolve(&meta.dest).map_err(|e| e.message)?,
+                };
+                let taken: HashSet<String> = drive_client::view::siblings(&s, folder)
+                    .into_iter()
+                    .map(|x| x.0)
+                    .collect();
+                if taken.contains(&drive_archive::names::collision_key(&meta.name)) {
+                    meta.name = drive_client::view::numbered(&meta.name, &taken);
+                }
             }
             destination(&s, &meta).map_err(|e| match e {
                 Stop::Blocked(why) | Stop::Failed(why) | Stop::Network(why) => why,

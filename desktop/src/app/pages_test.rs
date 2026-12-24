@@ -643,8 +643,8 @@ fn a_history_that_splits_shows_nothing_but_the_decision(cx: &mut TestAppContext)
     let fake = Fake::start(move |r| match text(r, "op") {
         "status" => Ok(json!({"vault": "v", "locked": false, "online": true, "head": 5, "securityWarning": if now.load(Ordering::SeqCst) == 1 { Value::Null } else { json!("the history forks") }})),
         "history" => Ok(json!({"kind": "fork", "owner": true, "forkPoint": 3, "last": {"revision": 4, "digest": b}, "choices": [
-            {"keep": {"revision": 5, "digest": a}, "abandon": [4], "confirm": "abandon 4", "hasLast": false, "revisions": [{"revision": 5, "device": "0011223344", "createdAt": 1, "names": ["x.txt"]}]},
-            {"keep": {"revision": 4, "digest": b}, "abandon": [5], "confirm": "abandon 5", "hasLast": true, "revisions": []}]})),
+            {"keep": {"revision": 5, "digest": a}, "abandon": [{"revision": 4, "digest": "x"}], "confirm": "abandon 4", "hasLast": false, "revisions": [{"revision": 5, "device": "0011223344", "createdAt": 1, "names": ["x.txt"]}]},
+            {"keep": {"revision": 4, "digest": b}, "abandon": [{"revision": 5, "digest": "x"}], "confirm": "abandon 5", "hasLast": true, "revisions": []}]})),
         "history-resolve" => {
             now.store(1, Ordering::SeqCst);
             Ok(json!({}))
@@ -1030,4 +1030,137 @@ fn everything_grows_with_the_text(cx: &mut TestAppContext) {
     assert_eq!(read(&fake.paths.state).shape.zoom, 200);
     cx.simulate_keystrokes("ctrl-0");
     assert_eq!(spot("row-1", cx).at, first);
+}
+
+#[gpui::test]
+fn a_repair_says_who_loses_what_and_why_a_way_is_closed(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "status" => Ok(json!({"vault": "v", "locked": false, "online": true, "head": 5, "securityWarning": "security warning: revision 5 cannot be applied"})),
+        "history" => Ok(json!({"kind": "repair", "owner": true, "last": {"revision": 4, "digest": "b"}, "bad": {"revision": 5, "digest": "c", "device": "00", "label": "Old laptop", "reason": "the device may not write"}, "choices": [
+            {"keep": {"revision": 4, "digest": "b"}, "abandon": [{"revision": 5, "digest": "c"}, {"revision": 6, "digest": "d"}], "confirm": "abandon 5 6", "hasLast": true, "revisions": [], "removes": [{"device": "00", "owner": true, "label": "Old laptop"}]},
+            {"keep": {"revision": 3, "digest": "a"}, "abandon": [], "confirm": "abandon 4", "revisions": [], "removes": [], "refused": "this device would lose its right"}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the choices", &drive, cx, |d| d.history["choices"].is_array());
+    assert_eq!(spots("This history cannot be trusted", cx).len(), 1);
+    // The way that is refused opens nothing.
+    press("keep-1", cx);
+    drive.read_with(cx, |d, _| assert!(!d.dialogs.is_open()));
+    press("keep-0", cx);
+    drive.read_with(cx, |d, _| {
+        let Modal::Decide { gone, .. } = &d.dialogs.open().unwrap().modal else { panic!() };
+        assert_eq!(gone, "5 and 6");
+    });
+}
+
+#[gpui::test]
+fn an_upload_without_its_folder_gets_another(cx: &mut TestAppContext) {
+    let mut lost = job(1, "a.jpg", "upload", "blocked");
+    lost["reason"] = json!("missing destination: /Gone");
+    let mut taken = job(2, "b.jpg", "upload", "blocked");
+    taken["reason"] = json!("name collision: b.jpg is there already");
+    let jobs = Arc::new(std::sync::Mutex::new(vec![lost, taken]));
+    let fake = Fake::start(with_jobs(jobs));
+    let (drive, cx) = fake.open(cx);
+    until("the jobs", &drive, cx, |d| d.can_write() && !d.folders.path("dir").is_empty() && !d.jobs.is_empty());
+    press("nav-transfers", cx);
+    assert!(spots("retry-1", cx).is_empty() && spots("retry-2", cx).is_empty());
+    press("job-place-1", cx);
+    until("the folders", &drive, cx, |d| d.dialogs.is_open());
+    cx.simulate_input("dir");
+    assert_eq!(spot("modal-ok", cx).label, "Upload here");
+    press("modal-ok", cx);
+    until("the other place", &drive, cx, |_| asks(&fake, "redirect").len() == 1);
+    press("job-both-2", cx);
+    until("both", &drive, cx, |_| asks(&fake, "redirect").len() == 2);
+    press("job-version-2", cx);
+    until("the version", &drive, cx, |_| asks(&fake, "redirect").len() == 3);
+    let r = asks(&fake, "redirect");
+    assert_eq!((&r[0]["job"], &r[0]["to"]), (&json!(1), &json!("/dir")));
+    assert_eq!((&r[1]["job"], &r[1]["keepBoth"], &r[2]["newVersion"]), (&json!(2), &json!(true), &json!(true)));
+}
+
+#[gpui::test]
+fn the_space_and_the_backup_show(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "coverage" => Ok(json!({"targets": [{"targetId": "main", "role": "primary", "kind": "s3", "lag": 0, "covered": 3}],
+            "usage": {"usedBytes": 8 << 20, "reservedBytes": 1 << 20, "quotaBytes": 10 << 20}, "databaseBackup": {"state": "off"}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the space", &drive, cx, |d| !d.coverage.is_null());
+    assert_eq!(spot("tight", cx).label, "90 % of the space used");
+    press("tight", cx);
+    assert_eq!(spot("space", cx).label, "8.0 MiB of 10.0 MiB used");
+    assert!(spot("backup", cx).label.starts_with("Database backup: off."));
+}
+
+#[gpui::test]
+fn an_owner_sends_the_keys_again(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "devices" => Ok(json!({"devices": [
+            {"device": "aa", "label": "Old phone", "state": "revoked", "capabilities": "read"},
+            {"device": "bb", "label": "Desk", "state": "current", "thisDevice": true, "capabilities": "read,contribute,manage"}]})),
+        "send-keys" => Ok(json!({"sent": 2})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the devices", &drive, cx, |d| d.devices.len() == 2);
+    assert!(spot("Removed", cx).at.origin.y > spot("send-keys", cx).at.origin.y);
+    press("send-keys", cx);
+    until("the keys", &drive, cx, |d| says(d, "The keys went to 2 devices."));
+}
+
+#[gpui::test]
+fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        (_, "folder") => Ok(json!({"id": "top", "path": [], "entries": [
+            {"id": "a.jpg", "name": "a.jpg", "kind": "file", "version": "v", "revision": 1, "media": "image"},
+            {"id": "b.jpg", "name": "b.jpg", "kind": "file", "version": "w", "revision": 1, "media": "image"},
+            {"id": "c.jpg", "name": "c.jpg", "kind": "file", "version": "x", "revision": 1, "media": "image"}]})),
+        ("preview-data", _) if r["path"] == "/a.jpg" => Ok(json!({"state": "none", "reason": "the picture is damaged"})),
+        ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
+        ("make-previews", _) => Ok(json!({"videos": 0, "pictures": 1, "asked": 1, "ready": 0, "waiting": 1, "failed": 0})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("row-0", cx);
+    cx.simulate_keystrokes("space");
+    until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview") || d.unpictured.len() == 2);
+    assert!(spots("make-previews", cx).is_empty());
+    press("row-1", cx);
+    press("make-previews", cx);
+    until("the request", &drive, cx, |d| says(d, "1 preview is being made."));
+    assert_eq!(asks(&fake, "make-previews")[0]["path"], "/b.jpg");
+}
+
+#[gpui::test]
+fn a_kit_that_another_device_overtook_is_forgotten(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "recovery-key" => Ok(json!({"step": "replaced", "covered": 1, "outstanding": 0})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    until("the step", &drive, cx, |d| d.recovery["step"] == "replaced");
+    press("cancel-kit", cx);
+    until("the end", &drive, cx, |_| asks(&fake, "recovery-key-cancel").len() == 1);
+}
+
+#[gpui::test]
+fn a_removed_computer_says_so(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "status" => Ok(json!({"vault": "v", "locked": false, "online": false, "denied": true, "head": 1, "account": {"signedIn": true}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3);
+    press("denied", cx);
+    drive.read_with(cx, |d, _| assert!(matches!(d.dialogs.open().unwrap().modal, Modal::Leave { to: None })));
 }

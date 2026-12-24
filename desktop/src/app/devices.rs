@@ -9,6 +9,23 @@ impl Drive {
         self.vault["ownerDevices"] == 1
     }
 
+    /// Hands every device the keys that it may have, for one that missed
+    /// some of them.
+    fn send_keys(&mut self, cx: &mut Context<Self>) {
+        self.running.insert("send-keys".into());
+        self.ask(json!({"op": "send-keys"}), cx, |this, r, cx| {
+            this.running.remove("send-keys");
+            match r {
+                Ok(v) => match v["sent"].as_u64().unwrap_or(0) as usize {
+                    0 => this.say("No other device needs keys.", cx),
+                    n => this.say(format!("The keys went to {}.", ui::plural(n, "device")), cx),
+                },
+                Err(e) => this.fail(&e, cx),
+            }
+        });
+        cx.notify();
+    }
+
     /// Asks an owner device to make this computer an owner device too.
     fn ask_to_own(&mut self, cx: &mut Context<Self>) {
         self.running.insert("ask-owner".into());
@@ -121,17 +138,26 @@ impl Drive {
         if let Some(why) = &self.unread {
             body.push(div().text_color(t.text_2).child(why.clone()).into_any_element());
         }
-        for (i, d) in self.devices.iter().enumerate() {
+        // Those that are gone stand apart, and last.
+        let (here, gone): (Vec<_>, Vec<_>) = self.devices.iter().enumerate().partition(|(_, d)| text(d, "state") == "current");
+        let first_gone = gone.first().map(|x| x.0);
+        for (i, d) in here.into_iter().chain(gone) {
+            if first_gone == Some(i) {
+                body.push(section("Removed").into_any_element());
+            }
             let me = d["thisDevice"] == true;
             let current = text(d, "state") == "current";
             let id = text(d, "device").to_string();
             let label = name_of(d);
             let seen = d["lastSeen"].as_i64().map_or("never".into(), ui::when);
             let shown = if me { format!("{label} (this computer)") } else { label.clone() };
+            let owns = text(d, "capabilities").split(',').any(|c| c == "manage");
             let caps: Vec<String> = text(d, "capabilities").split(',').map(str::to_string).collect();
-            let may = if caps.iter().any(|c| c == "manage") { "Owns the vault".to_string() } else { format!("Can {}", can(&caps)) };
+            let may = if owns { "Owns the vault".to_string() } else { format!("Can {}", can(&caps)) };
             body.push(line(t)
                 .child(two(t, shown, if current { format!("{may}. Last seen {seen}") } else { "Removed".into() }))
+                .when(current && me && owns && self.owner(), |x| x.child(ui::unless(button(t, "send-keys", if self.runs("send-keys") { "Sending…" } else { "Send the keys again" }, Kind::Plain, self.online && !self.runs("send-keys"), cx.listener(|this, _, _, cx| this.send_keys(cx))), self.online, AWAY)
+                    .tooltip(ui::tip("For a device that says it cannot open some files."))))
                 .when(current && !me && self.owner(), |x| x.child(ui::unless(button(t, ("revoke", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     this.dialogs.show(Modal::Revoke { device: id.clone(), label: label.clone() });
                     cx.notify();
