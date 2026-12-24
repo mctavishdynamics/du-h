@@ -347,7 +347,7 @@ pub async fn renew_lease(
 
 /// Checks and stores one sidecar of `who`; returns its digest.
 async fn store_sidecar(
-    state: &AppState,
+    state: &SharedState,
     index: &VaultIndex,
     who: &Authorized,
     vault: Id,
@@ -429,13 +429,34 @@ async fn store_sidecar(
         .with(serde_json::to_value(usage).unwrap_or_default()));
     }
     crate::quotas::preview_fits(state, 0, record.len() as u64).await?;
+    // It goes on when the client goes away in the middle: a record that is
+    // written and not noted would stay for good, also after a purge.
+    let (state, device) = (state.clone(), who.device);
+    let (record, job) = (Bytes::copy_from_slice(record), job.map(|(j, _)| j));
+    tokio::spawn(async move { keep_sidecar(&state, device, vault, &opened, record, job).await })
+        .await
+        .map_err(|e| Problem::internal(format!("the task of a sidecar: {e}")))??;
+    Ok(digest)
+}
+
+/// Writes a checked sidecar and notes it.
+async fn keep_sidecar(
+    state: &AppState,
+    device: Id,
+    vault: Id,
+    opened: &drive_archive::model::OpenedSidecar,
+    record: Bytes,
+    job: Option<Id>,
+) -> Result<()> {
+    let (s, digest) = (&opened.sidecar, opened.digest);
+    let length = record.len() as u64;
     let key = layout::new_sidecar_key(&vault, &s.source_version);
     let target = state.primary();
     target
-        .write_new(&key, Bytes::from(record.to_vec()))
+        .write_new(&key, record)
         .await
         .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?;
-    if !verify_read_back(target.as_ref(), &key, record.len() as u64, &digest)
+    if !verify_read_back(target.as_ref(), &key, length, &digest)
         .await
         .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
     {
@@ -451,34 +472,27 @@ async fn store_sidecar(
     )
     .bind(vault.0.as_slice())
     .bind(digest.0.as_slice())
-    .bind(job.map(|(j, _)| j.0.to_vec()))
+    .bind(job.map(|j| j.0.to_vec()))
     .bind(s.source_version.0.as_slice())
     .bind(&key)
-    .bind(who.device.0.as_slice())
+    .bind(device.0.as_slice())
     .bind(opened.signer_key.as_slice())
     .bind(&s.role)
-    .bind(record.len() as i64)
+    .bind(length as i64)
     .execute(&state.db)
     .await?
     .rows_affected();
     if kept == 1 {
-        crate::replicate::record(
-            state,
-            target.target_id(),
-            vault,
-            &key,
-            record.len() as u64,
-            &digest,
-        )
-        .await
-        .map_err(Problem::internal)?;
+        crate::replicate::record(state, target.target_id(), vault, &key, length, &digest)
+            .await
+            .map_err(Problem::internal)?;
     } else {
         // The same request at the same time was faster.
         if let Err(e) = target.delete_exact_replica(&key, None).await {
             tracing::warn!("a second copy of a preview stays at {key}: {e}");
         }
     }
-    Ok(digest)
+    Ok(())
 }
 
 pub async fn submit_result(

@@ -14,6 +14,13 @@ macro_rules! hook {
     }};
 }
 
+/// Holds a thread that has said how its work ended and is not gone yet.
+pub fn linger() {
+    if let Some(ms) = crate::hook!("DRIVE_TEST_LINGER_MS").and_then(|v| v.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 /// Notes that some work in the background is done, in the file that
 /// `DRIVE_TEST_ROUNDS` names, so that a test can tell work that left
 /// something alone from work that never ran.

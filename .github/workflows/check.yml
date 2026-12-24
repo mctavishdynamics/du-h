@@ -46,7 +46,7 @@ jobs:
       - name: What the tests start
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap dbus ffmpeg gnome-keyring \
+          sudo apt-get install -y --no-install-recommends bubblewrap dbus ffmpeg gnome-keyring poppler-utils \
             libfontconfig-dev libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             mesa-vulkan-drivers xdotool xvfb
           # The decoder sandbox needs user namespaces, and the window tests

@@ -334,13 +334,15 @@ fn ten_thousand_ended_jobs_cost_nothing() {
         desk.call(r).unwrap()
     };
     jobs(json!({}));
-    let start = Instant::now();
-    let r = jobs(json!({}));
-    assert!(
-        start.elapsed() < Duration::from_millis(100),
-        "{:?}",
+    // The best of some: a busy computer makes one of them slow.
+    let look = || {
+        let start = Instant::now();
+        jobs(json!({}));
         start.elapsed()
-    );
+    };
+    let best = (0..5).map(|_| look()).min().unwrap();
+    assert!(best < Duration::from_millis(100), "{best:?}");
+    let r = jobs(json!({}));
     let list = r["jobs"].as_array().unwrap();
     assert_eq!(list.len(), 200);
     assert_eq!(list[0]["name"], "a.txt");

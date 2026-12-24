@@ -120,8 +120,7 @@ export const choose = async (p, names) => {
 };
 export async function menu(p, name, item) {
   await press(p, name);
-  const h = await p.waitForSelector(`::-p-xpath(//*[@role="menuitem"][normalize-space()=${JSON.stringify(item)}])`, { visible: true });
-  await h.click();
+  await choice(p, item);
 }
 /** Chooses an item of the menu that is open; closed ones have it, too. */
 export async function choice(p, item) {

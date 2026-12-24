@@ -35,6 +35,7 @@ export COMPOSE_PROJECT_NAME=$name COMPOSE_FILE="$tmp/compose.yaml:$tmp/test.yaml
 cd "$tmp"
 end() {
   code=$?
+  set +e # What is gone already is no failure.
   [ $code = 0 ] || docker compose logs --no-log-prefix --tail 20 database backup
   docker compose down -v -t 2 >/dev/null 2>&1
   docker volume rm ${name}_database ${name}_database-$to >/dev/null 2>&1

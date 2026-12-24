@@ -209,7 +209,19 @@ fn previews_survive_a_stop_after_the_upload() {
     assert_eq!(desk.d.expect_exit(), 87);
     desk.d.restart("");
     desk.unlock();
-    // The photo of a phone: four tiles, turned to the left, and cut.
+    // The photo of a phone: four tiles, turned to the left, and cut. FFmpeg
+    // puts the tiles together since version 7.
+    let version = ffmpeg(&["-version"]);
+    let version = String::from_utf8_lossy(&version).into_owned();
+    let major = version.split_whitespace().nth(2).unwrap_or("");
+    let major = major.trim_start_matches('n').split('.').next();
+    if major
+        .and_then(|m| m.parse().ok())
+        .is_some_and(|m: u32| m < 7)
+    {
+        println!("FFmpeg {version:.30} reads no photos of phones: left out");
+        return;
+    }
     let (r, shown) = thumbnail(&desk, "/phone.heic", |_| true);
     assert_eq!((&r["width"], &r["height"]), (&json!(88), &json!(120)));
     assert_eq!(corners(&shown), ["010", "111", "100", "001"]);

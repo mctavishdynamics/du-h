@@ -510,18 +510,21 @@ impl Drive {
     }
 
     /// Asks for the answer of the owner device until there is one. A fault
-    /// of the network ends nothing: the request lives until its time.
+    /// of the network ends nothing: the request lives until its time. One that
+    /// was canceled just before asks no more, or it would take the answer.
     pub(super) fn poll_pairing(&mut self, cx: &mut Context<Self>) {
         self.join_problem.clear();
+        self.join_wait += 1;
+        let number = self.join_wait;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let Ok(answer) = this.update(cx, |t, _| matches!(t.setup, Setup::Waiting { .. }).then(|| t.call(json!({"op": "pair-status"}), |r| r))) else { return };
+                let Ok(answer) = this.update(cx, |t, _| (t.join_wait == number && matches!(t.setup, Setup::Waiting { .. })).then(|| t.call(json!({"op": "pair-status"}), |r| r))) else { return };
                 let Some(answer) = answer else { return };
                 let Ok(r) = answer.await else { continue };
                 let go_on = this.update(cx, |this, cx| {
                     // Canceled while the answer was under way.
-                    if !matches!(this.setup, Setup::Waiting { .. }) {
+                    if this.join_wait != number || !matches!(this.setup, Setup::Waiting { .. }) {
                         return false;
                     }
                     let mut problem = String::new();

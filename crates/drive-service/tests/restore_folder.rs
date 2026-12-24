@@ -226,6 +226,45 @@ fn until(desk: &Desk, state: &str) -> Value {
     })
 }
 
+/// Who goes on at the very moment in which the look ends is heard: the
+/// thread that looked is held back here after it said that it is done.
+#[test]
+fn what_follows_a_look_at_once_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = workspace_bin("drive-daemon", "drive");
+    let slow = [("DRIVE_TEST_LINGER_MS", "1500")];
+    let desk = Desk {
+        d: DaemonProc::spawn_with(&bin, &dir.path().join("device"), "", &[], &slow),
+        pass: dir.path().join("pass"),
+        dir: dir.path().to_path_buf(),
+    };
+    let from = |p: &str| archives().join(p).display().to_string();
+    let (kit, store) = (from("history/vault.kit"), from("history/store"));
+    let out = dir.path().join("restored").display().to_string();
+    let old = ["--kit", &kit, "--source", &store];
+    for kind in ["restore-recovered", "import-recovered"] {
+        let (_, r) = desk
+            .d
+            .cli(&[&[kind, "start", "--check"], &old[..]].concat());
+        assert_eq!(r["state"], "checked", "{r}");
+        if kind == "restore-recovered" {
+            let files = r["files"].as_u64().unwrap();
+            assert!(files > 0, "{r}");
+            let (code, r) = desk.d.cli(&[kind, "resume", "--output", &out, "--wait"]);
+            assert_eq!((code, &r["state"]), (0, &json!("complete")), "{r}");
+        } else {
+            desk.d.cli(&[kind, "resume"]);
+            until_ok("the vault that it waits for", || {
+                let r = desk.call(json!({"op": "import-status"})).unwrap();
+                match r["state"] == "waitingForVault" {
+                    true => Ok(()),
+                    false => Err(r),
+                }
+            });
+        }
+    }
+}
+
 /// The daemon ends in the middle of a file and between two files; a lock,
 /// another passphrase, a folder that is gone, and what it refuses.
 #[test]

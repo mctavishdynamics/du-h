@@ -18,8 +18,16 @@ pub struct Bus {
 
 impl Bus {
     pub fn start() -> Self {
+        // As the bus of a session, but it starts no programs by itself: some
+        // systems have a keyring that comes when somebody asks for one.
+        let config = tempfile::NamedTempFile::new().unwrap();
+        let text = "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>\
+                    <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                    <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>";
+        std::fs::write(config.path(), text).unwrap();
         let mut child = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!("--config-file={}", config.path().display()))
+            .args(["--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -376,6 +384,26 @@ impl Keyring {
             .unwrap()
         {
             assert!(Instant::now() < end, "the keyring did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // It makes the keyring of the person only after that.
+        let has_default = || {
+            let name = "org.freedesktop.secrets";
+            let interface = Some("org.freedesktop.Secret.Service");
+            let r = c.call_method(
+                Some(name),
+                "/org/freedesktop/secrets",
+                interface,
+                "ReadAlias",
+                &"default",
+            );
+            r.is_ok_and(|m| {
+                let path = m.body().deserialize::<zbus::zvariant::OwnedObjectPath>();
+                path.is_ok_and(|p| p.as_str() != "/")
+            })
+        };
+        while open && !has_default() {
+            assert!(Instant::now() < end, "the keyring did not open");
             std::thread::sleep(Duration::from_millis(50));
         }
         Self(child)

@@ -16,7 +16,7 @@ use crate::run;
 pub type Need = (&'static str, [&'static str; 3]);
 
 /// The programs that tests start.
-const PROGRAMS: [Need; 11] = [
+const PROGRAMS: [Need; 12] = [
     ("Xvfb", ["xorg-server-xvfb", "xvfb", "xorg-x11-server-Xvfb"]),
     ("bwrap", ["bubblewrap"; 3]),
     ("dbus-daemon", ["dbus", "dbus", "dbus-daemon"]),
@@ -26,6 +26,7 @@ const PROGRAMS: [Need; 11] = [
     ("go", ["go", "golang-go", "golang"]),
     ("node", ["nodejs"; 3]),
     ("npm", ["npm", "npm", "nodejs-npm"]),
+    ("pdftoppm", ["poppler", "poppler-utils", "poppler-utils"]),
     ("python3", ["python", "python3", "python3"]),
     ("xdotool", ["xdotool"; 3]),
 ];
