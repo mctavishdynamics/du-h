@@ -1,4 +1,3 @@
-from ../desktop/InstalledDesktop import InstalledDesktop
 
 export anchor DesktopInstall:
     description:
@@ -27,8 +26,7 @@ export anchor DesktopInstall:
         - The programs go into `~/.local/bin`, as programs that the user can
             run.
         - The user service goes into the systemd user unit folder, and the menu
-            entry into the applications folder of the data folder of the user,
-            as @{InstalledDesktop} describes.
+            entry into the applications folder of the data folder of the user.
         - The menu entry names the window by its full path in `~/.local/bin`,
             because that folder is not in the path of every desktop session.
         - The icon of the application is installed as a scalable icon under the

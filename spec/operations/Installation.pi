@@ -3,6 +3,7 @@ from ../storage/GarbageCollection import GarbageCollection
 from ./DatabaseOperations import DatabaseOperations
 from ./Observability import Observability
 from ./ServiceConfiguration import ServiceConfiguration
+from ./Tasks import Tasks
 
 export anchor Installation:
     description:
@@ -43,6 +44,8 @@ export anchor Installation:
             such as the check of one storage target, the test message of
             @{Observability}, the adoption of a vault from storage and the
             question for the version of the schema.
+        - The commands of @{Tasks} build, install and update the drive from its
+            source.
     leastPrivilege:
         - The service holds only the storage credentials its tasks need.
             Separate deletion credentials of an S3 target are used only for

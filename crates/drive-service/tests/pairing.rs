@@ -994,7 +994,6 @@ fn a_removed_device_reads_the_history_up_to_its_removal_and_nothing_else() {
     let records = wire::RecordsRequest {
         bootstrap: true,
         manifests: vec![v.manifest_digest.hex()],
-        ..Default::default()
     };
     let records = serde_json::to_vec(&records).unwrap();
     denied("POST", &path("/records"), &records);

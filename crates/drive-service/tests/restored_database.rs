@@ -467,7 +467,7 @@ fn a_second_valid_revision_at_a_known_number_holds_the_vault() {
 
     // The owner keeps the history of the service; the next start is quiet.
     let store = || std::sync::Arc::new(vault_store(&w, &s.state, "owner"));
-    let typed = confirmation(&[sibling.clone()]);
+    let typed = confirmation(std::slice::from_ref(&sibling));
     let kept =
         resolve_history(store(), s.state.clone(), clock, head.1, None, &typed, None).unwrap();
     assert_eq!(names(&kept), ["a.txt", "base.txt", "c.txt"]);
