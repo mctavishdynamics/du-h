@@ -688,7 +688,7 @@ impl Journal {
         version_id, session_id, manifest_digest, revision, segments_sent, priority, commit_sent, \
         CASE WHEN state IN ('complete', 'canceled', 'failed') THEN done ELSE (SELECT \
         coalesce(sum(plain_len), 0) FROM segments WHERE job = jobs.id AND confirmed = 1) END, \
-        active_at, incident";
+        coalesce(active_at, updated_at), incident";
 
     pub fn job(&self, job: i64) -> Sql<Option<Job>> {
         self.conn
@@ -1203,6 +1203,35 @@ mod tests {
         assert_eq!(j.forget(Forget::One(3)).unwrap(), 1);
         let meta = r#"{"source":"/a","dest":"/","name":"a","fingerprint":{"dev":1,"ino":1,"size":1,"mtime_ns":1,"ctime_ns":1}}"#;
         assert_eq!(serde_json::from_str::<Meta>(meta).unwrap().folder, None);
+        drop(j);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Some journals have `active_at` without a default, so that every new
+    /// job starts without a value there.
+    #[test]
+    fn a_journal_whose_jobs_have_no_time_of_work_goes_on() {
+        let dir = std::env::temp_dir().join(format!("drive-journal-{}", Id::random()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("journal.sqlite");
+        drop(Journal::open(&file).unwrap());
+        let old = Connection::open(&file).unwrap();
+        old.execute_batch(
+            "ALTER TABLE jobs DROP COLUMN active_at; ALTER TABLE jobs ADD COLUMN active_at INTEGER;",
+        )
+        .unwrap();
+        drop(old);
+        let mut j = Journal::open(&file).unwrap();
+        let ids = j.add_uploads(&[(b"{}".to_vec(), 5)], None).unwrap();
+        let empty: bool = j
+            .conn
+            .query_row("SELECT active_at IS NULL FROM jobs", [], |r| r.get(0))
+            .unwrap();
+        assert!(empty, "the journal is not the one that this test is about");
+        let job = j.job(ids[0]).unwrap().unwrap();
+        assert_eq!((job.state.as_str(), job.size), ("queued", 5));
+        assert!(job.active_at > 0);
+        assert_eq!(j.jobs(10, None).unwrap().len(), 1);
         drop(j);
         std::fs::remove_dir_all(&dir).unwrap();
     }
