@@ -56,7 +56,10 @@ jobs:
           icd=/usr/share/vulkan/icd.d
           [ -e $icd/lvp_icd.json ] || sudo ln -s "$(ls $icd/lvp_icd*.json | head -1)" $icd/lvp_icd.json
       - run: cargo xtask test-setup
-      - run: |
+      - name: The image of a worker, for its test
+        run: docker build -q -f deploy/worker/Containerfile -t drive-worker-test .
+      - env: { DRIVE_TEST_WORKER_IMAGE: drive-worker-test }
+        run: |
           . target/test-env.sh
           scripts/conformance.sh
 
