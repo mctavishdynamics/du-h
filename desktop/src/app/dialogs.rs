@@ -47,7 +47,7 @@ pub enum Modal {
     /// was saved. `ring` says why the keyring does not unlock.
     Prove { kit: PathBuf, pass: Quiet, ring: Option<String> },
     /// `known` is the name of an enrolled device that asks to own the
-    /// vault; `owner` is the choice to let it, where the request asks.
+    /// vault; `owner` is the choice of full access, where the request asks.
     /// `person` is who asks to join a shared folder: name and role.
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool>, person: Option<(String, String)> },
     Revoke { device: String, label: String },

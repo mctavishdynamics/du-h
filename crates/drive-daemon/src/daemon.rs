@@ -1445,7 +1445,7 @@ impl Daemon {
             "request": request.hex(),
             "fingerprint": code,
             "expiresAt": created.expires_at,
-            "note": "type this code on an owner device; this device trusts the vault key it received on first contact and pins it",
+            "note": "type this code on a device with full access; this device trusts the vault key it received on first contact and pins it",
         }))
     }
 
@@ -1928,7 +1928,7 @@ impl Daemon {
     pub fn ask_owner(&self) -> Result<Value, String> {
         self.owner_session(|s, remote| {
             if s.keys.owner.is_some() {
-                return Err("this device is an owner device already".into());
+                return Err("this device has full access already".into());
             }
             let (request, code, expires) =
                 drive_remote::ask_owner(s, remote, "linux").map_err(|e| e.message)?;

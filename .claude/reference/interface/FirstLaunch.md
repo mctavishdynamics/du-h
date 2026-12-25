@@ -26,7 +26,7 @@ The client has no enrolled vault, or the owner adds one.
 - The deployment: before a vault is created, the client shows the profiles of [DeploymentProfiles.choice](../deployment/DeploymentProfiles.md#choice) that fit, what the chosen one guarantees and what recovery depends on. Creating goes on only after the owner agrees. The browser shows it on the screen of what the operator sees, the desktop in the form of the new vault.
 - Independent access: once the vault exists, the owner can give a desktop the read path and run the first check.
 - The owner chooses the lock policy.
-- A browser that joins says how it wants to: kept in this browser, kept and asking to own the vault too, or only until the tab closes.
+- A browser that joins says how it wants to: kept in this browser, which asks for full access, or only until the tab closes, which never does. A desktop that joins asks for full access.
 - Somebody who has only the kit finds a page for that in the setup and where the passphrase is forgotten. It checks the chosen kit in the browser, names its vault and shows the exact command of the recovery reader and its download. It sends nothing of the kit. On the desktop that page restores the files itself or brings the vault into a new one, before any sign-in, as [SettingsView](./SettingsView.md#settings-view) describes.
 
 ## Behaviour

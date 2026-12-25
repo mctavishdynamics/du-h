@@ -328,7 +328,7 @@ impl Drive {
             self.setup_busy = true;
             let mut request = base;
             request["op"] = json!("pair");
-            request["capabilities"] = json!(1 | 2 | 8);
+            request["capabilities"] = json!(31);
             self.ask_across(request, cx, |this, r, cx| {
                 this.setup_busy = false;
                 match r {
@@ -542,7 +542,7 @@ impl Drive {
                             false
                         }
                         Ok("rejected") => {
-                            this.setup_error = "The owner device rejected this device.".into();
+                            this.setup_error = "The other device rejected this computer.".into();
                             false
                         }
                         // Nobody waits any more, as after a new start of the daemon.
@@ -675,16 +675,16 @@ impl Drive {
                     ], self.shares_line(t, cx), self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
-                    line("On a device that owns the vault, open Devices and enter this code there."),
+                    line("On a device with full access, open Devices and enter this code there."),
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
                         .font_family("JetBrains Mono").text_size(em(20.)).child(code.clone()).into_any_element(),
                     line("The code proves that the service did not put another key in between, so copy it only from this screen."),
                     line(&if !self.join_problem.is_empty() {
                         format!("{} It asks again by itself.", self.join_problem)
                     } else if self.join_ends > 0 {
-                        format!("Waiting for the owner device. The request ends {}.", ui::when(self.join_ends))
+                        format!("Waiting for the approval. The request ends {}.", ui::when(self.join_ends))
                     } else {
-                        "Waiting for the owner device.".into()
+                        "Waiting for the approval.".into()
                     }),
                     row().child(button(t, "copy-code", "Copy the code", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
@@ -723,7 +723,7 @@ impl Drive {
                             .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
                             .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit.")).into_any_element()),
                         create.then(|| div().flex().flex_col().gap(em(10.)).children(self.deployment_choice(t, cx)).into_any_element()),
-                        Some(line(if create { "Next you choose where to save the recovery kit, and then open it again from there. That restores a test file with the kit alone, to prove that it works." } else { "This computer then shows a code for you to type on the owner device." })),
+                        Some(line(if create { "Next you choose where to save the recovery kit, and then open it again from there. That restores a test file with the kit alone, to prove that it works." } else { "This computer then shows a code for you to type on the device with full access." })),
                         Some(row()
                             .child(button(t, "go", if self.setup_busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.setup_busy, cx.listener(move |this, _, w, cx| this.enroll(create, w, cx))))
                             .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.leave_setup(cx); this.setup_error.clear(); cx.notify() })))
@@ -761,7 +761,7 @@ impl Drive {
 
     /// Why this computer has no vault, when an owner device removed it.
     fn removed_line(&self, t: Theme) -> El {
-        const REMOVED: &str = "An owner device removed this computer from its vault. Its keys and cached data were deleted here; files that you downloaded stay.";
+        const REMOVED: &str = "A device with full access removed this computer from its vault. Its keys and cached data were deleted here; files that you downloaded stay.";
         if self.status["removed"] != true {
             return div().into_any_element();
         }

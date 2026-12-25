@@ -127,10 +127,9 @@ export function Holding() {
 const Parting = () => <Show when={parting()}><p role="status">{parting()}</p></Show>;
 
 /** How a browser joins a vault. */
-type How = "keep" | "own" | "now";
+type How = "keep" | "now";
 const HOWS: [How, string, string][] = [
-  ["keep", "Keep it in this browser", "A passphrase protects its keys here."],
-  ["own", "Keep it, and let it own the vault too", "It can then also add and remove devices. Only for a device of your own."],
+  ["keep", "Keep it in this browser", "For a browser of your own. A passphrase protects its keys here."],
   ["now", "Only until I close this tab", "For a computer that is not yours. This browser keeps nothing."],
 ];
 
@@ -203,7 +202,7 @@ export function Setup(p: { at?: Step }) {
 
   const join = () =>
     run(async () => {
-      const p = await core.call("pair", { label: how() === "now" ? `${label().trim()} (temporary)` : label().trim(), owner: how() === "own" });
+      const p = await core.call("pair", { label: how() === "now" ? `${label().trim()} (temporary)` : label().trim(), owner: how() !== "now" });
       setPairing(p);
       setStep("join");
       clearInterval(poll);
@@ -216,7 +215,7 @@ export function Setup(p: { at?: Step }) {
           if (r.state === "paired") await (how() === "now" ? enterForNow() : setStep("joinpass"));
           else {
             setPairing(null);
-            setError(r.state === "rejected" ? "The owner device rejected this browser." : "The request expired.");
+            setError(r.state === "rejected" ? "The other device rejected this browser." : "The request expired.");
           }
         } catch (e) {
           clearInterval(poll);
@@ -447,20 +446,17 @@ export function Setup(p: { at?: Step }) {
             when={pairing()}
             fallback={<Failure text={error()} />}
           >
-            <p>On a device that owns the vault, open Devices and enter this code there.</p>
+            <p>On a device with full access, open Devices and enter this code there.</p>
             <div class="code" aria-label="Pairing code">
               {pairing()!.fingerprint}
             </div>
             <p class="dim">
               The code proves that the service did not put another key in between, so copy it only from this screen.
             </p>
-            <Show when={how() === "own"}>
-              <p class="dim">Choose there to make it an owner device. Without that choice it joins as a device that owns nothing.</p>
-            </Show>
             <Show when={how() === "now"}>
               <p class="dim">When the tab closes, this browser has kept nothing. Remove it in Devices afterwards.</p>
             </Show>
-            <p class="waiting-for" role="status">Waiting for the owner device. The request ends {when(pairing()!.expiresAt * 1000)}.</p>
+            <p class="waiting-for" role="status">Waiting for the approval. The request ends {when(pairing()!.expiresAt * 1000)}.</p>
             <Failure text={error()} />
           </Show>
           <div class="actions">

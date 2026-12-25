@@ -1075,7 +1075,7 @@ pub fn dispatch(
                 request,
                 text(req, "code")?,
                 text(req, "label")?,
-                // An owner device only by an explicit choice.
+                // Full access only when the page names it.
                 (req["owner"].as_bool() == Some(true)).then_some(caps::ALL),
             )?;
             json!({ "state": "approved" })

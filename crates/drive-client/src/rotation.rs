@@ -68,7 +68,7 @@ impl Session {
     fn owner_only(&self) -> Result<()> {
         if self.keys.owner.is_none() {
             return Err(ArchiveError::auth(
-                "only an owner device replaces the recovery key",
+                "only a device with full access replaces the recovery key",
             ));
         }
         if self.own_person().is_some() {
@@ -448,7 +448,7 @@ impl Session {
 
 fn replaced() -> ArchiveError {
     ArchiveError::invalid(
-        "another owner device replaced the recovery key meanwhile; its new kit counts, and the one made here opens nothing, so destroy it",
+        "another device with full access replaced the recovery key meanwhile; its new kit counts, and the one made here opens nothing, so destroy it",
     )
 }
 

@@ -253,7 +253,7 @@ impl Drive {
                 this.new_kit = None;
                 this.change("cancel-kit", json!({"op": "recovery-key-cancel"}), "It is forgotten. Delete its file; the newer kit is the one that counts.", cx);
             }));
-            return vec![standing(t, 2, Mark::Pending, "The kit that was begun here is void".into(), "Another owner device replaced the recovery key meanwhile. The kit from there restores the files, and the file that was saved here opens nothing.".into(),
+            return vec![standing(t, 2, Mark::Pending, "The kit that was begun here is void".into(), "Another device with full access replaced the recovery key meanwhile. The kit from there restores the files, and the file that was saved here opens nothing.".into(),
                 vec![ui::unless(give, self.online, AWAY).into_any_element()])];
         }
         let calm = |on: bool| if on { Kind::Primary } else { Kind::Plain };

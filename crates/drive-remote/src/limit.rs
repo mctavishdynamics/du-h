@@ -268,7 +268,7 @@ fn owner(s: &Session) -> Result<()> {
         return Ok(());
     }
     Err(ArchiveError::auth(
-        "only an owner device sets how many versions the vault keeps",
+        "only a device with full access sets how many versions the vault keeps",
     ))
 }
 

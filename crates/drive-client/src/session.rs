@@ -343,7 +343,7 @@ fn proves_removal(store: &dyn Store, state: &DeviceState) -> bool {
 fn removed_error() -> ArchiveError {
     ArchiveError::new(
         ErrorKind::Removed,
-        "an owner device removed this device from the vault",
+        "a device with full access removed this device from the vault",
     )
 }
 
@@ -548,9 +548,9 @@ impl Session {
             let reason = if known {
                 stop.error.message.clone()
             } else if owner_device {
-                "this owner device does not have the keys of the vault that are valid since then; another owner device can send them".into()
+                "this device does not have the keys of the vault that are valid since then; another device with full access can send them".into()
             } else {
-                "this device did not receive the keys of the vault that are valid since then; an owner device sends them again under Devices".into()
+                "this device did not receive the keys of the vault that are valid since then; a device with full access sends them again under Devices".into()
             };
             let shown = stop.error.kind == ErrorKind::Invalid || !mode.only_invalid;
             if !mode.read_only || !shown || at == 0 {
@@ -789,7 +789,7 @@ impl Session {
 
     fn sign_authority(&self, changes: Vec<AuthorityChange>) -> Result<Vec<SignedAuthority>> {
         let owner = self.keys.owner.as_ref().ok_or_else(|| {
-            ArchiveError::auth("only an owner device signs grants and revocations")
+            ArchiveError::auth("only a device with full access signs grants and revocations")
         })?;
         Ok(changes
             .into_iter()
@@ -943,7 +943,7 @@ impl Session {
     /// not receive them. It changes nothing in the vault.
     pub fn send_keys(&self) -> Result<usize> {
         let owner = self.keys.owner.as_ref().ok_or_else(|| {
-            ArchiveError::auth("only an owner device sends keys to other devices")
+            ArchiveError::auth("only a device with full access sends keys to other devices")
         })?;
         let all = self.device_envelopes(None, Some(owner), &[])?;
         self.store.put_envelopes(self.state.vault(), &all)?;
@@ -998,7 +998,7 @@ impl Session {
         }
         if held & needed != needed {
             return Err(ArchiveError::auth(format!(
-                "this device holds no {} grant for this change; an owner device can make it",
+                "this device holds no {} grant for this change; a device with full access can make it",
                 caps::names(needed & !held)
             )));
         }
@@ -1207,7 +1207,7 @@ impl Session {
     pub fn warning(&self) -> Option<String> {
         self.stopped.as_ref().map(|s| {
             format!(
-                "security warning: revision {} of device {} cannot be applied ({}); you see the vault as it was before, and nothing can be changed until an owner device repairs the history",
+                "security warning: revision {} of device {} cannot be applied ({}); you see the vault as it was before, and nothing can be changed until a device with full access repairs the history",
                 s.revision, s.device, s.reason
             )
         })
@@ -1354,7 +1354,9 @@ impl Session {
     /// catalog the caller gives.
     pub fn snapshot_of(&self, number: u64, catalog: &Catalog) -> Result<Vec<u8>> {
         if self.keys.owner.is_none() {
-            return Err(ArchiveError::auth("only an owner device writes a snapshot"));
+            return Err(ArchiveError::auth(
+                "only a device with full access writes a snapshot",
+            ));
         }
         let digest = self
             .history

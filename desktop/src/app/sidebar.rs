@@ -17,7 +17,7 @@ impl Drive {
                 .child(div().text_color(t.text_2).text_size(em(12.)).child(note))
         };
         let waits = match self.pairings.len() {
-            0 if self.one_owner() => "one owner".into(),
+            0 if self.one_owner() => "one full access".into(),
             0 => String::new(),
             1 => "1 waits".into(),
             n => format!("{n} wait"),

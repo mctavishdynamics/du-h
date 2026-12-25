@@ -75,11 +75,11 @@ impl Drive {
             body.extend(self.drill_section(t, cx));
             body.extend(self.deployment_section(t, cx));
             if self.one_owner() {
-                body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
+                body.push(notice(t, "Only this computer has full access", "If it is lost, no device can be added or removed any more. Give another device of yours full access too.", vec![
                     button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
             }
         } else {
-            body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
+            body.push(div().text_color(t.text_2).child("A device with full access keeps the recovery kit and the name of this vault.").into_any_element());
             body.push(div().text_color(t.text_2).child(independent).into_any_element());
         }
         if self.owner() && !shared {

@@ -987,7 +987,7 @@ impl Daemon {
         let s = self.fresh()?;
         if s.keys.owner.is_none() || !has_caps(&s, caps::MANAGE) {
             return Err(Stop::Blocked(
-                "only an owner device of the new vault can import into it".into(),
+                "only a device with full access of the new vault can import into it".into(),
             ));
         }
         let remote = self.metered_remote(meter.clone()).map_err(Stop::Network)?;

@@ -400,6 +400,8 @@ fn two_devices_pair_through_the_cli() {
         "ZZZZZ ZZZZZ ZZZZZ ZZZZZ",
         "--label",
         "laptop",
+        "--capabilities",
+        "full",
     ]);
     assert_ne!(code, 0);
     assert!(
@@ -409,7 +411,16 @@ fn two_devices_pair_through_the_cli() {
             .contains("codes did not match"),
         "{refused}"
     );
-    let (code, approved) = owner.cli(&["approve", &request, "--code", &shown, "--label", "laptop"]);
+    // It asked for full access, which a script gives only by its name.
+    let approve = ["approve", &request, "--code", &shown, "--label", "laptop"];
+    let (code, refused) = owner.cli(&approve);
+    let why = refused["error"].as_str().unwrap();
+    assert!(
+        code != 0 && why.contains("full access") && why.contains("--capabilities"),
+        "{why}"
+    );
+    let some = ["--capabilities", "read,contribute"];
+    let (code, approved) = owner.cli(&[&approve[..], &some].concat());
     assert_eq!(code, 0, "{approved}");
     let (code, paired) = laptop.cli(&["pair-wait", "--timeout", "30"]);
     assert_eq!(code, 0, "{paired}");
@@ -461,7 +472,7 @@ fn two_devices_pair_through_the_cli() {
     let request = asked["request"].as_str().unwrap();
     let shown = asked["fingerprint"].as_str().unwrap();
     let approve = ["approve", request, "--code", shown, "--label", "tablet"];
-    assert_eq!(owner.cli(&approve).0, 0);
+    assert_eq!(owner.cli(&[&approve[..], &some].concat()).0, 0);
     assert_eq!(tablet.cli(&["pair-wait", "--timeout", "30"]).0, 0);
 
     // A download of the laptop rests with some of its bytes on the disk.
@@ -540,7 +551,8 @@ fn two_devices_pair_through_the_cli() {
     let request = asked["request"].as_str().unwrap();
     let shown = asked["fingerprint"].as_str().unwrap();
     let approve = ["approve", request, "--code", shown, "--label", "laptop"];
-    assert_eq!(owner.cli(&approve).0, 0);
+    let full = ["--capabilities", "full"];
+    assert_eq!(owner.cli(&[&approve[..], &full].concat()).0, 0);
     assert_eq!(laptop.cli(&["pair-wait", "--timeout", "30"]).0, 0);
     let (_, status) = laptop.cli(&["status"]);
     assert_eq!(status["removed"], false, "{status}");

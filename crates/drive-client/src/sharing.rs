@@ -181,7 +181,9 @@ impl Session {
     /// Makes the invitation of a person. Only an owner device can.
     pub fn invite(&self, name: &str, role: Role) -> Result<Invitation> {
         if self.keys.owner.is_none() {
-            return Err(ArchiveError::auth("only an owner device invites people"));
+            return Err(ArchiveError::auth(
+                "only a device with full access invites people",
+            ));
         }
         let member = Id::random();
         let mut secret = Zeroizing::new([0u8; 32]);

@@ -263,7 +263,7 @@ try {
   await field(p, "Code on the new device", code);
   await shot(p, "14-approve");
   await press(p, "Approve");
-  await see(p, "may now open this vault");
+  await see(p, "Second browser has full access now.");
   await see(q, "Protect this device");
   await field(q, "Unlock passphrase", PASS);
   await field(q, "Repeat it", PASS);

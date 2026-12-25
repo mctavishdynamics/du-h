@@ -182,7 +182,7 @@ pub fn set(
     let owner = |s: &Session| match has_caps(s, caps::MANAGE) {
         true => Ok(()),
         false => Err(ArchiveError::invalid(
-            "only an owner device chooses how the vault is deployed",
+            "only a device with full access chooses how the vault is deployed",
         )),
     };
     owner(s)?;

@@ -66,18 +66,18 @@ impl Drive {
                         Ok("pending") if !over => return true,
                         Ok("owner") => {
                             this.dialogs.close(number);
-                            this.say("This computer owns the vault now too.", cx);
+                            this.say("This computer has full access now.", cx);
                             this.load(cx);
                             return false;
                         }
-                        Ok("rejected") => "The owner device rejected the request.".to_string(),
+                        Ok("rejected") => "The other device rejected the request.".to_string(),
                         // A fault of the network ends nothing.
                         Err(e) if !over => {
                             this.dialogs.fail(number, format!("{}. It asks again by itself.", ui::sentence(e).trim_end_matches('.')));
                             cx.notify();
                             return true;
                         }
-                        _ => "The request ended. Start again when an owner device is at hand.".into(),
+                        _ => "The request ended. Start again when a device with full access is at hand.".into(),
                     };
                     this.dialogs.fail(number, why);
                     cx.notify();
@@ -109,8 +109,8 @@ impl Drive {
                         let name = person.clone().unwrap_or_default().0;
                         (format!("{name} asks to join with a device ({})", text(a, "platform")), "You invited this person".to_string())
                     }
-                    Some(label) => (format!("{label} asks to own the vault too"), "It is in this vault already".to_string()),
-                    None => (format!("A new device ({})", text(a, "platform")), format!("Asks to {}", can(&asks))),
+                    Some(label) => (format!("{label} asks for full access"), "It is in this vault already".to_string()),
+                    None => (format!("A new device ({})", text(a, "platform")), if owns { "Asks for full access".to_string() } else { format!("Asks to {}", can(&asks)) }),
                 };
                 let wish = match a["newer"] == true {
                     true => NEWER.to_string(),
@@ -125,7 +125,7 @@ impl Drive {
                         for f in [&this.fields.code, &this.fields.label] {
                             f.update(cx, |f, cx| f.set("", None, cx));
                         }
-                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(false), person: person.clone() });
+                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(true), person: person.clone() });
                         cx.notify();
                     }))))
                     .child(button(t, ("reject", i), "Reject", Kind::Plain, waits, cx.listener(move |this, _, _, cx| {
@@ -137,17 +137,17 @@ impl Drive {
         if self.unread.is_none() && self.one_owner() {
             let actions = if self.owner() { vec![] } else {
                 let may = self.online && !self.runs("ask-owner");
-                vec![ui::unless(button(t, "ask-owner", "Make this one an owner", Kind::Primary, may, cx.listener(|this, _, _, cx| this.ask_to_own(cx))), self.online, AWAY).into_any_element()]
+                vec![ui::unless(button(t, "ask-owner", "Get full access", Kind::Primary, may, cx.listener(|this, _, _, cx| this.ask_to_own(cx))), self.online, AWAY).into_any_element()]
             };
-            let others = self.devices.iter().any(|d| text(d, "state") == "current" && d["thisDevice"] != true);
+            let others = self.devices.iter().any(|d| text(d, "state") == "current" && d["thisDevice"] != true && !worker::is_worker(d));
             let words = if self.owner() && others {
-                "It is this computer. If it is lost, nobody can add or remove devices any more. On another device of yours, open Devices and choose Make this one an owner."
+                "If it is lost, no device can be added or removed any more. Your other devices can use the files, but they have limited access. On one of them, open Devices and choose Get full access."
             } else if self.owner() {
-                "It is this computer. If it is lost, nobody can add or remove devices any more. Join with another device of yours first. Then open Devices there and choose Make this one an owner."
+                "If it is lost, no device can be added or removed any more. Join with another device of yours, and give it full access here."
             } else {
-                "If that device is lost, nobody can add or remove devices any more. Make this computer an owner too if it is yours alone."
+                "This computer can use the files, but it cannot add or remove devices. If the other device is lost, nothing can. Get full access here too if this computer is yours alone."
             };
-            body.push(div().when(!self.pairings.is_empty(), |d| d.pt(em(18.))).child(notice(t, "Only one device owns this vault", words, actions)).into_any_element());
+            body.push(div().when(!self.pairings.is_empty(), |d| d.pt(em(18.))).child(notice(t, if self.owner() { "Only this computer has full access" } else { "Only one device has full access" }, words, actions)).into_any_element());
         }
         body.push(if body.is_empty() { div() } else { div().pt(em(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
         if let Some(why) = &self.unread {
@@ -168,11 +168,13 @@ impl Drive {
             let shown = if me { format!("{label} (this computer)") } else { label.clone() };
             let owns = text(d, "capabilities").split(',').any(|c| c == "manage");
             let caps: Vec<String> = text(d, "capabilities").split(',').map(str::to_string).collect();
-            let may = if owns { "Owns the vault".to_string() } else { format!("Can {}", can(&caps)) };
+            let may = if owns { "Full access".to_string() } else { format!("Limited access: can {}", can(&caps)) };
             body.push(line(t)
                 .child(two(t, shown, if current { format!("{may}. Last seen {seen}") } else if d["lastSeen"].is_null() { "Opens nothing new of this vault".into() } else { format!("Opens nothing new of this vault. Last seen {seen}") }))
                 .when(current && me && owns && self.owner(), |x| x.child(ui::unless(button(t, "send-keys", if self.runs("send-keys") { "Sending…" } else { "Send the keys again" }, Kind::Plain, self.online && !self.runs("send-keys"), cx.listener(|this, _, _, cx| this.send_keys(cx))), self.online, AWAY)
                     .tooltip(ui::tip("For a device that says it cannot open some files."))))
+                // With one alone, the notice above has this button.
+                .when(current && me && !owns && self.shared.is_none() && !self.one_owner(), |x| x.child(ui::unless(button(t, "ask-owner", "Get full access", Kind::Plain, self.online && !self.runs("ask-owner"), cx.listener(|this, _, _, cx| this.ask_to_own(cx))), self.online, AWAY)))
                 .when(current && !me && self.owner(), |x| x.child(ui::unless(button(t, ("revoke", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     this.dialogs.show(Modal::Revoke { device: id.clone(), label: label.clone() });
                     cx.notify();
@@ -182,7 +184,7 @@ impl Drive {
                 body.push(self.worker_lines(t, i, d, cx));
             }
         }
-        body.push(div().text_color(t.text_2).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "An owner device adds and removes devices." }).into_any_element());
+        body.push(div().text_color(t.text_2).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "A device with full access adds and removes devices." }).into_any_element());
         self.page(t, "Devices", vec![], body, cx)
     }
 }
@@ -198,7 +200,7 @@ pub(super) fn name_of(d: &Value) -> String {
     d["label"].as_str().map_or_else(|| text(d, "device").get(..8).unwrap_or("").to_string(), str::to_string)
 }
 
-/// The capabilities in words. To own the vault is a choice of its own, and
+/// The capabilities in words. Full access has a name of its own, and
 /// to read is a part of each.
 pub(super) fn can(list: &[String]) -> String {
     let words: Vec<&str> = list.iter().filter_map(|c| match c.as_str() {

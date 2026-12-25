@@ -238,14 +238,14 @@ enum Command {
         #[arg(long, requires = "kit")]
         kit_passphrase_file: Option<PathBuf>,
     },
-    /// On an owner device: replace the recovery key, also when no kit is
+    /// On a device with full access: replace the recovery key, also when no kit is
     /// left. Without a step it shows the keys and what is still to do.
     RecoveryKey {
         #[command(subcommand)]
         step: Option<RecoveryKeyCommand>,
     },
     /// Show what there is to decide when the history of the vault forks or
-    /// lost its end. With --keep, sign the decision on an owner device.
+    /// lost its end. With --keep, sign the decision on a device with full access.
     History {
         /// The digest of the end that stays, as shown.
         #[arg(long, requires = "confirm")]
@@ -258,7 +258,9 @@ enum Command {
         #[arg(long, num_args = 2, value_names = ["REVISION", "DIGEST"])]
         lost: Option<Vec<String>>,
     },
-    /// Ask an owner device to make this device an owner device too.
+    /// Ask for full access for this device, which joined with less. A device
+    /// with full access approves it.
+    #[command(name = "full-access", alias = "become-owner")]
     BecomeOwner,
     /// Write the first recovery kit again, when its file was lost before a
     /// test. After the test the device keeps no copy.
@@ -395,7 +397,7 @@ enum Command {
         level: String,
     },
     /// On a new device: ask to join the vault of the account. It shows the
-    /// code to type on an owner device.
+    /// code to type on a device with full access.
     Pair {
         #[arg(long)]
         service: String,
@@ -407,21 +409,22 @@ enum Command {
         /// input. Without it you are asked.
         #[arg(long)]
         passphrase_file: Option<PathBuf>,
-        /// read, or read,contribute.
-        #[arg(long, default_value = "read,contribute")]
+        /// What to ask for: full, for a device of your own, or less, such as
+        /// read,contribute.
+        #[arg(long, default_value = "full")]
         capabilities: String,
         /// Unlock with the keyring of the desktop session from now on.
         #[arg(long)]
         keyring: bool,
     },
-    /// On a new device: wait for the decision of the owner device.
+    /// On a new device: wait for the decision of the device with full access.
     PairWait {
         #[arg(long, default_value_t = 600)]
         timeout: u64,
     },
-    /// On an owner device: list the pending pairing requests.
+    /// On a device with full access: list the pending pairing requests.
     Pairings,
-    /// On an owner device: approve a request with the code that the new
+    /// On a device with full access: approve a request with the code that the new
     /// device shows. It says what the device gets.
     Approve {
         /// As `drive pairings` shows it, or its beginning.
@@ -430,16 +433,17 @@ enum Command {
         code: String,
         #[arg(long)]
         label: String,
-        /// The capabilities to give; the default is what the device asked,
-        /// except to be an owner device. Give `owner` for that. Without a
-        /// terminal, more than read and contribute must be named here.
+        /// The capabilities to give; the default is what the device asked.
+        /// `full` also lets it add and remove devices and delete for good,
+        /// and read,contribute does not. Without a terminal, more than read
+        /// and contribute must be named here.
         #[arg(long)]
         capabilities: Option<String>,
         /// For a worker: the limits that it starts with.
         #[command(flatten)]
         limits: WorkerLimits,
     },
-    /// On an owner device: say what a worker may do, or give it an order.
+    /// On a device with full access: say what a worker may do, or give it an order.
     /// Without an order or a limit it shows what the worker reports.
     Worker {
         /// Its name, its identifier, or the beginning of that.
@@ -451,14 +455,14 @@ enum Command {
         #[command(flatten)]
         limits: WorkerLimits,
     },
-    /// On an owner device: reject a request.
+    /// On a device with full access: reject a request.
     Reject { request: String },
     /// List the devices of the vault.
     Devices,
-    /// On an owner device: send the keys of the vault to every device again,
+    /// On a device with full access: send the keys of the vault to every device again,
     /// for one that says that it did not receive them.
     SendKeys,
-    /// On an owner device: revoke a device. It loses its access at once.
+    /// On a device with full access: revoke a device. It loses its access at once.
     Revoke {
         /// Its name, its identifier, or the beginning of that.
         device: String,
@@ -578,15 +582,15 @@ enum Command {
     },
     /// List what is in the trash.
     TrashList,
-    /// On an owner device: delete all that is in the trash for good, with
+    /// On a device with full access: delete all that is in the trash for good, with
     /// its whole history. It says how much that is and asks.
     EmptyTrash {
         /// Do it without a question.
         #[arg(long)]
         yes: bool,
     },
-    /// Show how many earlier versions of its files the vault keeps. On an
-    /// owner device: change it. It shows what would go and asks before
+    /// Show how many earlier versions of its files the vault keeps. On a
+    /// device with full access: change it. It shows what would go and asks before
     /// anything goes; the daily cleanup follows the rule from then on.
     VersionLimit {
         #[command(subcommand)]
@@ -604,7 +608,7 @@ enum Command {
         /// As `drive versions` shows it.
         revision: u64,
     },
-    /// On an owner device: purge a file or folder of the trash with its whole
+    /// On a device with full access: purge a file or folder of the trash with its whole
     /// history, or one retained version, from the vault. This cannot be undone; copies
     /// on independent backups stay until their own retention ends, and copies
     /// that others already hold cannot be erased.
@@ -623,12 +627,12 @@ enum Command {
     /// Show how much space is used and free, whether every storage has the
     /// newest revision, and the state of the database backup.
     Storage,
-    /// On an owner device: deletion plans for the objects that only purged
+    /// On a device with full access: deletion plans for the objects that only purged
     /// versions use. Every plan runs as a dry run first and executes only
     /// after the deletion grace.
     #[command(subcommand)]
     Gc(GcCommand),
-    /// On an owner device: write a signed snapshot of the namespace at the
+    /// On a device with full access: write a signed snapshot of the namespace at the
     /// head, and a head checkpoint, to every recovery root.
     Snapshot,
     /// The independent read paths to recovery roots, which never go
@@ -1136,21 +1140,23 @@ fn approve(
     let given = match &capabilities {
         Some(c) => capability_bits(c)?,
         None => {
-            // To be an owner device is never given by default.
-            let known = ["read", "contribute", "derive", "verify"];
+            let known = ["read", "contribute", "manage", "derive", "verify"];
             let list: Vec<&str> = asked
                 .iter()
                 .copied()
                 .filter(|c| known.contains(c))
                 .collect();
-            capability_bits(&list.join(","))?
+            match list.contains(&"manage") {
+                true => caps::ALL,
+                _ => capability_bits(&list.join(","))?,
+            }
         }
     };
     let says = format!(
         "The device ({}) asks for: {}. It would get: {}",
         text::clean(p["platform"].as_str().unwrap_or("unknown")),
         text::clean(&asked.join(", ")),
-        caps::names(given)
+        text::access(&caps::names(given))
     );
     if capabilities.is_none() {
         if is_person() {
@@ -1283,7 +1289,7 @@ fn capability_bits(text: &str) -> Result<u64, String> {
             "contribute" => caps::CONTRIBUTE,
             "derive" => caps::DERIVE,
             "verify" => caps::VERIFY,
-            "owner" => caps::ALL,
+            "full" | "owner" => caps::ALL,
             other => return Err(format!("unknown capability {other}")),
         };
     }
@@ -1551,8 +1557,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::BecomeOwner => {
             let r = ipc::call(&paths, json!({"op": "ask-owner"}))?;
             eprintln!(
-                "This device asks to be an owner device. On an owner device, run:\n  \
-                 drive approve {} --code '{}' --label NAME --capabilities owner\n\
+                "This device asks for full access. On a device with full access, run:\n  \
+                 drive approve {} --code '{}' --label NAME --capabilities full\n\
                  This command waits for the answer.",
                 text::clean(r["request"].as_str().unwrap_or("")),
                 text::clean(r["code"].as_str().unwrap_or(""))

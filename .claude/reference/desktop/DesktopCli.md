@@ -55,6 +55,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - `wait` ends with an error when the time it allows runs out.
 - `use-vault` takes the start of an identifier and refuses one that matches no vault set aside or more than one.
 - `limit` takes a rate such as `500K` or `2M` per second, or `none` to remove a limit. `priority` takes `high`, `normal` or `low`.
-- `pair` asks for read and contribute unless it names other capabilities, and `approve` gives what the device asked for unless it names others. To be an owner device is given only when it is named.
+- `pair` asks for full access unless it names other capabilities, and `approve` gives what the device asked for unless it names others. It says what that is and asks first. Without a terminal, more than read and contribute is given only when it is named.
+- `full-access` asks for full access for a device that joined with less.
 - `purge` refuses to act until `--yes` confirms it.
 - `sign-in` opens the address of the sign-in in the browser of the system, or prints it when asked not to open a browser, and waits for the outcome.

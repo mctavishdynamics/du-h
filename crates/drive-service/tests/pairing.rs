@@ -276,7 +276,9 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     .err()
     .expect("refused");
     assert!(
-        not_mine.message.contains("not approved by an owner device"),
+        not_mine
+            .message
+            .contains("not approved by a device with full access"),
         "{}",
         not_mine.message
     );
@@ -299,7 +301,7 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     .expect("refused");
     assert!(wrong_anchor
         .message
-        .contains("not approved by an owner device"));
+        .contains("not approved by a device with full access"));
 
     // A request expires after its lifetime.
     w.sql("UPDATE pairings SET expires_at = now() - interval '1 second' WHERE state = 'pending'");

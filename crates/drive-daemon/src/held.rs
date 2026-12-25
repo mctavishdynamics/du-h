@@ -74,7 +74,7 @@ pub(crate) const LOCKED: &str = "the device is locked";
 pub(crate) const NO_VAULT: &str =
     "there is no vault on this computer; create one, or pair this device with one";
 pub(crate) const REMOVED: &str =
-    "an owner device removed this device from the vault; pair it again to use the vault here";
+    "a device with full access removed this device from the vault; pair it again to use the vault here";
 pub(crate) const AWAY: &str = "the service is not reachable; try again";
 
 /// The service refused the account session, not the device.

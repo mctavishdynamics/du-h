@@ -65,6 +65,14 @@ fn cell(v: &Value) -> String {
     }
 }
 
+/// Capabilities in words: all of them together are full access.
+pub fn access(names: &str) -> String {
+    match names.split([',', ' ']).any(|c| c == "manage") {
+        true => "full access".into(),
+        false => names.into(),
+    }
+}
+
 fn when(v: &Value) -> String {
     v.as_u64().filter(|t| *t > 0).map_or("-".into(), time)
 }
@@ -911,7 +919,7 @@ pub fn answer(op: &str, v: &Value) -> String {
                     cell(&d["device"]),
                     cell(&d["state"]),
                     when(&d["lastSeen"]),
-                    cell(&d["capabilities"]),
+                    access(&cell(&d["capabilities"])),
                     cell(&d["label"]) + here,
                 ]
             },
@@ -935,7 +943,7 @@ pub fn answer(op: &str, v: &Value) -> String {
                     cell(&p["request"]),
                     when(&p["expiresAt"]),
                     cell(&p["platform"]),
-                    cell(&p["capabilities"]),
+                    access(&cell(&p["capabilities"])),
                 ]
             },
         ),
@@ -1482,7 +1490,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         },
         "pair" => format!(
             "This device asks to join. Its code is {code}\n\
-             On an owner device, before {}, run:\n  \
+             On a device with full access, before {}, run:\n  \
              drive approve {} --code {} --label NAME\n\
              Compare the code with the one above. Then run here:\n  drive pair-wait",
             when(&v["expiresAt"]),
@@ -1572,13 +1580,13 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         }
         "approve" => format!(
             "The device is approved and may: {}.",
-            cell(&v["capabilities"])
+            access(&cell(&v["capabilities"]))
         ),
         "reject" => "The request is rejected. The device gets nothing.".into(),
         "revoke" => "The device is removed. It gets nothing from the vault any more; what it \
                      has already read it can keep."
             .into(),
-        "owner" => "This device is an owner device now.".into(),
+        "owner" => "This device has full access now.".into(),
         "switch-vault" => match v["vault"].as_str() {
             None => "The vault is set aside. `drive vaults` lists it, and `drive use-vault` \
                      brings it back."
@@ -1833,7 +1841,7 @@ pub fn refusal(why: &str) -> String {
         return format!("{}the service is not reachable", &why[..i]);
     }
     if why.contains("the service refused: grantDenied") {
-        return "the service refuses this device. An owner may have removed it, or it may not do \
+        return "the service refuses this device. Another device may have removed it, or it may not do \
                 this; `drive status` says more"
             .into();
     }
@@ -1940,7 +1948,7 @@ fn status(v: &Value) -> String {
     if v["vault"].is_null() {
         if v["removed"] == true {
             say(
-                "An owner device removed this computer from its vault. Its keys, settings and \
+                "A device with full access removed this computer from its vault. Its keys, settings and \
                  jobs are gone; files that you downloaded are still there."
                     .into(),
             );
@@ -1961,7 +1969,7 @@ fn status(v: &Value) -> String {
         say(match (&v["locked"], &v["online"]) {
             (Value::Bool(true), _) => "The device is locked.".into(),
             _ if v["denied"] == true => {
-                "The service refuses this device: an owner may have removed it. To use it again, \
+                "The service refuses this device: another device may have removed it. To use it again, \
                  `drive set-aside` this vault and pair the device anew."
                     .into()
             }

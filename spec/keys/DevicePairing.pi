@@ -21,14 +21,18 @@ export anchor DevicePairing:
             shows. Approval is possible only when it matches the fingerprint the
             owner device computed. The owner then gives the device a
             recognisable label, and approves the capabilities that it asked for,
-            or fewer where the client offers that choice.
+            or fewer. A client offers full access or limited access; limited
+            access is every capability except manage.
         - The owner device signs a grant of @{Grants} over the vault scope at
             the current access epoch, and publishes it in a catalog revision. It
             wraps the scope access keys for the new device.
-        - The owner can choose that the device becomes an owner device, when the
-            request asked for it, after a confirmation of its own. The grant
-            then holds manage and every other capability, and the envelope holds
-            the owner signing key too.
+        - A device of the owner asks for full access, except a browser that
+            keeps nothing after its tab closes and a headless worker. The
+            approval suggests full access for such a request, says what the
+            device can do with it, and lets the owner give limited access
+            instead. With full access the device becomes an owner device: the
+            grant holds manage and every other capability, and the envelope
+            holds the owner signing key too.
         - The new device verifies the grant against the trust anchor that
             entered its fingerprint, unwraps its keys and starts work.
         - When a revocation began a new access epoch after the approval, the new
@@ -56,13 +60,15 @@ export anchor DevicePairing:
             fills it in, because an owner who could copy it from that screen
             would prove nothing. Both devices say that the code must come from
             the screen of the new device and not from a message of someone else.
-        - An enrolled device can ask to become an owner device. It posts a
+        - An enrolled device with limited access can ask for full access. It posts a
             request with the keys that it has, and the owner types its
             fingerprint as for a new device.
-        - A device gets the owner signing key only by that choice, which is
-            never the default. A request that did not ask for it cannot be
-            approved with it, and the new device uses the key only when it is
-            the owner key of the verified history.
+        - A device gets the owner signing key only when its request asked for it
+            and the approval names it. An approval that names no capabilities
+            never gives it. The new device uses the key only when it is the
+            owner key of the verified history.
+        - The approval of an enrolled device that asks for full access offers no
+            lesser choice: the owner approves it or rejects it.
         - The envelope holds the scope access keys of every epoch, because the
             new device reads the whole retained history.
         - A hostile service can choose keys on both sides, so what it needs is

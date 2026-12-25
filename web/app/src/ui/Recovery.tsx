@@ -152,7 +152,7 @@ export function Recovery() {
     const now = lead();
     const had = now.startsWith("saved");
     if (now === "replaced") return {
-      mark: "pending", title: "Another owner device made a newer kit",
+      mark: "pending", title: "Another device with full access made a newer kit",
       text: "That kit counts now. The one that was made here opens nothing, so delete its file.",
       actions: <button class="btn primary" onClick={() => void forgetOurs()}>Forget the one made here</button>,
     };

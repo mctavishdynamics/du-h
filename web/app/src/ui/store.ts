@@ -387,7 +387,7 @@ export function close() {
     const name = vault()?.label;
     await auth.signOut(csrf).catch(() => {});
     await lock();
-    setParting(`This browser kept nothing. Remove ${name} in Devices on an owner device when you no longer use it.`);
+    setParting(`This browser kept nothing. Remove ${name} in Devices on a device with full access when you no longer use it.`);
   }, "Lock");
 }
 
@@ -869,7 +869,7 @@ export function erased(state?: string) {
     await (ours ? erase() : lock());
   };
   return (erasing ??= go()
-    .then(() => void setParting("An owner device removed this browser from the vault. Its keys and cached data were deleted here."))
+    .then(() => void setParting("A device with full access removed this browser from the vault. Its keys and cached data were deleted here."))
     .finally(() => (erasing = null)));
 }
 
@@ -878,10 +878,10 @@ export async function forgetDevice() {
   if (above) {
     const folder = vault() ? title() : "the shared folder";
     await erase();
-    return above.gone(SHARED, `This browser forgot the keys of ${folder}. ${vault()?.person ? "Tell its owner to remove this device." : `Also remove ${name} there on another owner device.`}`);
+    return above.gone(SHARED, `This browser forgot the keys of ${folder}. ${vault()?.person ? "Tell its owner to remove this device." : `Also remove ${name} there on another device with full access.`}`);
   }
   await erase();
-  setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
+  setParting(`This browser forgot its keys. Also remove ${name} in Devices on a device with full access; until then it stays in the list.`);
 }
 
 /** Without the passphrase nothing here opens again, so everything goes: the
@@ -894,7 +894,7 @@ export async function forgetBrowser() {
   await dropKept();
   await kept.clearAll().catch(() => {});
   await lock();
-  setParting(`This browser forgot its keys. Also remove ${name ?? "it"} in Devices on an owner device; until then it stays in the list. Each shared folder has a list of its own.`);
+  setParting(`This browser forgot its keys. Also remove ${name ?? "it"} in Devices on a device with full access; until then it stays in the list. Each shared folder has a list of its own.`);
 }
 
 /** The encrypted previews that this browser keeps, and their size. */

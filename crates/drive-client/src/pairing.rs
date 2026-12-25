@@ -37,9 +37,10 @@ pub const REQUEST_LIFETIME_MINUTES: u64 = 10;
 pub const CODE_VERSION: u32 = 2;
 /// The characters of a fingerprint.
 pub const FINGERPRINT_CHARACTERS: usize = 20;
-/// The capabilities that a pairing gives by default. An owner device gives
-/// manage only by an explicit choice, to a device that asked for it, and
-/// always together with every other capability.
+/// The capabilities that a pairing gives when the approval names none. Manage
+/// is given only when the approval names it, to a device that asked for it,
+/// and always together with every other capability. The apps name it for a
+/// device of the owner unless the person turns it off.
 pub const PAIRABLE: u64 = caps::READ | caps::CONTRIBUTE | caps::DERIVE | caps::VERIFY;
 
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -238,7 +239,7 @@ impl Session {
         let owns = capabilities & caps::MANAGE != 0;
         if owns && capabilities != caps::ALL {
             return Err(ArchiveError::invalid(
-                "an owner device holds every capability, not manage alone",
+                "full access holds every capability, not manage alone",
             ));
         }
         if capabilities & !request.capabilities != 0 {
@@ -390,7 +391,7 @@ pub fn complete_pairing(
 ) -> Result<DeviceState> {
     let refused = |why: &str| {
         ArchiveError::auth(format!(
-            "the pairing was not approved by an owner device: {why}"
+            "the pairing was not approved by a device with full access: {why}"
         ))
     };
     let archive = Archive::load(vec![store.source()?], vault, &trust_anchor)

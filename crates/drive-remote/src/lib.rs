@@ -1313,7 +1313,7 @@ pub fn owner_status(s: &mut Session, remote: &RemoteStore, request: Id) -> Resul
     s.reload()?;
     if s.keys.owner.is_none() {
         return Err(ArchiveError::auth(
-            "the approval did not make this device an owner device",
+            "the approval did not give this device full access",
         ));
     }
     Ok("owner".into())

@@ -233,7 +233,7 @@ impl Drive {
         let Some(Modal::Approve { request, asks, known, owner, person }) = self.dialogs.open().map(|o| &o.modal) else { return };
         let owns = *owner == Some(true);
         if known.is_some() && !owns {
-            return self.dialog_error("Confirm that it becomes an owner, or reject the request.", cx);
+            return self.dialog_error("Confirm the full access, or reject the request.", cx);
         }
         let code = self.fields.code.read(cx).text();
         let label = known.clone().unwrap_or_else(|| self.fields.label.read(cx).text().trim().to_string());
@@ -247,7 +247,7 @@ impl Drive {
         // The role of a person comes from the signed invitation.
         let bits: u64 = if person.is_some() { 0 } else { asks.iter().map(|a| match a.as_str() { "read" => 1, "contribute" => 2, "manage" if owns => 4, "derive" => 8, "verify" => 16, _ => 0 }).sum() };
         let request = json!({"op": "approve", "request": request, "code": code, "label": label, "capabilities": bits});
-        let done = if let Some((name, _)) = person { format!("{name} may now open this folder with {label}.") } else if owns { format!("{label} is an owner device now.") } else { format!("{label} may now open this vault.") };
+        let done = if let Some((name, _)) = person { format!("{name} may now open this folder with {label}.") } else if owns { format!("{label} has full access now.") } else { format!("{label} may now open this vault.") };
         self.change_in(request, done, cx)
     }
 
@@ -549,7 +549,7 @@ impl Drive {
                 let warning = p("Look at that device and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.".into());
                 let mut body = match known {
                     Some(label) => vec![
-                        p(format!("{label} is in this vault already and asks to own it too.")), warning,
+                        p(format!("{label} is in this vault already and asks for full access.")), warning,
                         self.field(t, "Code on that device", &self.fields.code),
                     ],
                     None => vec![warning,
@@ -557,8 +557,8 @@ impl Drive {
                         self.field(t, "Name for the device", &self.fields.label),
                     ],
                 };
-                if let Some(on) = *owner {
-                    body.push(ui::check(t, "approve-owner", "Make it an owner device", on, cx.listener(move |this, _, _, cx| {
+                if let (Some(on), None) = (*owner, known) {
+                    body.push(ui::check(t, "approve-owner", "Full access", on, cx.listener(move |this, _, _, cx| {
                         if let Some(dialogs::Open { modal: Modal::Approve { owner, .. }, error, .. }) = this.dialogs.open_mut() {
                             *owner = Some(!on);
                             error.clear();
@@ -571,20 +571,20 @@ impl Drive {
                 }
                 body.push(if let Some((name, role)) = person {
                     dim(&format!("{name}: {}. The invitation fixed this.", shares::role_of(role)))
-                } else if *owner == Some(true) {
-                    div().text_color(t.pending).child("An owner device can add and remove every device, this one too, and delete files for good. Do this only for a device of your own.").into_any_element()
                 } else if known.is_some() {
-                    dim("Without this choice nothing changes for it.")
+                    dim("It can then also add and remove devices, this one too, and delete files for good.")
+                } else if *owner == Some(true) {
+                    dim("It can also add and remove devices, this one too, and delete files for good. Turn this off for a device that is not yours alone.")
                 } else {
-                    dim(&format!("It will be able to {}. It can never approve devices or delete files for good.", devices::can(asks)))
+                    dim(&format!("It will be able to {}. It cannot add or remove devices or delete files for good.", devices::can(asks)))
                 });
-                (if known.is_some() { "Another owner device" } else { "Approve a new device" }.into(), body, vec![cancel("Cancel", cx), ok(if busy { "Approving…" } else { "Approve" }, cx)])
+                (known.as_ref().map_or_else(|| "Approve a new device".to_string(), |label| format!("Full access for {label}")), body, vec![cancel("Cancel", cx), ok(if busy { "Approving…" } else { "Approve" }, cx)])
             }
-            Modal::AskOwner { code, expires, .. } => ("Make this computer an owner".into(), vec![
-                p("On a device that owns the vault, open Devices and enter this code there.".into()),
+            Modal::AskOwner { code, expires, .. } => ("Full access for this computer".into(), vec![
+                p("On a device with full access, open Devices and enter this code there.".into()),
                 div().id("owner-code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
                     .font_family("JetBrains Mono").text_size(em(18.)).child(code.clone()).into_any_element(),
-                dim(&format!("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the owner device; the request ends {}.", ui::when(*expires))),
+                dim(&format!("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the approval; the request ends {}.", ui::when(*expires))),
             ], vec![cancel("Stop waiting", cx), copies("copy-owner-code", "Copy the code", code.clone(), "The code is copied.", cx)]),
             Modal::Revoke { device, label } => {
                 let device = device.clone();
@@ -652,7 +652,7 @@ impl Drive {
             }
             Modal::Forgot => ("The passphrase is forgotten".into(), vec![
                 p("Nobody can reset it, not the operator and not support. Your files are not lost while one of these is left:".into()),
-                p("Another device that opens the vault. Set this one aside and join again; an owner device approves it.".into()),
+                p("Another device that opens the vault. Set this one aside and join again; a device with full access approves it.".into()),
                 p("The recovery kit. With it this computer brings every file back, also without the service.".into()),
                 dim("Setting the vault aside deletes nothing, here or on the server. If you remember the passphrase, you can go back to it."),
             ], vec![cancel("Try again", cx), button(t, "forgot-kit", "Use the kit", Kind::Plain, !busy, cx.listener(|this, _, w, cx| {

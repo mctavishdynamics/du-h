@@ -8,7 +8,7 @@ import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
-const LINE = "Only this browser owns the vault, and a browser can lose its keys.";
+const LINE = "Only this browser can add or remove devices, and a browser can lose its keys.";
 
 await steps("joined", {}, async (p) => {
   await newVault(p, "Laptop");
@@ -25,10 +25,10 @@ await steps("joined", {}, async (p) => {
   await see(p, "This folder is empty");
   if (await text(p, LINE)) throw new Error("the line came back");
   await go(p, "Settings");
-  await see(p, "Only this browser owns the vault");
+  await see(p, "Only this browser has full access");
   await shot(p, "j2-settings");
-  await press(p, "Add an owner device");
-  await see(p, "Only one device owns this vault");
+  await press(p, "Open Devices");
+  await see(p, "Only this browser has full access");
   step("a vault with one owner device says so in Settings and Devices, and in one line that can be put away");
 
   const other = await browser("desk");
@@ -38,7 +38,7 @@ await steps("joined", {}, async (p) => {
     // The request comes from an app that computes the code in another way.
     let version = 1;
     rules.of = (r) => (r.method === "GET" && /\/pairings$/.test(r.url) ? { edit: (t) => t.replace(/"codeVersion":\d+/g, `"codeVersion":${version}`) } : null);
-    const code = await askToJoin(q, "Desk", "own the vault too");
+    const code = await askToJoin(q, "Desk");
     await see(p, "The app on that device needs an update");
     if (await text(p, "Enter its code")) throw new Error("a request that cannot be approved takes a code");
     await button(p, "Reject");
@@ -49,7 +49,7 @@ await steps("joined", {}, async (p) => {
     await unlock(p);
     await go(p, "Devices");
     await see(p, "This page is older than the app on that device");
-    await see(p, "Only one device owns this vault");
+    await see(p, "Only this browser has full access");
     await button(p, "Reload this page");
     if (await text(p, "Enter its code")) throw new Error("an older page takes a code");
     await shot(p, "j4-old-page");
@@ -60,11 +60,10 @@ await steps("joined", {}, async (p) => {
     await press(p, "Enter its code");
     await field(p, "Code on", code);
     await field(p, "Name for the device", "Desk");
-    await (await p.waitForSelector('.dialog input[type="checkbox"]')).click();
     await press(p, "Approve");
-    await see(p, "Desk owns this vault now, too.");
+    await see(p, "Desk has full access now.");
     const head = await revision(p);
-    if (await text(p, "Only this browser owns the vault")) throw new Error("Settings still says that there is one owner");
+    if (await text(p, "Only this browser has full access")) throw new Error("Settings still says that there is one owner");
     step("a request of another version took no code, and the list said which app needs the update");
 
     // The new browser says once what nobody could check for it.
@@ -172,7 +171,7 @@ await steps("joined", {}, async (p) => {
     await (await p.waitForSelector(".dialog .btn.danger")).click();
     await see(p, "Desk was removed.");
     await look(q);
-    await see(q, "An owner device removed this browser from the vault. Its keys and cached data were deleted here.");
+    await see(q, "A device with full access removed this browser from the vault. Its keys and cached data were deleted here.");
     await see(q, "Set up this browser");
     await shot(q, "j13-removed");
     const records = await q.evaluate(async () => {

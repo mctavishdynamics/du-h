@@ -1,4 +1,4 @@
-// Which devices own the vault, and a browser that keeps nothing.
+// Which devices have full access, and a browser that keeps nothing.
 //
 //   node test/owners.mjs <page url> <work folder>
 
@@ -21,45 +21,50 @@ const allow = async (p, code, name) => {
 await steps("owners", {}, async (p) => {
   await newVault(p, "Laptop");
   await go(p, "Devices");
-  await see(p, "Only one device owns this vault");
-  await see(p, "It is this browser");
+  await see(p, "Only this browser has full access");
+  await see(p, "Join with another device of yours, and give it full access here.");
   await shot(p, "o1-only-owner");
   const second = await browser("second-owner");
   const third = await browser("borrowed");
   try {
-    // A device joins without owning, and asks for it afterwards.
+    // A device joins with limited access, and asks for all afterwards.
     const q = second.p;
     await signIn(q);
     await allow(p, await askToJoin(q, "Desk"), "Desk");
-    if (await p.$('.dialog input[type="checkbox"]')) throw new Error("a device that did not ask can be made an owner");
+    if (!(await p.$eval('.dialog input[type="checkbox"]', (e) => e.checked))) throw new Error("full access is not suggested for an own device");
+    await see(p, "It can also add and remove devices");
+    await shot(p, "o2-approve");
+    await check(p, "Full access");
+    await see(p, "Limited: it can read, add and change files.");
     await press(p, "Approve");
+    await see(p, "Limited access: can read");
+    await see(p, "Your other devices can use the files, but they have limited access.");
+    await shot(p, "o2-limited");
     await field(q, "Unlock passphrase", PASS);
     await field(q, "Repeat it", PASS);
     await press(q, "Open the vault");
-    await go(q, "Only one owner device");
-    await see(q, "Make this browser an owner too if it is yours alone");
+    await go(q, "One device with full access");
+    await see(q, "Get full access here too if this browser is yours alone");
     await shot(q, "o2-second");
-    await press(q, "Make this one an owner");
+    await press(q, "Get full access");
     const code = await codeOf(q);
     await shot(q, "o3-ask");
-    await see(p, "Desk asks to own the vault too");
+    await see(p, "Desk asks for full access");
     await allow(p, "ZZZZZ ZZZZZ ZZZZZ ZZZZZ");
-    const off = () => p.evaluate(() => [...document.querySelectorAll(".dialog button")].find((b) => b.textContent === "Approve").disabled);
-    if (!(await off())) throw new Error("the ownership needs no choice of its own");
-    await check(p, "Make it an owner device");
+    if (await p.$('.dialog input[type="checkbox"]')) throw new Error("the request for full access offers less");
     await press(p, "Approve");
     await p.waitForSelector('.dialog [role="alert"]');
-    if (await q.evaluate(() => document.body.innerText.includes("owns the vault now"))) throw new Error("a wrong code made an owner");
+    if (await q.evaluate(() => document.body.innerText.includes("has full access now"))) throw new Error("a wrong code gave full access");
     await field(p, "Code on", code);
     await shot(p, "o4-approve-owner");
     await press(p, "Approve");
-    await see(q, "This browser owns the vault now, too.");
-    await gone(p, "Only one device owns this vault");
-    await gone(q, "Only one device owns this vault");
-    await until("two owners", () => q.evaluate(() => (document.body.innerText.match(/Owns the vault/g) ?? []).length === 2));
+    await see(q, "This browser has full access now.");
+    await gone(p, "Only this browser has full access");
+    await gone(q, "Only one device has full access");
+    await until("two owners", () => q.evaluate(() => (document.body.innerText.match(/Full access\. Last seen/g) ?? []).length === 2));
     const lines = await p.$$eval("main li", (l) => l.filter((x) => x.innerText.includes("Desk")).length);
     if (lines !== 1) throw new Error(`the device has ${lines} lines`);
-    step("a device that was in the vault became its second owner, after the right code and a choice");
+    step("a device that was in the vault got full access, after the right code");
 
     // A computer of somebody else.
     const r = third.p;
@@ -116,11 +121,11 @@ await steps("owners", {}, async (p) => {
     await (await p.waitForSelector('.standing input[type="file"]')).uploadFile(join(downloads, counts));
     await see(p, "The new kit opens everything");
     await q.evaluate(() => void dispatchEvent(new Event("online")));
-    await see(q, "Another owner device made a newer kit");
+    await see(q, "Another device with full access made a newer kit");
     await shot(q, "o8-overtaken");
     await press(q, "Forget the one made here");
     await see(q, "Delete the kit file that was made here.");
-    await gone(q, "Another owner device made a newer kit");
+    await gone(q, "Another device with full access made a newer kit");
     step("a kit that another owner overtook was named and forgotten");
 
     await go(p, "Devices");
@@ -134,14 +139,14 @@ await steps("owners", {}, async (p) => {
     await see(q, "A browser cannot take itself off the list");
     await field(q, "Type", "Desk");
     await press(q, "Remove it");
-    await see(q, "Also remove Desk in Devices on an owner device");
+    await see(q, "Also remove Desk in Devices on a device with full access");
     await shot(q, "o7-removed");
     await go(p, "Devices");
     const remove = await p.waitForSelector('::-p-xpath(//li[contains(., "Desk")]//button[normalize-space()="Remove"])');
     await remove.click();
     await (await p.waitForSelector(".dialog .btn.danger")).click();
     await see(p, "Desk was removed.");
-    await see(p, "Only one device owns this vault");
+    await see(p, "Only this browser has full access");
     await button(p, "Remove");
     step("an owner that left was removed, and the vault has one owner again");
   } finally {

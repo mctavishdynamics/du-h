@@ -13,10 +13,10 @@ await steps("deployment", {}, async (p) => {
   await field(p, "Unlock passphrase", PASS);
   await field(p, "Repeat it", PASS);
   await press(p, "Open the vault");
-  await go(p, "Only one owner device");
-  await press(p, "Make this one an owner");
+  await go(p, "One device with full access");
+  await press(p, "Get full access");
   await help(`own ${await codeOf(p)}`);
-  await see(p, "This browser owns the vault now, too.");
+  await see(p, "This browser has full access now.");
   await go(p, "Storage and copies");
   await see(p, "Choose how this vault is deployed");
   await see(p, "Recovery depends on whoever runs this service");

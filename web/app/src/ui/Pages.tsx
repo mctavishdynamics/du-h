@@ -433,7 +433,7 @@ export function Devices(p: { onMenu: () => void }) {
   const gone = () => (vault()?.owner && !rows.error ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
   return (
     <Page title="Devices" onMenu={p.onMenu}>
-      <Show when={!SHARED}><OnlyOwner asks={asks().some((a) => !a.outdated)} /></Show>
+      <Show when={!SHARED}><OnlyOwner asks={asks().some((a) => !a.outdated)} others={current().some((d) => !d.thisDevice && !isWorker(d.capabilities))} /></Show>
       <Show when={asks().length}>
         <section class="section">
           <h2>Waiting for your approval</h2>
@@ -442,8 +442,8 @@ export function Devices(p: { onMenu: () => void }) {
               {(a) => (
                 <li class="line">
                   <span class="grow">
-                    <span class="lead">{known(a) ? `${known(a)} asks to own the vault too` : "A new device"}</span> <span class="dim">({a.platform})</span><br />
-                    <span class="small dim">{known(a) ? "It is in this vault already" : a.capabilities.includes("manage") ? "Asks to open the vault and to own it too" : can(a.capabilities).replace(/^Can/, "Asks to")}; the request ends {when(a.expiresAt * 1000)}</span>
+                    <span class="lead">{known(a) ? `${known(a)} asks for full access` : "A new device"}</span> <span class="dim">({a.platform})</span><br />
+                    <span class="small dim">{known(a) ? "It is in this vault already" : a.capabilities.includes("manage") ? "Asks for full access" : can(a.capabilities).replace(/^Can/, "Asks to")}; the request ends {when(a.expiresAt * 1000)}</span>
                     <Show when={a.outdated}>
                       <br /><span class="small stalled">{a.newer
                         ? "This page is older than the app on that device. Reload it, and then approve the request here."
@@ -467,9 +467,9 @@ export function Devices(p: { onMenu: () => void }) {
             <For each={current()}>
               {(d) => (<>
                 <li class="line">
-                  <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
+                  <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities).replace(/^Can/, "Limited access: can")}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
                   <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
-                  <Show when={!SHARED && !vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
+                  <Show when={!SHARED && !vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Get full access</button></Show>
                 </li>
                 <Show when={vault()?.owner && isWorker(d.capabilities)}>
                   <li class="line"><Worker device={d.device} label={d.label ?? d.device.slice(0, 8)} state={d.worker} changed={() => void refetch()} onLimits={() => setLimited(d)} /></li>
@@ -491,7 +491,7 @@ export function Devices(p: { onMenu: () => void }) {
         </Show>
         <p class="dim">{SHARED
           ? vault()?.owner ? "Each device joins this folder by itself, also your own ones: choose Join a shared folder on it. Its request then appears here." : "The owner of the folder adds and removes devices. To use it on another device of yours, choose Join a shared folder there."
-          : vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "An owner device adds and removes devices."}</p>
+          : vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "A device with full access adds and removes devices."}</p>
       </section>
       <Show when={gone().length}>
         <section class="section">
@@ -796,14 +796,14 @@ function RemoveDevice(p: { onClose: () => void }) {
       <Show when={!only()} fallback={
         <>
           <p>
-            The recovery kit is not tested, and no other device owns this vault. Without this browser nobody could open the files again, so it cannot be removed now.
+            The recovery kit is not tested, and no other device has full access. Without this browser nobody could open the files again, so it cannot be removed now.
           </p>
           <Show when={!kitKept()}><p class="dim">Test a saved kit under Recovery first, or make a new one.</p></Show>
         </>
       }>
         <p>
-          This browser forgets its keys. To open the vault here again, you join it from an owner device.
-          {last() ? " No other device owns this vault, so afterwards only the recovery kit brings your files back." : " A browser cannot take itself off the list, so then remove it in Devices on an owner device."}
+          This browser forgets its keys. To open the vault here again, you join it from a device with full access.
+          {last() ? " No other device has full access, so afterwards no device can be added to this vault, and with no device left only the recovery kit brings your files back." : " A browser cannot take itself off the list, so then remove it in Devices on a device with full access."}
         </p>
         <label class="field">
           <span>Type <b>{label()}</b> to remove it</span>
@@ -830,7 +830,7 @@ function Warned(p: { onClose: () => void }) {
           if (!m) return void setError("Paste the revision and the whole digest.");
           try {
             const { ok } = await core.callWith("history");
-            if (!ok.owner) throw new Error("Only an owner device decides.");
+            if (!ok.owner) throw new Error("Only a device with full access decides.");
             if (ok.kind !== "none") return void (p.onClose(), await decide());
             setKeep(ok.last);
             setLost({ revision: Number(m[1]), digest: m[2].toLowerCase() });
@@ -884,7 +884,7 @@ export function Settings(p: { onMenu: () => void }) {
   };
   return (
     <Page title="Settings" onMenu={p.onMenu}>
-      <Show when={vault()?.owner} fallback={<p class="dim">{SHARED ? "The owner names this folder and keeps its recovery key." : "An owner device keeps the recovery kit and the name of this vault."}</p>}>
+      <Show when={vault()?.owner} fallback={<p class="dim">{SHARED ? "The owner names this folder and keeps its recovery key." : "A device with full access keeps the recovery kit and the name of this vault."}</p>}>
         <Show when={!SHARED}><Recovery /></Show>
         <section class="section">
           <h2>{SHARED ? "Shared folder" : "Vault"}</h2>
@@ -899,9 +899,9 @@ export function Settings(p: { onMenu: () => void }) {
           </form>
           <ul class="table">
             <Show when={!SHARED && vault()?.ownerDevices === 1}>
-              <Setting title={<span class="stalled">Only this browser owns the vault</span>}
-                text="A browser loses its keys when its data is cleared. Then nobody can add or remove devices any more. Make a second device of yours an owner.">
-                <button class="btn" onClick={() => go("devices")}>Add an owner device</button>
+              <Setting title={<span class="stalled">Only this browser has full access</span>}
+                text="A browser loses its keys when its data is cleared. Then no device can be added or removed any more. Give a second device of yours full access.">
+                <button class="btn" onClick={() => go("devices")}>Open Devices</button>
               </Setting>
             </Show>
             <Setting title="Another device warns about the history" text="A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.">
@@ -922,7 +922,7 @@ export function Settings(p: { onMenu: () => void }) {
             <Setting title={<span class="stalled">This browser may delete its keys when space is short</span>}
               text={vault()?.owner
                 ? "It did not promise to keep them. Pair a second device and keep a tested recovery kit, so that you never depend on this browser."
-                : "It did not promise to keep them. If that happens, pair this browser again from an owner device."}>
+                : "It did not promise to keep them. If that happens, pair this browser again from a device with full access."}>
               <button class="btn" onClick={() => go("devices")}>Show devices</button>
             </Setting>
           </Show>

@@ -6,7 +6,7 @@ keys. This guide says what to do at the start, once a year, and on a bad day.
 Three things keep your files safe. Set them up on the first day:
 
 1. **A tested recovery kit**, in two places, apart from your computers.
-2. **A second owner device**, so that one broken computer changes nothing.
+2. **A second device with full access**, so that one broken computer changes nothing.
 3. **A second copy of the storage**, with another provider or on another disk.
 
 Words that this guide uses:
@@ -15,7 +15,8 @@ Words that this guide uses:
 | --- | --- |
 | Vault | All your files and folders, with their earlier versions |
 | Recovery kit | One text file that opens the vault when all devices are gone |
-| Owner device | A device that can also add and remove devices and delete for good |
+| Full access | What your own devices have: they can also add and remove devices and delete for good |
+| Limited access | For a device that others use too: it can read, add and change files |
 | Unlock passphrase | Opens the vault on one device. The server never gets it |
 | Account password | Signs you in at the sign-in page. It opens no file |
 
@@ -39,15 +40,15 @@ macOS and Windows are not supported yet. `docs/PLATFORMS.md` says what is missin
 6. The page that saves the kit offers the recovery reader, `recovery-reader.zip`. Keep it with
    the kit. It works without the server.
 
-## A second owner device
+## A second device
 
 1. Open the drive on the other device, sign in, and choose to join the vault.
-2. In a browser, choose **Keep it, and let it own the vault too**.
+2. In a browser, choose **Keep it in this browser**.
 3. The device shows a code. On your first device open **Devices** and type that code there. Type
    it from the screen of the new device, never from a message: the code proves that nobody put
    another key in between.
-4. Make it an owner device when you approve it. A browser that joined without that asks later, in
-   **Devices**, with **Make this one an owner**.
+4. Leave **Full access** on for a device that is yours alone, and turn it off for one that others use
+   too. A device that joined with limited access asks later, in **Devices**, with **Get full access**.
 
 On the command line, the new computer asks like this:
 
@@ -55,16 +56,16 @@ On the command line, the new computer asks like this:
 drive sign-in --service https://drive.example.org
 drive pair --service https://drive.example.org --label laptop
 drive pair-wait
-drive become-owner
 ```
 
-The first device lists the requests with `drive pairings` and approves each one with its code. The
-second request, to own the vault, needs `--capabilities owner`:
+The first device lists the requests with `drive pairings` and approves this one with its code. It says
+what the new one gets, and asks first. In a script, name it: `full`, or less, such as `read,contribute`:
 
 ```sh
-drive approve REQUEST --code CODE --label laptop
-drive approve REQUEST --code CODE --label laptop --capabilities owner
+drive approve REQUEST --code CODE --label laptop --capabilities full
 ```
+
+A computer that joined with less asks for more with `drive full-access`.
 
 A computer that is not yours joins with **Only until I close this tab**. Remove it in **Devices**
 afterwards.
@@ -173,7 +174,7 @@ place holds everything, and what to do when it does not.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 
-- **A folder with a place of its own.** With spread files, an owner device can choose where the
+- **A folder with a place of its own.** With spread files, a device with full access can choose where the
   new files of a folder go: in the browser in the preview panel of the folder, in the window in
   its menu, or with a command:
 
@@ -286,7 +287,7 @@ cannot read them.
 ### A computer that does the work
 
 A worker is a second computer that makes previews, video copies and the search index while the others are off.
-`deploy/README.md` says how to set one up. On an owner device, **Devices** shows what it does, and you can:
+`deploy/README.md` says how to set one up. On a device with full access, **Devices** shows what it does, and you can:
 
 - **Pause** it: it stops at once. **Drain** it: it ends the job in hand and takes no other. **Let it work** ends both.
 - Set **Limits**: which work it takes, how many processor cores, how much memory and disk, and between which
@@ -438,20 +439,20 @@ Then look at four more things:
 
 - Is the second copy of the kit still where you think it is?
 - Does **Devices** list only devices that you still have? Remove the others.
-- Do you have at least two owner devices?
+- Do you have at least two devices with full access?
 - Does the operator still have the key of the database backup? `deploy/README.md` says how to try it.
 
 ## I lost a device
 
-1. On an owner device, open **Devices** and remove the lost one, or run `drive revoke NAME`. It
+1. On a device with full access, open **Devices** and remove the lost one, or run `drive revoke NAME`. It
    loses its access at once. What it had on its own disk stays there, behind its passphrase.
 2. If the account was signed in there, change the account password too.
 3. If the recovery kit was on it, make a new kit, as the next part says.
-4. Join the new device as at the start. Make it an owner device if the lost one was one.
+4. Join the new device as at the start. Leave **Full access** on if it is yours alone.
 
 ## I lost the recovery kit, or somebody saw it
 
-You need an owner device. In the browser, open **Settings** and choose
+You need a device with full access. In the browser, open **Settings** and choose
 **Replace a lost kit**. On the command line:
 
 ```sh
@@ -508,7 +509,7 @@ Your files are not. Your devices keep their keys, and the copy of the storage ha
 - **The server comes back.** The operator restores the database from its backup, or starts with an
   empty one and takes the vault in again from the storage. `deploy/shared/README.md` has both ways,
   step by step. Your devices then work as before. If one of them warns about the history, open the
-  drive on an owner device, which decides.
+  drive on a device with full access, which decides.
 - **There will be no server again.** Restore everything with the reader, and keep the storage until
   you have opened some of the files.
 

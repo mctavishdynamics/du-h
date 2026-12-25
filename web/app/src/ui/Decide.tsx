@@ -8,9 +8,9 @@ import { Dialog } from "./parts";
 import { plain, plural, when } from "./format";
 
 const short = (h: Head) => `Revision ${h.revision} (${h.digest.slice(0, 12)})`;
-const who = (l: NonNullable<Way["removes"]>) => l.map((r) => `${r.label ?? r.device.slice(0, 8)}${r.owner ? ", an owner device" : ""}`).join("; ");
+const who = (l: NonNullable<Way["removes"]>) => l.map((r) => `${r.label ?? r.device.slice(0, 8)}${r.owner ? ", a device with full access" : ""}`).join("; ");
 /** Why a way is not open to an owner device; another device decides nothing. */
-const barred = (w: Way) => (w.refused && !/^only an owner device/.test(w.refused) ? w.refused : "");
+const barred = (w: Way) => (w.refused && !/^only a device with full access/.test(w.refused) ? w.refused : "");
 const TITLE = {
   none: "", lost: "The history of this vault lost its end", fork: "The history of this vault splits", repair: "A change in this vault is not valid",
 };
@@ -86,7 +86,7 @@ export function Decide() {
         <p>After revision {d().forkPoint} two devices went on without each other, or somebody changed the service. Only one of these ends can be the history of the vault.</p>
       </Show>
       <Show when={d().kind === "repair"}>
-        <p>{d().bad?.label ?? "A device"} wrote revision {d().bad?.revision}, and no device can apply it. The vault shows what was before it and takes no change until {d().owner ? "you go on from there" : "an owner device goes on from there"}.</p>
+        <p>{d().bad?.label ?? "A device"} wrote revision {d().bad?.revision}, and no device can apply it. The vault shows what was before it and takes no change until {d().owner ? "you go on from there" : "a device with full access goes on from there"}.</p>
         <Show when={d().bad?.reason}><p class="small dim">The reason: {d().bad!.reason}.</p></Show>
       </Show>
       <p class="dim">{d().kind === "repair"
@@ -118,8 +118,8 @@ export function Decide() {
         <dl class="facts"><For each={ways()}>{(w) => <Lost way={w} />}</For></dl>
       </Show>
       <Show when={!d().owner}>
-        <Show when={d().kind === "lost"} fallback={<p>Only an owner device decides this. Open the vault there: it shows the same.</p>}>
-          <p>Only an owner device decides. Open Settings there, choose Decide beside Another device warns, and paste what this browser verified last:</p>
+        <Show when={d().kind === "lost"} fallback={<p>Only a device with full access decides this. Open the vault there: it shows the same.</p>}>
+          <p>Only a device with full access decides. Open Settings there, choose Decide beside Another device warns, and paste what this browser verified last:</p>
           <div class="command"><code>{line()}</code></div>
         </Show>
       </Show>

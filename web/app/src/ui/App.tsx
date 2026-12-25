@@ -108,7 +108,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       <Show when={!SHARED && vault()!.ownerDevices === 1 && (!vault()!.owner || vault()!.recovery === "recovery-ready")}>
         <button class="nav" classList={{ stalled: vault()!.owner }} onClick={() => to("devices")}>
           <Icon name="warn" />
-          Only one owner device
+          One device with full access
         </button>
       </Show>
       <div class="tree" ref={tree} style={held() === undefined ? {} : { flex: `0 0 ${held()}px` }}>
@@ -243,7 +243,7 @@ function Lines() {
       <Show when={!SHARED && vault()!.owner && vault()!.ownerDevices === 1 && !away()}>
         <div class="banner quiet">
           <Icon name="devices" />
-          <span class="grow">Only this browser owns the vault, and a browser can lose its keys. <button class="name-link" onClick={() => go("devices")}>Add an owner device</button></span>
+          <span class="grow">Only this browser can add or remove devices, and a browser can lose its keys. <button class="name-link" onClick={() => go("devices")}>Give another device full access</button></span>
           <IconButton icon="close" label="Put this line away" onClick={() => (localStorage.setItem(at(), "1"), setAway(true))} />
         </div>
       </Show>

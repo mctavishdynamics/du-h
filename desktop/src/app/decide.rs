@@ -124,7 +124,7 @@ impl Drive {
                 list.push(("This computer", "Verified this one last".into()));
             }
             let label = |d: &Value| d["label"].as_str().map_or_else(|| text(d, "device").get(..8).unwrap_or("").to_string(), str::to_string);
-            let removes: Vec<String> = c["removes"].as_array().into_iter().flatten().map(|d| label(d) + if d["owner"] == true { ", an owner device" } else { "" }).collect();
+            let removes: Vec<String> = c["removes"].as_array().into_iter().flatten().map(|d| label(d) + if d["owner"] == true { ", a device with full access" } else { "" }).collect();
             if !removes.is_empty() {
                 list.push(("Removes", removes.join("; ")));
             }
@@ -140,7 +140,7 @@ impl Drive {
                 .into_any_element());
         }
         if !h.is_null() && !owner {
-            body.push(div().child("Only an owner device decides. Open Settings there, choose Another device warns, and paste what this computer verified last:").into_any_element());
+            body.push(div().child("Only a device with full access decides. Open Settings there, choose Another device warns, and paste what this computer verified last:").into_any_element());
             body.push(row().child(div().id("last-head").role(Role::Label).aria_label(head_line(last)).flex_1().min_w(em(0.)).p(em(8.)).rounded(em(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(em(12.)).child(head_line(last)))
                 .child(copy("copy-head", head_line(last), cx)).into_any_element());
         }
@@ -215,7 +215,7 @@ impl Drive {
         };
         self.dialogs.work(number);
         self.ask(json!({"op": "history"}), cx, move |this, r, cx| match r {
-            Ok(v) if v["owner"] != true => _ = this.dialogs.fail(number, "Only an owner device decides.".into()),
+            Ok(v) if v["owner"] != true => _ = this.dialogs.fail(number, "Only a device with full access decides.".into()),
             Ok(v) if v["kind"] != "none" => _ = this.dialogs.fail(number, "This computer has a decision of its own to make first.".into()),
             Ok(v) => {
                 this.dialogs.close(number);

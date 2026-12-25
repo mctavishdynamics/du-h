@@ -729,9 +729,17 @@ fn the_commands_know_what_another_device_did() {
         "laptop",
         "--code",
         asked["fingerprint"].as_str().unwrap(),
+        "--capabilities",
+        "full",
     ]);
     assert_eq!(laptop.cli(&["pair-wait", "--timeout", "30"]).0, 0);
-    assert!(desk.refused(&["become-owner"]).contains("already"));
+    // Both can do everything, and the older name of the command still works.
+    assert!(desk.refused(&["full-access"]).contains("already"));
+    let (code, r) = laptop.cli(&["become-owner"]);
+    assert!(
+        code != 0 && r["error"].as_str().unwrap().contains("already"),
+        "{r}"
+    );
 
     // The other device adds a file; this one finds it without a look first.
     let f = desk.file("note.txt", b"one");

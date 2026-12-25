@@ -861,7 +861,7 @@ impl Drive {
                 .child(button(t, "restart-daemon", if starting { "Restarting…" } else { "Restart" }, Kind::Plain, !starting, cx.listener(|this, _, _, cx| this.start_daemon(true, cx)))).into_any_element());
         }
         if self.status["denied"] == true {
-            let words = "The service refuses this computer: an owner may have removed it. To use it again, set this vault aside and join anew.";
+            let words = "The service refuses this computer: another device may have removed it. To use it again, set this vault aside and join anew.";
             return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
                 .child(icon("warn", t.failure)).child(div().flex_1().min_w(em(0.)).child(words))
                 .child(button(t, "denied", "Set it aside…", Kind::Plain, true, cx.listener(|this, _, _, cx| {

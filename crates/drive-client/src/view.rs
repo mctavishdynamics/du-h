@@ -525,7 +525,7 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
         "nameVault" => {
             if !has_caps(s, caps::MANAGE) {
                 return Err(ArchiveError::invalid(
-                    "only an owner device names the vault",
+                    "only a device with full access names the vault",
                 ));
             }
             let name = text(req, "name")?.trim().to_string();

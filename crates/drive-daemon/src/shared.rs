@@ -553,7 +553,9 @@ impl Daemon {
         }
         let s = self.last()?;
         if s.keys.owner.is_none() || !has_caps(&s, caps::MANAGE) || s.own_person().is_some() {
-            return Err("only an owner device of your own vault makes a shared folder".into());
+            return Err(
+                "only a device with full access of your own vault makes a shared folder".into(),
+            );
         }
         Ok(s)
     }

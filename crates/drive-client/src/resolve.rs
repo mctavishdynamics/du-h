@@ -395,7 +395,7 @@ fn can_sign(state: &DeviceState, archive: &Archive, c: &Choice, now: u64) -> Res
     });
     if !owner {
         return Err(ArchiveError::auth(
-            "only an owner device resolves the history; open this on one",
+            "only a device with full access resolves the history; open this on one",
         ));
     }
     let counts = |e: &Head| {
@@ -404,7 +404,7 @@ fn can_sign(state: &DeviceState, archive: &Archive, c: &Choice, now: u64) -> Res
     };
     if !c.abandon.iter().all(counts) {
         return Err(ArchiveError::auth(
-            "the history that you give up removed this device, so its decision does not count; use another owner device, or name the branch in the recovery reader",
+            "the history that you give up removed this device, so its decision does not count; use another device with full access, or name the branch in the recovery reader",
         ));
     }
     Ok(())

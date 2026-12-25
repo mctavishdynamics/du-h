@@ -1,5 +1,5 @@
 // The service lost a revision that only a second device saw. That device
-// warns; the owner device takes its line and decides.
+// warns; the device with full access takes its line and decides.
 //
 //   node test/warns.mjs <page url> <work folder>
 //
@@ -19,6 +19,8 @@ await steps("warns", {}, async (p) => {
     await press(p, "Enter its code");
     await field(p, "Code on", code);
     await field(p, "Name for the device", "Tablet");
+    // With limited access it can warn and not decide.
+    await (await p.waitForSelector('.dialog input[type="checkbox"]')).click();
     await press(p, "Approve");
     await field(q, "Unlock passphrase", PASS);
     // Closing the tab now would lose the only copy of its keys.
@@ -27,13 +29,13 @@ await steps("warns", {}, async (p) => {
     await press(q, "Open the vault");
     await row(q, "Folder Kept");
     if (await q.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })))) throw new Error("the open vault keeps the tab");
-    // The owner device is closed while the tablet goes on.
+    // The first browser is closed while the tablet goes on.
     await p.goto("about:blank");
     await newFolder(q, "Seen by one");
     await help("lose");
     await q.evaluate(() => void dispatchEvent(new Event("online")));
     await see(q, "The history of this vault lost its end");
-    await see(q, "Only an owner device decides.");
+    await see(q, "Only a device with full access decides.");
     const line = await q.$eval(".command code", (e) => e.textContent);
     await shot(q, "w1-warns");
 

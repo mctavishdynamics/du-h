@@ -285,7 +285,11 @@ fn keys_that_change_during_a_pairing_still_arrive() {
     };
     assert_eq!(complete(&store).unwrap().access_epoch, 2);
     let e = complete(&store.copy()).err().unwrap();
-    assert!(e.message.contains("not approved by an owner device"), "{e}");
+    assert!(
+        e.message
+            .contains("not approved by a device with full access"),
+        "{e}"
+    );
 }
 
 /// Takes every revision and answers nothing, and loses the envelopes.

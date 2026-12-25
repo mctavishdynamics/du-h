@@ -117,7 +117,7 @@ pub fn set(s: &mut Session, req: &Value) -> Result<Value> {
     };
     if !has_caps(s, caps::MANAGE) {
         return Err(ArchiveError::invalid(
-            "only an owner device chooses the storage of a folder",
+            "only a device with full access chooses the storage of a folder",
         ));
     }
     let revision = commit(s, &[], |_| {

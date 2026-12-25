@@ -682,7 +682,7 @@ fn one_owner_device_is_told_and_another_asks(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
-    assert_eq!(spot("nav-devices", cx).label, "Devices, one owner");
+    assert_eq!(spot("nav-devices", cx).label, "Devices, one full access");
     press("nav-devices", cx);
     until("the page", &drive, cx, |d| d.unread.is_none());
     press("ask-owner", cx);
@@ -690,11 +690,36 @@ fn one_owner_device_is_told_and_another_asks(cx: &mut TestAppContext) {
     pause(cx, 3200);
     drive.read_with(cx, |d, _| assert!(d.dialogs.is_open()));
     *answer.lock().unwrap() = "owner";
-    until("the answer", &drive, cx, |d| !d.dialogs.is_open() && says(d, "owns the vault now"));
+    until("the answer", &drive, cx, |d| !d.dialogs.is_open() && says(d, "has full access now"));
 }
 
 #[gpui::test]
-fn another_owner_is_never_made_by_the_way(cx: &mut TestAppContext) {
+fn a_new_device_gets_full_access_unless_it_is_turned_off(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "pairings" => Ok(json!({"pairings": [{"request": "r1", "device": "d2", "platform": "linux", "capabilities": "read,contribute,manage,derive,verify", "expiresAt": 4_000_000_000_u64}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the request", &drive, cx, |d| !d.pairings.is_empty());
+    for (n, given) in [31, 27].into_iter().enumerate() {
+        press("approve-0", cx);
+        cx.simulate_input("CODE");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Laptop");
+        if given == 27 {
+            press("approve-owner", cx);
+        }
+        press("modal-ok", cx);
+        until("the approval", &drive, cx, |d| !d.dialogs.is_open());
+        assert_eq!(asks(&fake, "approve")[n]["capabilities"], json!(given));
+        until("the page again", &drive, cx, |d| !d.pairings.is_empty() && !d.runs("r1"));
+    }
+}
+
+#[gpui::test]
+fn full_access_later_needs_the_right_device_and_code(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "devices" => Ok(json!({"devices": [{"device": "d2", "label": "Laptop", "state": "current", "capabilities": "read,contribute"}]})),
         "pairings" => Ok(json!({"pairings": [{"request": "r1", "device": "d2", "platform": "linux", "capabilities": "read,contribute,manage", "expiresAt": 1}]})),
@@ -705,13 +730,9 @@ fn another_owner_is_never_made_by_the_way(cx: &mut TestAppContext) {
     press("nav-devices", cx);
     until("the request", &drive, cx, |d| !d.pairings.is_empty() && !d.devices.is_empty());
     press("approve-0", cx);
+    assert!(spots("approve-owner", cx).is_empty(), "the request is the choice");
     cx.simulate_input("CODE");
     cx.simulate_keystrokes("enter");
-    pause(cx, 100);
-    drive.read_with(cx, |d, _| assert!(error(d).contains("Confirm that it becomes an owner")));
-    assert!(asks(&fake, "approve").is_empty());
-    press("approve-owner", cx);
-    press("modal-ok", cx);
     until("the approval", &drive, cx, |d| !d.dialogs.is_open());
     let r = &asks(&fake, "approve")[0];
     assert_eq!((&r["code"], &r["label"], &r["capabilities"]), (&json!("CODE"), &json!("Laptop"), &json!(7)));
@@ -1855,7 +1876,7 @@ fn an_only_owner_is_told_in_the_settings(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
-    const TITLE: &str = "Only one device owns this vault";
+    const TITLE: &str = "Only this computer has full access";
     assert!(spots(TITLE, cx).is_empty(), "no banner over the files");
     press("nav-settings", cx);
     assert!(!spots(TITLE, cx).is_empty());
@@ -2029,7 +2050,7 @@ fn a_computer_without_its_vault_says_who_removed_it(cx: &mut TestAppContext) {
         });
         let (drive, cx) = fake.open(cx);
         until("the setup", &drive, cx, |d| d.phase == Phase::NoVault);
-        assert!(spot("removed", cx).label.starts_with("An owner device removed this computer"));
+        assert!(spot("removed", cx).label.starts_with("A device with full access removed this computer"));
     }
 }
 

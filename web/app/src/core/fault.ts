@@ -23,7 +23,7 @@ const WORDS: Record<string, string> = {
   notHosted: "This service has one owner and takes no further accounts.",
   vaultsChanged: "The account has other vaults than those that were shown. Look again.",
   administratorRequired: "This account does not have the administrator role.",
-  historyForked: "The history of this vault has two ends. An owner device has to decide which one it keeps.",
+  historyForked: "The history of this vault has two ends. A device with full access has to decide which one it keeps.",
   historyIncomplete: "The service lacks a part of the history of this vault, so nothing can be saved now. Its operator has to bring it back.",
 };
 export const worded = (code: string): string | undefined => (Object.hasOwn(WORDS, code) ? WORDS[code] : undefined);
