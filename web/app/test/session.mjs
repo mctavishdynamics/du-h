@@ -63,11 +63,11 @@ await steps("session", {}, async (p) => {
     await press(second.p, "Show the code");
     await second.p.waitForSelector(".code");
     const from = Date.now();
-    await p.waitForFunction(() => document.body.innerText.includes("A new device asks") && document.querySelector('.nav[aria-label="Devices, 1 waiting"]'), { timeout: 35_000 });
+    await p.waitForFunction(() => document.body.innerText.includes("A new device asks") && [...document.querySelectorAll(".foot button")].some((b) => b.textContent.startsWith("A device asks to join")), { timeout: 35_000 });
     await shot(p, "91-device-asks");
     await press(p, "Show the request");
     await press(p, "Reject");
-    await until("no request", async () => !(await p.$('.nav[aria-label="Devices, 1 waiting"]')));
+    await until("no request", async () => !(await p.evaluate(() => document.querySelector(".foot").textContent.includes("A device asks to join"))));
     step(`the request of a new device showed after ${Date.now() - from} ms`);
   } finally {
     await second.b.close();

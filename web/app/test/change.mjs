@@ -3,10 +3,10 @@
 //
 //   node test/change.mjs <service url> <work folder>
 
-import { button, choose, drop, go, gone, home, job, make, menu, newVault, pattern, pick, png, press, problems, revision, row, says, see, shot, sleep, step, steps, until } from "./lib.mjs";
+import { button, choose, drop, go, gone, home, into, job, make, mark, menu, newVault, pattern, pick, press, revision, row, says, see, shot, sleep, step, steps, until } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
-const listed = (p) => p.$$eval('[role="option"]', (l) => l.map((e) => e.getAttribute("aria-label")));
+const listed = (p) => p.$$eval('.content [role="option"]', (l) => l.map((e) => e.getAttribute("aria-label")));
 
 await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 : 6 }, async (p) => {
   await newVault(p);
@@ -32,7 +32,7 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await row(p, "three.txt");
   step("two quick deletes were both taken back");
   await pick(p, "two.txt");
-  await p.$eval('[role="listbox"]', (l) => (l.focus(), l.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))));
+  await p.$eval('.content [role="listbox"]', (l) => (l.focus(), l.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))));
   await until("the menu", () => p.evaluate(() => !!document.activeElement.closest('[role="menu"]')));
   await p.keyboard.press("Escape");
   await until("no menu", async () => !(await p.evaluate(() => document.querySelector('[role="menu"]')?.checkVisibility())));
@@ -44,14 +44,15 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await p.keyboard.down("Control");
   await pick(p, "two.txt");
   await p.keyboard.up("Control");
-  await menu(p, "2 selected", "Move to a folder");
-  await (await p.waitForSelector('::-p-xpath(//div[contains(@class,"dialog")]//button[@role="radio"][normalize-space()="To"])')).click();
+  await see(p, "2 items selected");
+  await press(p, "Move to…");
+  await into(p, "To");
   await press(p, "Move here");
   await see(p, "This name is taken");
   await shot(p, "71-move-question");
   await press(p, "Keep both");
   await see(p, "Moved 2 items.");
-  await pick(p, "Folder To", { count: 2 });
+  await pick(p, "Folder To");
   await row(p, "one (2).txt");
   await row(p, "two.txt");
   const moved = (await revision(p)) - start;
@@ -70,7 +71,8 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await choose(p, ["again.txt"]);
   await row(p, "again.txt");
   await go(p, "Trash");
-  await press(p, "Restore again.txt");
+  await pick(p, "again.txt");
+  await press(p, "Put back");
   await see(p, "This name is taken");
   await shot(p, "71-restore-question");
   await press(p, "Keep both");
@@ -89,7 +91,7 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   // Names of one folder of the drop that only look alike come together, in
   // folders and files, and nobody is asked.
   await drop(p, { "Case/Plan.txt": `${MARK} A`, "Case/plan.txt": `${MARK} B`, "Case/Sub/x.txt": `${MARK} x`, "Case/sub/y.txt": `${MARK} y` });
-  await pick(p, "Folder Case", { count: 2 });
+  await pick(p, "Folder Case");
   for (const n of ["Plan.txt", "plan.txt", "Folder Sub", "Folder sub"]) await row(p, n);
   await until("the uploads", async () => !(await p.$(".arriving")));
   if ((await listed(p)).length !== 4 || (await p.$(".dialog"))) throw new Error(`the folder shows ${await listed(p)}`);
@@ -100,32 +102,35 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await p.keyboard.press("Delete");
   await see(p, "Plan.txt is in the trash.");
   await home(p);
-  await pick(p, "Folder Case");
+  await mark(p, "Folder Case");
   await p.keyboard.press("Delete");
   await see(p, "Case is in the trash.");
   await go(p, "Trash");
-  await press(p, "Restore Plan.txt");
+  await pick(p, "Plan.txt");
+  await press(p, "Put back");
   await see(p, "Its folder is gone");
   await shot(p, "71-folder-gone");
   await press(p, "Choose a folder");
-  await (await p.waitForSelector('::-p-xpath(//div[contains(@class,"dialog")]//button[@role="radio"][normalize-space()="To"])')).click();
-  await press(p, "Restore here");
+  await into(p, "To");
+  await press(p, "Put back here");
   await see(p, "Plan.txt is back.");
   await home(p);
-  await pick(p, "Folder To", { count: 2 });
+  await pick(p, "Folder To");
   await pick(p, "Plan.txt");
   await p.keyboard.press("Delete");
   await see(p, "Plan.txt is in the trash.");
   await home(p);
-  await pick(p, "Folder To");
+  await mark(p, "Folder To");
   await p.keyboard.press("Delete");
   await see(p, "To is in the trash.");
   await go(p, "Trash");
-  await press(p, "Restore Plan.txt");
-  await press(p, "Restore to the top of the vault");
+  await pick(p, "Plan.txt");
+  await press(p, "Put back");
+  await press(p, "Put back at the top of the vault");
   await see(p, "Plan.txt is back.");
-  await press(p, "Restore To");
-  await see(p, "To is back.");
+  await pick(p, "Folder To");
+  await press(p, "Put back");
+  await see(p, "To is back in the top of the vault.");
   await home(p);
   await row(p, "Folder To");
   await pick(p, "Plan.txt");
@@ -146,19 +151,20 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await choose(p, ["video.bin"]);
   await press(p, "Add as new version");
   await until("two versions", async () => {
-    await pick(p, "video.bin", { count: 2 });
-    return p.evaluate(() => document.querySelector(".panel")?.innerText.includes("2 versions"));
+    await pick(p, "video.bin");
+    return p.evaluate(() => document.querySelector(".panel")?.querySelector(".facts")?.innerText.match(/Versions\s+2\b/));
   });
-  await press(p, "2 versions");
+  await press(p, "Version history");
   await until("the old version", () => p.$('[aria-label^="Delete the version of revision"]'));
   await p.click('[aria-label^="Delete the version of revision"]');
-  await see(p, "Delete this version for good?");
+  await see(p, "Delete this version forever?");
   await shot(p, "72-version");
-  await press(p, "Delete for good");
-  await see(p, "deleted for good");
+  await press(p, "Delete forever");
+  await see(p, "deleted forever");
   await press(p, "Close");
-  await press(p, "Close the preview");
-  await pick(p, "Folder To");
+  await p.focus('.content [role="listbox"]');
+  await p.keyboard.press("Escape");
+  await mark(p, "Folder To");
   await p.keyboard.press("Delete");
   await pick(p, "three.txt");
   await p.keyboard.press("Delete");
@@ -166,14 +172,15 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await p.keyboard.press("Delete");
   await see(p, "This folder is empty");
   await go(p, "Trash");
-  await until("three items", () => p.$$eval('input[aria-label^="Select "]', (l) => l.length === 3));
+  await until("three items", () => p.$$eval('.content [role="option"]', (l) => l.length === 3));
   await sleep(1500);
   const full = await revision(p);
   await go(p, "Trash");
-  await p.waitForSelector('input[aria-label="Select three.txt"]');
-  await p.click('input[aria-label="Select three.txt"]');
+  await pick(p, "three.txt");
+  await button(p, "Put back");
+  await button(p, "Delete forever");
   await shot(p, "73-trash");
-  await p.click('input[aria-label="Select three.txt"]');
+  await p.keyboard.press("Escape");
   await press(p, "Empty trash");
   await see(p, "This removes 3 items");
   await shot(p, "74-empty-trash");
@@ -225,7 +232,7 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   const from = await revision(p);
   await home(p);
   await drop(p, Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`small-${i}.txt`, `${MARK} ${i}`])));
-  await until("all small files", () => p.evaluate(() => document.querySelector('[role="option"]')?.getAttribute("aria-setsize") === "101" && !document.querySelector(".arriving")), 120000);
+  await until("all small files", () => p.evaluate(() => document.querySelector('.content [role="option"]')?.getAttribute("aria-setsize") === "101" && !document.querySelector(".arriving")), 120000);
   const many = (await revision(p)) - from;
   // They go together by time, so a slow computer makes some more.
   if (many > 25) throw new Error(`100 small files made ${many} revisions`);
@@ -234,10 +241,10 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   // Three thousand at once: the list of transfers opens at once and is short.
   await home(p);
   await drop(p, Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`many-${i}.txt`, `${MARK} many ${i}`])));
-  await until("three thousand transfers", () => p.evaluate(() => /[0-9]{4} active/.test(document.querySelector(".sidebar").innerText)), 60000);
+  await until("three thousand transfers", () => p.evaluate(() => /[0-9]{4} active/.test(document.querySelector(".foot .tray")?.getAttribute("aria-label"))), 60000);
   const list = await p.evaluate(async () => {
     const from = performance.now();
-    [...document.querySelectorAll(".nav")].find((n) => n.innerText.startsWith("Transfers")).click();
+    document.querySelector('.foot button[aria-label^="Transfers"]').click();
     while (!document.querySelector(".job")) await new Promise((r) => requestAnimationFrame(r));
     document.body.getBoundingClientRect();
     return { ms: performance.now() - from, elements: document.querySelectorAll("*").length };
@@ -247,21 +254,17 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await shot(p, "79-many-transfers");
   step(`3000 transfers opened in ${Math.round(list.ms)} ms with ${list.elements} elements`);
 
-  // The tree above loses a folder while the pointer is on an entry below it.
+  // The foot stays in its place while the vault changes above it.
   await home(p);
   await drop(p, { "Goes/in.txt": `${MARK} in` });
   await row(p, "Folder Goes");
-  const inTree = () => p.$$eval(".tree button.nav", (l) => l.map((e) => e.title));
-  await until("the folder in the tree", async () => (await inTree()).includes("Goes"));
-  await pick(p, "Folder Goes");
-  const trash = await p.waitForSelector('.sidebar button[aria-label="Trash"]');
+  await mark(p, "Folder Goes");
+  const trash = await p.waitForSelector(".foot .tab:last-child");
   await trash.hover();
-  const top = () => trash.evaluate((e) => e.getBoundingClientRect().y);
+  const top = () => trash.evaluate((e) => [e.getBoundingClientRect().x, e.getBoundingClientRect().y].join());
   const before = await top();
   await p.keyboard.press("Delete");
-  await until("the tree without it", async () => !(await inTree()).includes("Goes"));
+  await until("the folder has gone", async () => !(await listed(p)).some((x) => x.includes("Goes")));
   if ((await top()) !== before) throw new Error("Trash moved away under the pointer");
-  await p.mouse.move(700, 400);
-  await until("the tree gives its place back", async () => (await top()) < before);
-  step("an entry of the sidebar stays under the pointer");
+  step("the tabs stay under the pointer");
 });

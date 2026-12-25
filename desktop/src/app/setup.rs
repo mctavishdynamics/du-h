@@ -238,7 +238,7 @@ impl Drive {
     /// The page while the daemon does not answer, or answers in another
     /// version.
     fn no_daemon(&self, t: Theme, why: &str, cx: &mut Context<Self>) -> El {
-        let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let line = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         let other = why.contains("different versions");
         let hangs = why == ipc::SILENT;
         let starting = self.starting.is_some();
@@ -252,8 +252,8 @@ impl Drive {
         if !self.start_failed.is_empty() {
             let why = self.start_failed.clone();
             body.push(div().id("start-failed").role(Role::Alert).aria_label(format!("It did not start. {why}")).flex().flex_col().gap(em(6.))
-                .child(div().text_color(t.failure).child("It did not start. This is what it said:"))
-                .child(div().p(em(10.)).rounded(em(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(em(12.)).child(why)).into_any_element());
+                .child(trouble(t.failure, "It did not start. This is what it said:"))
+                .child(div().p(em(8.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.well).shadow(vec![theme::sunk()]).font_family("JetBrains Mono").text_size(em(12.)).child(why)).into_any_element());
         }
         let again = other || hangs;
         let label = match (starting, again) { (true, _) => "Starting…", (_, true) => "Restart", _ => "Start it" };
@@ -598,26 +598,16 @@ impl Drive {
                 .child(div().px(em(2.)).flex().items_center().gap(em(8.))
                     .child(icon("vault", t.text))
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Drive"))
-                    .child(div().text_color(t.text_2).child(text(&self.status, "service").trim_start_matches("https://").to_string())))
-                .child(
-                    div()
-                        .p(em(26.))
-                        .flex()
-                        .flex_col()
-                        .gap(em(14.))
-                        .rounded(em(10.))
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.surface)
-                        .child(heading(title, 20.))
-                        .children(body)
-                        .when(!self.setup_error.is_empty(), |d| d.child(map::spot(div().id("error"), "error", self.setup_error.clone()).role(Role::Alert).aria_label(self.setup_error.clone()).text_color(t.failure).child(self.setup_error.clone()))),
-                ))
+                    .child(div().text_color(t.dim).child(text(&self.status, "service").trim_start_matches("https://").to_string())))
+                .child(div().flex().flex_col().rounded(em(4.)).border_1().border_color(t.edge).bg(t.panel).shadow(theme::floats()).overflow_hidden()
+                    .child(bar(t).h_auto().min_h(em(parts::BAR)).py(em(8.)).child(heading(title, 14.)))
+                    .child(div().p(em(12.)).flex().flex_col().gap(em(12.)).children(body)
+                        .when(!self.setup_error.is_empty(), |d| d.child(map::spot(div().id("error"), "error", self.setup_error.clone()).role(Role::Alert).aria_label(self.setup_error.clone()).child(trouble(t.failure, self.setup_error.clone())))))))
             .into_any_element()
     }
 
     pub(super) fn gate(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
-        let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let line = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         if self.old.open && matches!(self.phase, Phase::NoVault | Phase::Locked) {
             let body = self.old_body(t, cx);
             return self.card(t, "Files from a recovery kit", body);
@@ -640,7 +630,7 @@ impl Drive {
                         cx.notify();
                     }))))
                     .child(div().flex_1())
-                    .child(button(t, "forgot", "I forgot the passphrase", Kind::Quiet, !self.setup_busy, cx.listener(|this, _, _, cx| {
+                    .child(button(t, "forgot", "I forgot the passphrase", Kind::Plain, !self.setup_busy, cx.listener(|this, _, _, cx| {
                         this.dialogs.show(Modal::Forgot);
                         cx.notify();
                     })))
@@ -657,7 +647,7 @@ impl Drive {
                         None => "Create a vault, or join the one you already have.",
                     };
                     let first = if self.uninvited() { self.invitation(t, cx) } else { vec![
-                        map::spot(div().id("advice"), "advice", advice).text_color(t.text_2).child(advice).into_any_element(),
+                        map::spot(div().id("advice"), "advice", advice).text_color(t.dim).child(advice).into_any_element(),
                         row()
                             .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
                             .child(button(t, "join", "Join an existing vault", kind(has.is_some_and(|n| n > 0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
@@ -676,7 +666,7 @@ impl Drive {
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device with full access, open Devices and enter this code there."),
-                    div().id("code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
+                    div().id("code").role(Role::Label).aria_label(code.clone()).py(em(12.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.well).shadow(vec![theme::sunk()]).flex().justify_center()
                         .font_family("JetBrains Mono").text_size(em(20.)).child(code.clone()).into_any_element(),
                     line("The code proves that the service did not put another key in between, so copy it only from this screen."),
                     line(&if !self.join_problem.is_empty() {
@@ -736,7 +726,7 @@ impl Drive {
 
     /// The server and the sign-in, before anything else.
     fn first_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
-        let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let line = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         let account = &self.status["account"];
         let waits = account["waiting"] == true;
         let words = if waits {
@@ -765,7 +755,7 @@ impl Drive {
         if self.status["removed"] != true {
             return div().into_any_element();
         }
-        map::spot(div().id("removed"), "removed", REMOVED).role(Role::Alert).aria_label(REMOVED).text_color(t.failure).child(REMOVED).into_any_element()
+        map::spot(div().id("removed"), "removed", REMOVED).role(Role::Alert).aria_label(REMOVED).child(trouble(t.failure, REMOVED)).into_any_element()
     }
 
     /// The vaults set aside, each with a way back.

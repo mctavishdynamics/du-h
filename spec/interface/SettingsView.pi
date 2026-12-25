@@ -17,7 +17,10 @@ export anchor SettingsView extends Surface:
     description:
         Settings of a device and a vault: recovery, unlock, transfers, cached
         previews and independent access.
-    entry: Opened from the sidebar.
+    entry:
+        Opened from the bar at the foot. A list at its left leads to settings,
+        devices, storage and copies, on a shared folder its people, and help. On
+        a narrow window the list is a row above the page.
     sections:
         vault:
             The name of the vault, for an owner device. While the vault has one

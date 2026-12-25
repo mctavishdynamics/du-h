@@ -6,7 +6,7 @@ The view of every upload and download, with what is moving, what is stalled and 
 
 ## Entry
 
-Opened from the sidebar, or automatically as a compact tray when a transfer starts.
+Opened from the bar at the foot, which says from the start of a transfer what moves and how far it is.
 
 ## Rules
 

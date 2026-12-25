@@ -1153,7 +1153,7 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             t += &format!(
                 "This gives back {} of storage in {} objects.\n\
-                 Nothing was changed. With --yes the listed items lose their history for good.\n",
+                 Nothing was changed. With --yes the listed items lose their history forever.\n",
                 bytes(&v["bytes"]),
                 cell(&v["objects"])
             );
@@ -1218,7 +1218,7 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             t += match v["waits"] == true {
                 true => {
-                    "would be deleted for good.\nNothing goes before \
+                    "would be deleted forever.\nNothing goes before \
                          `drive version-limit confirm`.\n"
                 }
                 false => "will go by itself.\n",
@@ -1438,7 +1438,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             cell(&v["head"])
         ),
         "version-limit" => format!(
-            "The vault keeps {} from now on. {} deleted for good; the next cleanup gives the \
+            "The vault keeps {} from now on. {} deleted forever; the next cleanup gives the \
              storage back.",
             rule(&v["rule"]),
             match v["purged"].as_u64().unwrap_or(0) {
@@ -1472,7 +1472,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         }
         "gc-cancel" => "The deletion plan is canceled. Nothing of it is deleted any more.".into(),
         "purge" => format!(
-            "{}{} is deleted for good, in revision {} of the vault. `drive gc plan` gives the \
+            "{}{} is deleted forever, in revision {} of the vault. `drive gc plan` gives the \
              storage back.",
             match v["version"].as_u64() {
                 Some(r) => format!("The version of revision {r} of "),
@@ -1484,7 +1484,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "empty-trash" => match v["purged"].as_u64()? {
             0 => "The trash is empty already.".into(),
             n => format!(
-                "{} deleted for good. `drive gc plan` gives the storage back.",
+                "{} deleted forever. `drive gc plan` gives the storage back.",
                 are(n, "item")
             ),
         },

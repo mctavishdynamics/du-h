@@ -54,7 +54,7 @@ impl Drive {
     pub(super) fn decision(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let h = &self.history;
         let owner = h["owner"] == true;
-        let dim = |s: String| div().text_color(t.text_2).child(s).into_any_element();
+        let dim = |s: String| div().text_color(t.dim).child(s).into_any_element();
         let copy = |id: &'static str, what: String, cx: &mut Context<Self>| button(t, id, "Copy it", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(what.clone()));
             this.say("The revision and its digest are copied.", cx);
@@ -82,7 +82,7 @@ impl Drive {
                 let who = bad["label"].as_str().map(|l| format!("; {l} wrote it")).unwrap_or_default();
                 body.push(div().child(format!("Revision {} is not one that a device of this vault may write{who}. The vault shows what was before it.", bad["revision"])).into_any_element());
                 if let Some(why) = bad["reason"].as_str() {
-                    body.push(div().text_size(em(12.)).text_color(t.text_2).child(format!("{}.", ui::sentence(why).trim_end_matches('.'))).into_any_element());
+                    body.push(div().text_size(em(12.)).text_color(t.dim).child(format!("{}.", ui::sentence(why).trim_end_matches('.'))).into_any_element());
                 }
                 "This history cannot be trusted"
             }
@@ -132,16 +132,16 @@ impl Drive {
             let (keep, confirm) = (keep.clone(), text(c, "confirm").to_string());
             let gone = c["abandon"].as_array().into_iter().flatten().map(|a| a["revision"].to_string()).collect::<Vec<_>>().join(" and ");
             let fork = text(h, "kind") == "fork";
-            body.push(div().p(em(14.)).flex().flex_col().gap(em(10.)).rounded(em(6.)).border_1().border_color(t.border)
+            body.push(div().p(em(12.)).flex().flex_col().gap(em(8.)).rounded(em(4.)).border_1().border_color(t.edge)
                 .child(facts(t, list))
-                .when_some(refused.clone(), |d, why| d.child(div().text_color(t.pending).child(format!("Not possible: {why}"))))
+                .when_some(refused.clone(), |d, why| d.child(trouble(t.pending, format!("Not possible: {why}"))))
                 .when(owner, |d| d.child(row().child(button(t, ("keep", i), if fork { "Keep this one…".to_string() } else { format!("Go on from revision {}…", keep["revision"]) }, Kind::Plain, refused.is_none(),
                     cx.listener(move |this, _, _, cx| this.ask_decision(keep.clone(), Value::Null, confirm.clone(), gone.clone(), cx))))))
                 .into_any_element());
         }
         if !h.is_null() && !owner {
             body.push(div().child("Only a device with full access decides. Open Settings there, choose Another device warns, and paste what this computer verified last:").into_any_element());
-            body.push(row().child(div().id("last-head").role(Role::Label).aria_label(head_line(last)).flex_1().min_w(em(0.)).p(em(8.)).rounded(em(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(em(12.)).child(head_line(last)))
+            body.push(row().child(div().id("last-head").role(Role::Label).aria_label(head_line(last)).flex_1().min_w(em(0.)).p(em(8.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.well).font_family("JetBrains Mono").text_size(em(12.)).child(head_line(last)))
                 .child(copy("copy-head", head_line(last), cx)).into_any_element());
         }
         body.push(row()
@@ -153,7 +153,7 @@ impl Drive {
     /// The page while a newer version of the app has changed the vault. What
     /// this one would show or say of it may be wrong.
     pub(super) fn update_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
-        let dim = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let dim = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         self.card(t, "Update this app", vec![
             div().child("A newer version of the app has changed this vault, and this one cannot read that.").into_any_element(),
             dim("Nothing is wrong with the vault, and nothing is lost. Install the newest version of the drive on this computer. Its transfers wait and go on after that."),
@@ -168,7 +168,7 @@ impl Drive {
         let typed = self.fields.confirm.read(cx).text().trim() == confirm;
         (format!("Go on from revision {}?", keep["revision"]), vec![
             div().child(format!("The history that ends with revision {gone} is given up. What was changed only there is no longer in the vault, on every device.")).into_any_element(),
-            div().text_color(t.text_2).child("Its records are kept and the recovery reader still lists them. It cannot be taken back.").into_any_element(),
+            div().text_color(t.dim).child("Its records are kept and the recovery reader still lists them. It cannot be taken back.").into_any_element(),
             self.field(t, &format!("Type {confirm} to confirm"), &self.fields.confirm),
         ], vec![
             button(t, "modal-cancel", "Cancel", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element(),

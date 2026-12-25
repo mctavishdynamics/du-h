@@ -7,11 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  agree, browser, button, choose, downloads, field, files, go, gone, menu, offered, pattern, pick, press, problems, row, see, shot,
-  shots,
-  signIn, sleep, step, until, url, work,
-} from "./lib.mjs";
+import { agree, browser, button, call, choice, choose, downloads, field, files, go, gone, home, menu, offered, pattern, pick, press, problems, row, see, shot, shots, signIn, sleep, step, until, url, work } from "./lib.mjs";
 
 const big = pattern(20 * 1024 * 1024 + 777, "E2E-PLAINTEXT");
 writeFileSync(join(files, "big.bin"), big);
@@ -100,19 +96,18 @@ try {
   step("signed in with PKCE, created a vault and tested the kit");
 
   await press(p, "New folder");
-  await field(p, "Name", "Holiday");
-  await press(p, "Create");
-  await pick(p, "Folder Holiday", { count: 2 });
+  await call(p, "Holiday");
+  await pick(p, "Folder Holiday");
   await see(p, "This folder is empty");
   await choose(p, ["big.bin", "report.txt", "photo.png", "clip.webm"]);
   for (const n of ["big.bin", "report.txt", "photo.png", "clip.webm"]) await row(p, n);
-  await until("a thumbnail in the list", () => p.$('[role="option"] img.thumb'));
+  await until("a thumbnail in the list", () => p.$('.tile .pic img'));
   await see(p, "20.0 MiB");
   await shot(p, "05-list");
   step("uploaded four files; the browser made the preview of the photo");
 
   // The panel, a whole read back, and a verified download.
-  await pick(p, "photo.png", { count: 2 });
+  await pick(p, "photo.png");
   await until("the large preview", () => p.$('.show img'));
   await shot(p, "06-panel");
   await pick(p, "big.bin");
@@ -139,7 +134,6 @@ try {
   if (played.w !== 480 || Math.abs(played.at - 4) > 0.5) throw new Error(`playback: ${JSON.stringify(played)}`);
   await shot(p, "07-player");
   await press(p, "Stop");
-  await press(p, "Close the preview");
   step("played and sought a video from verified segments");
 
   // A collision asks, and a new version keeps the old one.
@@ -151,7 +145,7 @@ try {
   await gone(p, "This name is taken");
   await until("the new version", async () => /36 B/.test(await (await row(p, "report.txt")).evaluate((e) => e.getAttribute("aria-label"))));
   await pick(p, "report.txt");
-  await menu(p, "Actions", "Version history");
+  await press(p, "Version history");
   await see(p, "Make current");
   await shot(p, "09-versions");
   await press(p, "Make current");
@@ -181,32 +175,34 @@ try {
 
   // Keyboard: rename with F2, trash with Delete, undo.
   await pick(p, "report.txt");
-  await p.focus('[role="listbox"]');
+  await p.focus('.content [role="listbox"]');
   await p.keyboard.press("F2");
-  await field(p, "Name", "Bericht.txt");
-  await press(p, "Rename");
+  await call(p, "Bericht.txt");
   await row(p, " Bericht.txt,");
   await pick(p, "Bericht.txt");
-  await p.focus('[role="listbox"]');
+  await p.focus('.content [role="listbox"]');
   await p.keyboard.press("Delete");
   await see(p, "is in the trash");
-  await press(p, "Undo");
+  // The new name has an Undo of its own.
+  await (await p.waitForSelector('::-p-xpath(//div[contains(@class, "toast ") or @class="toast"][contains(., "is in the trash")]//button[normalize-space()="Undo"])', { visible: true })).click();
   await row(p, "Bericht.txt");
   await p.type('input[type="search"]', "BERICHT");
   await see(p, "1 match on this device");
   await row(p, "Bericht.txt");
   await press(p, "Clear search");
+  await press(p, "Show as list");
+  await until("rows above", () => p.$(".spread .item"));
+  await shot(p, "10-list");
   await press(p, "Show as grid");
   await until("tiles", () => p.$(".tile img"));
-  await shot(p, "10-grid");
-  await press(p, "Show as list");
   step("renamed, trashed, undid and searched with the keyboard");
 
   // An upload that a reload interrupts, resumed with the same file.
   writeFileSync(join(files, "slow.bin"), pattern(40 * 1024 * 1024, "E2E-PLAINTEXT"));
   await go(p, "Transfers");
   await p.select("select", "5242880");
-  await go(p, "Holiday");
+  await home(p);
+  await pick(p, "Folder Holiday");
   await choose(p, ["slow.bin"]);
   await go(p, "Transfers");
   await until("confirmed segments", () =>
@@ -268,8 +264,8 @@ try {
   await field(q, "Unlock passphrase", PASS);
   await field(q, "Repeat it", PASS);
   await press(q, "Open the vault");
-  await pick(q, "Folder Holiday", { count: 2 });
-  await until("the preview on the second browser", () => q.$('[role="option"] img.thumb'));
+  await pick(q, "Folder Holiday");
+  await until("the preview on the second browser", () => q.$('.tile .pic img'));
   for (const v of ["Trash", "Devices", "Settings"]) {
     await go(q, v);
     await sleep(300);
@@ -292,12 +288,14 @@ try {
   await go(p, "Settings");
   await field(p, "Name of the vault", "Family files");
   await press(p, "Save");
-  await until("the name in the sidebar", () => p.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
+  const named = (x) => async () => (await home(x), x.$eval(".crumbs .here", (e) => e.textContent.trim() === "Family files"));
+  await until("the name above the files", named(p));
+  await go(p, "Settings");
   // The content index looks at the history first, and the page still hears of
   // the change.
   await go(q, "Settings");
   await press(q, "Build the index again");
-  await until("the name on the second browser", () => q.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
+  await until("the name on the second browser", named(q));
   await shot(p, "21-settings");
   // The saved kit gets the present storage locations; the new file works.
   await go(p, "Settings");
@@ -329,11 +327,11 @@ try {
   await see(p, "Not checked as a whole yet");
   await shot(p, "16-storage");
   if (shots) {
-    await go(q, "Holiday");
-    await pick(q, "photo.png", { count: 2 });
-    await until("the dark preview", () => q.$(".show img"));
-    await shot(q, "25-dark-panel");
-    await press(q, "Close the preview");
+    await home(q);
+    await pick(q, "Folder Holiday");
+    await pick(q, "photo.png");
+    await until("the preview there", () => q.$(".show img"));
+    await shot(q, "25-panel");
   }
   step("a second browser paired; a wrong code was refused");
 
@@ -370,8 +368,7 @@ try {
   );
   if (flaws.length || (await m.evaluate(() => document.documentElement.scrollWidth > innerWidth))) throw new Error(`the phone layout: ${flaws.join("\n")}`);
   await press(m, "Actions for photo.png");
-  // The closed menu of the toolbar has the same items, so any visible one.
-  const offers = () => offered(m, "Move to a folder");
+  const offers = () => offered(m, "Move to…");
   await until("the actions of the row", offers);
   for (let i = 0; i < 8; i++) {
     await sleep(500);
@@ -390,20 +387,20 @@ try {
   await until("the preview again", () => m.$(".panel"));
   await press(m, "Close the preview");
   await until("the closed preview", async () => !(await m.$(".panel")));
-  // The sidebar closes on Escape and on a tap beside it.
-  const side = () => m.$(".sidebar.open");
-  await press(m, "Vault menu");
-  await until("the open sidebar", side);
+  // The menu with the other places closes on Escape and on a tap beside it.
+  const side = () => offered(m, "Settings");
+  await press(m, "More");
+  await until("the open menu", side);
   await shot(m, "34-phone-menu");
   await m.keyboard.press("Escape");
-  await until("Escape closes the sidebar", async () => !(await side()));
-  await press(m, "Vault menu");
-  await until("the open sidebar", side);
-  await m.mouse.click(370, 500);
-  await until("a tap closes the sidebar", async () => !(await side()));
+  await until("Escape closes the menu", async () => !(await side()));
+  await press(m, "More");
+  await until("the open menu", side);
+  await m.mouse.click(60, 300);
+  await until("a tap closes the menu", async () => !(await side()));
   for (const v of ["Devices", "Settings"]) {
-    await press(m, "Vault menu");
-    await go(m, v);
+    await press(m, "More");
+    await choice(m, v);
     await sleep(400);
     await shot(m, `35-phone-${v.toLowerCase()}`);
     if (await m.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`${v} is wider than the phone`);
@@ -426,9 +423,10 @@ try {
   await press(p, "Approve");
   await see(p, "Home server");
   drive("pair-wait", "--timeout", "30");
-  await go(p, "Holiday");
+  await home(p);
+  await pick(p, "Folder Holiday");
   await choose(p, ["tour.mkv"]);
-  await pick(p, "tour.mkv", { count: 2 });
+  await pick(p, "tour.mkv");
   // The other computer makes the poster; the open panel shows it by itself.
   await until("the poster without another click", () => p.$(".show img"), 60000);
   await until("the streaming copy", async () => {
@@ -517,7 +515,8 @@ try {
   ff("-f", "lavfi", "-i", "nullsrc=s=1600x1200,geq=random(1)*255:128:128", "-frames:v", "1", join(files, "slow.png"));
   laptop("limit", "--upload", "100K");
   laptop("upload", join(files, "slow.png"), "/Holiday");
-  await go(p, "Holiday");
+  await home(p);
+  await pick(p, "Folder Holiday");
   await until("the provisional preview", () => p.evaluate(() => {
     const u = document.querySelector(".uploading");
     return u?.querySelector("img")?.naturalWidth > 0 && u.innerText.includes("slow.png") && u.innerText.includes("Provisional preview, not saved yet.") && u.innerText.includes("from Laptop");
@@ -530,20 +529,22 @@ try {
   step("saw a file that another computer was still uploading");
 
   if (shots) {
-    await go(p, "Holiday");
+    await home(p);
+    await pick(p, "Folder Holiday");
     await row(p, "photo.png");
-    await p.emulateMediaFeatures?.([{ name: "prefers-color-scheme", value: "dark" }]).catch(() => {});
-    await pick(p, "photo.png", { count: 2 });
+    await pick(p, "photo.png");
     await until("the preview", () => p.$(".show img"));
     await shot(p, "17-again");
     await p.setViewport({ width: 420, height: 800 });
     await sleep(300);
+    await pick(p, "photo.png");
+    await until("the preview over the list", () => p.$(".panel .show img"));
     await shot(p, "18-narrow-panel");
     await press(p, "Close the preview");
     await shot(p, "19-narrow");
     for (const v of ["Transfers", "Storage and copies", "Settings"]) {
-      await press(p, "Vault menu");
-      await go(p, v);
+      await press(p, "More");
+      await choice(p, v);
       await sleep(400);
       await shot(p, `24-narrow-${v.split(" ")[0].toLowerCase()}`);
     }

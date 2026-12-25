@@ -10,7 +10,9 @@ export anchor StorageCopies extends Surface:
         The view of the desktop of where the vault is stored, what the service
         keeps there and which deletion plans wait. The page of the web app is
         @{SettingsView.storagePage}.
-    entry: Opened from the sidebar.
+    entry:
+        Opened from the used space in the bar at the foot, or from the list
+        beside the settings.
     shows:
         - The standing of the copies in one sentence beside a mark.
         - The used, the held and the whole space of the quota.

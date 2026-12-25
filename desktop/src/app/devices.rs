@@ -151,7 +151,7 @@ impl Drive {
         }
         body.push(if body.is_empty() { div() } else { div().pt(em(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
         if let Some(why) = &self.unread {
-            body.push(div().text_color(t.text_2).child(why.clone()).into_any_element());
+            body.push(div().text_color(t.dim).child(why.clone()).into_any_element());
         }
         // Those that are gone stand apart, and last.
         let (here, gone): (Vec<_>, Vec<_>) = self.devices.iter().enumerate().partition(|(_, d)| text(d, "state") == "current");
@@ -184,7 +184,7 @@ impl Drive {
                 body.push(self.worker_lines(t, i, d, cx));
             }
         }
-        body.push(div().text_color(t.text_2).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "A device with full access adds and removes devices." }).into_any_element());
+        body.push(div().text_color(t.dim).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "A device with full access adds and removes devices." }).into_any_element());
         self.page(t, "Devices", vec![], body, cx)
     }
 }

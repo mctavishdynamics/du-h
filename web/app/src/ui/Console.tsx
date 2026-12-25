@@ -154,7 +154,7 @@ function Sections() {
         <button class="btn danger" onClick={() => setQuestion({
           title: "Close the account?", button: "Close it", danger: true,
           text: [
-            `${plural(x.vaults.length, "vault")} of ${x.subject} with ${size(x.usedBytes)} ${x.vaults.length === 1 ? "is" : "are"} deleted for good after ${plural(accounts()?.closureDays ?? 30, "day")}.${x.people ? ` ${plural(x.people, "other person loses", "other people lose")} access to its shared folders.` : ""}`,
+            `${plural(x.vaults.length, "vault")} of ${x.subject} with ${size(x.usedBytes)} ${x.vaults.length === 1 ? "is" : "are"} deleted forever after ${plural(accounts()?.closureDays ?? 30, "day")}.${x.people ? ` ${plural(x.people, "other person loses", "other people lose")} access to its shared folders.` : ""}`,
             "Until then the account reads and exports, and you can take it back. A storage of the customer keeps what is in it.",
           ],
           go: async () => void (await change(x, "close", { vaults: x.vaults })),

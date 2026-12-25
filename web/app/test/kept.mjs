@@ -5,11 +5,11 @@
 // The caller adds files from another device, "<first number> <count>".
 // FILES sets how many, for a measurement.
 
-import { browser, field, go, gone, help, kept, letIn, look, newFolder, newVault, PASS, press, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { browser, field, go, gone, help, kept, letIn, look, newFolder, newVault, PASS, press, relay, revision, row, see, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const COUNT = Number(process.env.FILES ?? 300);
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
-const size = (p) => p.evaluate(() => Number(document.querySelector('[role="option"]')?.getAttribute("aria-setsize") ?? 0));
+const size = (p) => p.evaluate(() => Number(document.querySelector('.content [role="option"]')?.getAttribute("aria-setsize") ?? 0));
 
 /** What a page asks of the history until it shows `files` rows. */
 async function opening(p, files, { before = async () => {} } = {}) {
@@ -30,7 +30,7 @@ async function opening(p, files, { before = async () => {} } = {}) {
     window.took = new Promise((done) => {
       const from = performance.now();
       (function look() {
-        if (document.querySelector('[role="option"]')?.getAttribute("aria-setsize") === String(n)) done(Math.round(performance.now() - from));
+        if (document.querySelector('.content [role="option"]')?.getAttribute("aria-setsize") === String(n)) done(Math.round(performance.now() - from));
         else if ([...document.querySelectorAll("button")].some((b) => b.textContent === "Later")) (([...document.querySelectorAll("button")].find((b) => b.textContent === "Later")).click(), requestAnimationFrame(look));
         else requestAnimationFrame(look);
       })();
@@ -61,7 +61,7 @@ await steps("kept", {}, async (p) => {
   await help(`0 ${COUNT}`, 900_000);
   await look(p);
   await go(p, "Trash");
-  await p.click(".nav.vault");
+  await go(p, "Files");
   await until("the files", async () => (await size(p)) === COUNT, 120_000);
   await written(p);
   const store = await kept(p);

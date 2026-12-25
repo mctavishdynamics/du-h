@@ -283,7 +283,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     put(files.join("dropped file.txt"), "changed since");
     let link = files.join("shortcut");
     std::os::unix::fs::symlink(&one, &link).unwrap();
-    drop_files(&a.v.display, (600, 500), &[&three, &link]);
+    // Below the rows, as on a folder it would go into that one.
+    drop_files(&a.v.display, (1100, 640), &[&three, &link]);
     a.v.wait_for("skip");
     a.v.picture("25-taken");
     a.v.keys(&["Tab", "Tab", "Return"]);
@@ -295,7 +296,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     // The folder comes back through the dialog.
     let inbox = dir("in");
     portal.pick(&[&inbox]);
-    a.v.press("row-0");
+    // A press would open the folder, so the keyboard selects it.
+    a.v.press("dropped file.txt");
     a.v.keys(&["Home"]);
     a.v.picture("26-picked");
     a.v.keys(&["shift+F10"]);

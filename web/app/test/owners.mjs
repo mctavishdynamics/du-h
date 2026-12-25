@@ -78,7 +78,7 @@ await steps("owners", {}, async (p) => {
     make("notes.bin", pattern(100_000, "WEB-PLAINTEXT"));
     await choose(r, ["photo.png", "notes.bin"]);
     await row(r, "notes.bin");
-    await r.waitForSelector('[role="option"] img.thumb');
+    await r.waitForSelector('.tile .pic img');
     await go(r, "Settings");
     await see(r, "This browser is temporary");
     await shot(r, "o6-temporary-settings");

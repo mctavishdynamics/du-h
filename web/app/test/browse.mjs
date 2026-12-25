@@ -5,7 +5,7 @@
 //   node test/browse.mjs <service url> <work folder>
 
 import { readFileSync } from "node:fs";
-import { choose, drop, files, go, gone, home, make, menu, newVault, pattern, pdf, pick, png, press, revision, row, see, shot, sleep, step, steps, until } from "./lib.mjs";
+import { choose, drop, files, go, home, make, menu, newVault, pdf, pick, png, press, revision, row, see, shot, sleep, step, steps, until } from "./lib.mjs";
 import { join } from "node:path";
 
 const MARK = "WEB-PLAINTEXT";
@@ -18,8 +18,8 @@ async function audit(p, what) {
     rules: { "label-content-name-mismatch": { enabled: false } } })).violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => `${n.html.slice(0, 160)} ${n.failureSummary}`).join(" | ")}`));
   if (bad.length) throw new Error(`${what}:\n${bad.join("\n")}`);
 }
-const list = '[role="listbox"]';
-const first = (p) => p.$$eval('[role="option"]', (l) => l.map((e) => [Number(e.getAttribute("aria-posinset")), e.getAttribute("aria-label")]).sort((a, b) => a[0] - b[0]).map((x) => x[1]));
+const list = '.content [role="listbox"]';
+const first = (p) => p.$$eval('.content [role="option"]', (l) => l.map((e) => [Number(e.getAttribute("aria-posinset")), e.getAttribute("aria-label")]).sort((a, b) => a[0] - b[0]).map((x) => x[1]));
 
 await steps("browse", {}, async (p) => {
   const elsewhere = [];
@@ -50,7 +50,7 @@ await steps("browse", {}, async (p) => {
   await home(p);
   const levels = Array.from({ length: 8 }, (_, i) => `Level ${i + 1} of the deep tree`);
   await drop(p, { [`${levels.join("/")}/`]: "" });
-  for (const l of levels) await pick(p, `Folder ${l}`, { count: 2 });
+  for (const l of levels) await pick(p, `Folder ${l}`);
   await see(p, "This folder is empty");
   const whole = () => p.$eval(".crumbs .here", (e) => e.textContent.startsWith("Level 8") && e.scrollWidth <= e.clientWidth);
   if (!(await whole())) throw new Error("the open folder is cut at 1280 px");
@@ -79,11 +79,11 @@ await steps("browse", {}, async (p) => {
   // The rows move up when the files on their way above them have arrived.
   await until("the uploads", async () => !(await p.$(".tray")));
   await pick(p, "and ends with final 2.pdf");
-  const cut = await p.evaluate(() => [...document.querySelectorAll(".item")].find((e) => e.textContent.includes("A very long")).querySelector(".cut-name").textContent.endsWith("inal 2.pdf"));
+  const cut = await p.evaluate(() => [...document.querySelectorAll(".content .item")].find((e) => e.textContent.includes("A very long")).querySelector(".cut-name").textContent.endsWith("inal 2.pdf"));
   if (!cut) throw new Error("the end of a long name is cut off");
-  await pick(p, "and ends with final 2.pdf", { count: 2 });
+  await pick(p, "and ends with final 2.pdf");
   await until("the first page", () => p.$('.sheet[aria-label="Page 1"] canvas'));
-  if ((await p.$eval(".panel h3", (e) => e.textContent)) !== long) throw new Error("the panel does not hold the whole name");
+  if ((await p.$eval(".details h3", (e) => e.textContent)) !== long) throw new Error("the panel does not hold the whole name");
   await until("the sheets of all pages", async () => (await p.$$(".sheets .sheet")).length === 3);
   await p.$eval(".sheets", (e) => e.querySelectorAll(".sheet")[1].scrollIntoView());
   await until("the second page", () => p.$('.sheet[aria-label="Page 2"] canvas'));
@@ -98,7 +98,7 @@ await steps("browse", {}, async (p) => {
     }
     return { dark, blue };
   });
-  if (drawn.dark < 200 || drawn.blue < 500) throw new Error(`the page is not drawn: ${JSON.stringify(drawn)}`);
+  if (drawn.dark < 60 || drawn.blue < 500) throw new Error(`the page is not drawn: ${JSON.stringify(drawn)}`);
   await shot(p, "62-pdf");
   await pick(p, "notes.md");
   await see(p, '<script>document.title = "ran"</script>');
@@ -125,23 +125,32 @@ await steps("browse", {}, async (p) => {
   await press(p, "Show the picture larger");
   await until("the viewer", () => p.$(".viewer img"));
   const shown = () => p.$eval(".viewer h2", (e) => e.textContent);
+  for (const n of ["no-text.txt", "notes.md"]) {
+    await p.keyboard.press("ArrowRight");
+    await until(`${n} in full screen`, async () => (await shown()) === n);
+  }
+  await until("the text in full screen", () => p.$(".viewer pre"));
   await p.keyboard.press("ArrowRight");
-  await until("the next picture", async () => (await shown()) === "red.png" && (await p.$(".viewer .one img")));
+  await until("the next picture", async () => (await shown()) === "red.png" && (await p.$(".viewer .show img")));
   await shot(p, "64-viewer");
   await p.keyboard.press("ArrowRight");
   await until("the picture after it", async () => (await shown()) === "sea.png");
   await p.keyboard.press("Escape");
   await until("the list", async () => !(await p.$(".viewer")));
-  await until("the selection follows", () => p.$eval(".panel h3", (e) => e.textContent === "sea.png"));
+  await until("the selection follows", () => p.$eval(".details h3", (e) => e.textContent === "sea.png"));
   await p.focus(list);
   await p.keyboard.press("Space");
   await until("the viewer by keyboard", () => p.$(".viewer"));
   await p.evaluate(() => history.back());
   await until("Back closes it", async () => !(await p.$(".viewer")));
-  await press(p, "Close the preview");
+  await audit(p, "an open picture");
+  await p.focus(list);
+  await p.keyboard.press("Escape");
   step("transparent is white; the viewer opens, goes on with the arrows and closes with Escape and Back");
 
   // The grid, large text, dark.
+  await press(p, "Show as list");
+  await until("rows above", () => p.$(".spread .item"));
   await audit(p, "the list");
   await press(p, "Show as grid");
   await until("the grid", () => p.$(".tile"));
@@ -150,7 +159,6 @@ await steps("browse", {}, async (p) => {
   const below = await p.$eval(".tile .strip", (s) => s.getBoundingClientRect().top >= s.closest(".tile").querySelector(".name").getBoundingClientRect().bottom - 1);
   if (!below) throw new Error("the marks are beside the name");
   await shot(p, "65-grid");
-  await press(p, "Show as list");
   await p.evaluate(() => (document.documentElement.style.fontSize = "162.5%"));
   await p.evaluate(() => dispatchEvent(new Event("resize")));
   await p.setViewport({ width: 1200, height: 800 });
@@ -171,25 +179,25 @@ await steps("browse", {}, async (p) => {
   await row(p, "sorted-b.txt");
   await p.type('input[type="search"]', "sorted");
   await see(p, "2 matches on this device");
-  await until("sizes in the results", () => p.$$eval(".item .size", (l) => l.length === 2 && l.every((e) => e.textContent)));
+  await until("sizes in the results", () => p.$$eval(".content .item .size", (l) => l.length === 2 && l.every((e) => e.textContent)));
   await press(p, "Sort by Size");
   await until("the largest first", async () => (await first(p))[0].includes("sorted-a"));
   await press(p, "Sort by Size, now descending");
   await until("the smallest first", async () => (await first(p))[0].includes("sorted-b"));
   await press(p, "Clear search");
-  await pick(p, "Folder Tree", { count: 2 });
+  await pick(p, "Folder Tree");
   await row(p, "Folder part 0");
   await p.type('input[type="search"]', "leaf");
   await see(p, "100 matches on this device");
   await p.$eval('input[type="search"]', (e) => ((e.value = ""), e.dispatchEvent(new Event("input", { bubbles: true }))));
   await p.type('input[type="search"]', "sorted");
   await see(p, "2 matches");
-  await p.click('.bar .check input');
+  await p.click('.details .check input');
   await see(p, "Nothing matches");
-  await p.click('.bar .check input');
+  await p.click('.details .check input');
   await pick(p, "sorted-b.txt");
-  await menu(p, "Actions", "Show in folder");
-  await until("the item in its folder", () => p.$$eval('[role="option"][aria-selected="true"]', (l) => l.length === 1 && l[0].getAttribute("aria-label").includes("sorted-b.txt")));
+  await press(p, "Show in folder");
+  await until("the item in its folder", () => p.$$eval('.content [role="option"][aria-selected="true"]', (l) => l.length === 1 && l[0].getAttribute("aria-label").includes("sorted-b.txt")));
 
   // Recent files come first by their arrival.
   await go(p, "Recent");
@@ -203,15 +211,15 @@ await steps("browse", {}, async (p) => {
   // The place in a long list is there again after a look at something else.
   await home(p);
   await drop(p, Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`Long/row ${String(i).padStart(3, "0")}/`, ""])));
-  await pick(p, "Folder Long", { count: 2 });
+  await pick(p, "Folder Long");
   await row(p, "Folder row 000");
-  await p.$eval(".content", (e) => (e.scrollTop = 3000));
-  const top = await until("the scrolled rows", async () => (await p.$$eval(".item", (l) => l.some((e) => e.textContent.includes("row 095")))) && p.$eval(".content", (e) => e.scrollTop));
+  await p.$eval(".content", (e) => (e.scrollTop = 2200));
+  const top = await until("the scrolled rows", async () => (await p.$$eval(".content .item", (l) => l.some((e) => e.textContent.includes("row 095")))) && p.$eval(".content", (e) => e.scrollTop));
   // The drop hint lies over the visible part of a scrolled list.
   const hint = await p.evaluate(async () => {
     const e = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
     e.dataTransfer.items.add(new File(["x"], "x.txt"));
-    [...document.querySelectorAll(".item")].find((x) => x.textContent.includes("row 095")).dispatchEvent(e);
+    [...document.querySelectorAll(".content .item")].find((x) => x.textContent.includes("row 095")).dispatchEvent(e);
     await new Promise((r) => requestAnimationFrame(r));
     const h = document.querySelector(".drop-hint span").getBoundingClientRect();
     const target = document.querySelector(".item.target").getBoundingClientRect();

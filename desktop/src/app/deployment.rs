@@ -55,11 +55,11 @@ impl Drive {
     pub(super) fn deployment_choice(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let d = &self.deployment;
         if !d.failed.is_empty() {
-            return vec![div().text_color(t.failure).child(d.failed.clone()).into_any_element(),
+            return vec![trouble(t.failure, d.failed.clone()).into_any_element(),
                 button(t, "offer-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.load_offer(cx); cx.notify(); })).into_any_element()];
         }
         if d.all().is_empty() {
-            return vec![div().text_color(t.text_2).child("Asking the service where it keeps the files…").into_any_element()];
+            return vec![div().text_color(t.dim).child("Asking the service where it keeps the files…").into_any_element()];
         }
         let chosen = d.chosen().to_string();
         let mut body = vec![heading("Where the files are kept", 15.).into_any_element()];
@@ -73,7 +73,7 @@ impl Drive {
                 cx.notify();
             })).into_any_element());
             if on {
-                body.push(div().text_color(t.text_2).child(text(c, "guarantee").to_string()).into_any_element());
+                body.push(div().text_color(t.dim).child(text(c, "guarantee").to_string()).into_any_element());
             }
         }
         if d.now["independent"] != true {

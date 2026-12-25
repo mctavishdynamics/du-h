@@ -60,7 +60,7 @@ impl Drive {
                 1 => "1 file that was saved in the folder is not in the vault yet. It waits encrypted on this computer.".to_string(),
                 n => format!("{n} files that were saved in the folder are not in the vault yet. They wait encrypted on this computer."),
             };
-            out.push(div().text_color(t.text_2).child(words).into_any_element());
+            out.push(div().text_color(t.dim).child(words).into_any_element());
         }
         out
     }

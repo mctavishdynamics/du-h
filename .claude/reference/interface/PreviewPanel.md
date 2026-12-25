@@ -2,11 +2,11 @@
 
 ## Description
 
-The side panel that shows one selected item: its preview or player, its evidence in full, its versions and its actions.
+The upper half of the file browser: the preview or player of what is selected and, at its right, the details with evidence, versions and actions.
 
 ## Entry
 
-One item is selected and the panel is open.
+An item is selected, or a folder is open.
 
 ## Rules
 
@@ -15,7 +15,7 @@ One item is selected and the panel is open.
 ## Shows
 
 - The large preview, or the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with quality and source or proxy shown.
-- The full evidence strip in its header, beside the name.
+- The full evidence strip under the name.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
 - On the desktop, the number of versions on the button that opens their list, when there is more than one.
@@ -25,18 +25,19 @@ One item is selected and the panel is open.
 
 ## Viewer
 
-- A click on the picture, or Space while the panel is open, shows it over the whole window. The arrow keys and two buttons go to the previous and the next picture of the list; Escape and Back close it.
+- Full screen, a click on the preview or Space shows it over the whole window, with download, Enlarge, the previous and the next file and Close. The arrow keys go to the previous and the next file; Escape and Back close it.
 - It shows the large preview, never the original, and loads the neighbours ahead.
 
 ## Actions
 
-- Download, open version history, rename, move, trash and verify now.
+- Download as the first one, then the version history of a file, rename, move, move to another vault where there is one, and trash, below the properties. Verify now stands beside the evidence.
+- The open folder has its actions there too, however it was opened, but the vault itself has none.
 
 ## States
 
 ```
 loading: The placeholder, then the preview.
-empty: Nothing selected; the panel says to select an item.
+empty: The vault or an empty folder is open; it says what it holds.
 partial: Preview pending, shown as such, with the reason, such as waiting for a capable device.
 locked: Closes on lock.
 offline: Cached preview if present; playback of uncached parts disabled.

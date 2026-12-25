@@ -8,8 +8,8 @@ export anchor DevicesView extends Surface:
         The enrolled devices and workers of a vault, with their grants and the
         means to pair or remove them.
     entry:
-        Opened from the sidebar on an owner device; other devices see their own
-        grant only.
+        Opened from the list beside the settings; a device that is no owner sees
+        its own grant only.
     shows:
         - Each device with its label, kind, last seen, scope, capabilities,
             unlock behaviour and cache size. A @{HeadlessClient} is one of them
@@ -26,10 +26,10 @@ export anchor DevicesView extends Surface:
             called a device with full access.
         - While one device alone has full access, that fact as the standing of
             the surface, with what the other devices can still do and the way to
-            a second one, and stronger when the one is a browser. The sidebar and the settings say it too, and the files of
-            a browser in one quiet line that can be put away there.
-        - On an owner device every surface says that a request waits, in the
-            sidebar and in a banner that leads here.
+            a second one, and stronger when the one is a browser. The bar at the
+            foot and the settings say it too.
+        - On an owner device every surface says that a request waits, in the bar
+            at the foot and in a banner that leads here.
     actions:
         - Approving asks for the code that the new device shows and for a name
             of the new device.

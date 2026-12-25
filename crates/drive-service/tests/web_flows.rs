@@ -137,6 +137,11 @@ fn the_file_view_shows_names_places_and_what_files_say() {
 }
 
 #[test]
+fn folders_are_columns_and_steps_are_taken_back() {
+    run("columns.mjs", false);
+}
+
+#[test]
 fn many_items_change_together_and_the_storage_is_freed() {
     run("change.mjs", false);
 }

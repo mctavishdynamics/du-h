@@ -52,7 +52,7 @@ impl Drive {
                 cx.notify();
             })).into_any_element());
         }
-        body.push(div().text_color(t.text_2).child("Files that are there stay where they are. A storage that is full gives way to another.").into_any_element());
+        body.push(div().text_color(t.dim).child("Files that are there stay where they are. A storage that is full gives way to another.").into_any_element());
         (format!("Storage for new files in {name}"), body, vec![
             button(t, "modal-cancel", "Cancel", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element(),
             button(t, "modal-ok", if busy { "Saving…" } else { "Save" }, Kind::Primary, !busy, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))).into_any_element(),

@@ -3,8 +3,8 @@ from ./Surface import Surface
 
 export anchor SearchView extends Surface:
     description:
-        Results of a local search, as @{LocalSearch} describes, in the same grid
-        and list as the browser.
+        Results of a local search, as @{LocalSearch} describes, in the same
+        columns and tiles as the browser.
     entry: The search field has a query.
     shows:
         - Matches with their folder path, and the index coverage of the scope.
@@ -17,6 +17,9 @@ export anchor SearchView extends Surface:
         from any device, with folder, time and device.
     behaviour:
         - The column headers sort the matches, too.
+        - Folders are among the matches. While results show, the path says what
+            was searched, and behind an opened match it leads back to them. A
+            button in the field ends the search, as Escape does.
         - Inside a folder, a check box limits the matches to that folder and
             what lies below it.
         - Results update as the user types, and older results stay visible,

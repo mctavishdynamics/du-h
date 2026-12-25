@@ -21,13 +21,12 @@ pub struct Clash {
 
 #[derive(Debug, PartialEq)]
 pub enum Modal {
-    NewFolder,
-    Rename { id: String, name: String },
-    /// `from` is the folder that holds all of them, if one does; `shown`
-    /// are the folders that the filter leaves.
+    /// `items` are what moves, by identifier and name; `from` is the folder
+    /// that holds all of them, if one does. `way` leads from the vault to
+    /// the chosen folder, and `shown` are the folders that the filter leaves.
     /// With `job` it is an upload that needs another folder: its number and
     /// its name.
-    Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value>, shown: Vec<usize>, job: Option<(i64, String)> },
+    Move { items: Vec<(String, String)>, from: Option<String>, tree: super::list::Folders, way: Vec<String>, shown: Option<Vec<String>>, job: Option<(i64, String)> },
     Versions { id: String, name: String, list: Vec<Value> },
     /// The storage for the new files of a folder: `now` is what holds, and
     /// `to` what is chosen here, none to follow the folder above.
@@ -39,7 +38,7 @@ pub enum Modal {
     /// What a cleanup would delete, before it does.
     Cleanup(Value),
     /// Some items of a move have a name that the folder has already.
-    Taken { ids: Vec<String>, from: Option<String>, to: String, taken: Vec<(String, String)> },
+    Taken { items: Vec<(String, String)>, from: Option<String>, to: String, taken: Vec<(String, String)> },
     /// An item of the trash cannot simply go back: its name is taken, or
     /// the folder is `gone` that held it. `with` is what was chosen so far.
     Back { ids: Vec<String>, name: String, with: Value, gone: bool },
@@ -137,7 +136,7 @@ impl Modal {
     /// The rows that the arrow keys go through.
     fn rows(&self) -> usize {
         match self {
-            Modal::Move { shown, .. } => shown.len(),
+            Modal::Move { shown, .. } => shown.as_ref().map_or(0, Vec::len),
             Modal::Versions { list, .. } => list.len(),
             _ => 0,
         }
@@ -333,11 +332,11 @@ mod tests {
         let asked = d.number().unwrap();
         d.work(asked);
         d.dismiss();
-        d.show(Modal::NewFolder);
+        d.show(Modal::Keys);
         d.close(asked);
         assert!(!d.fail(asked, "no".into()));
         let o = d.open().unwrap();
-        assert_eq!((&o.modal, o.error.as_str(), o.busy), (&Modal::NewFolder, "", false));
+        assert_eq!((&o.modal, o.error.as_str(), o.busy), (&Modal::Keys, "", false));
     }
 
     #[test]

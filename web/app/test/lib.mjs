@@ -66,6 +66,7 @@ export async function browser(name, prefs = {}) {
   p.on("pageerror", (e) => givenUp.test(e.message) || left.test(e.message) || problems.push(`${name}: ${e.message}`));
   await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
   p.setDefaultTimeout(30000);
+  await p.setViewport({ width: 1280, height: 800 });
   return { b, p };
 }
 
@@ -85,13 +86,24 @@ export const press = async (p, name) => {
 };
 /** A question that was answered covers the page until it has gone. */
 const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
-/** A place in the sidebar, whatever its count says. The pointer goes there
- * before it clicks, as a hand does: from then on the entries hold still. */
+/** A place of the vault: a tab or another button at the foot, or an entry of
+ *  the list beside the settings. The pointer goes there before it clicks, as a
+ *  hand does. */
 export const go = async (p, name) => {
   await uncovered(p);
-  const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
-  await h.hover();
-  await h.click();
+  const beside = ["Devices", "People", "Storage and copies"].includes(name);
+  if (beside) await go(p, "Settings");
+  const nav = beside ? "Settings and more" : "Vault";
+  for (let tries = 3; ; tries--) {
+    const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="${nav}"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
+    try {
+      await h.hover();
+      return await h.click();
+    } catch (e) {
+      // What the foot says about the transfers changes with them.
+      if (tries === 1 || !/detached|not clickable/.test(e.message)) throw e;
+    }
+  }
 };
 export const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);
 export const gone = (p, text) => p.waitForFunction((t) => !document.body.innerText.includes(t), {}, text);
@@ -102,7 +114,8 @@ export const field = async (p, label, text) => {
   await h.type(text);
 };
 export const shot = async (p, name) => shots && (await p.screenshot({ path: join(shots, `${name}.png`) }));
-export const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[@role="option"][contains(@aria-label, ${JSON.stringify(name)})])`, { visible: true });
+/** An item of the open folder, of results or of the trash, in its column. */
+export const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[contains(concat(" ", @class, " "), " content ")]//*[@role="option"][contains(@aria-label, ${JSON.stringify(name)})])`, { visible: true });
 /** Clicks a row once no dialog covers the page. A list that arrives draws
  * its rows anew; the click then goes to the new row, as a person's would. */
 export const pick = async (p, name, options) => {
@@ -110,7 +123,9 @@ export const pick = async (p, name, options) => {
     const h = await row(p, name);
     await uncovered(p);
     try {
-      return await h.click(options);
+      // Near its beginning: a message lies over the middle of the last rows.
+      const { width, height } = await h.boundingBox();
+      return await h.click({ offset: { x: Math.min(60, width / 2), y: height / 2 }, ...options });
     } catch (e) {
       if (tries === 1 || !/detached/.test(e.message)) throw e;
     }
@@ -132,7 +147,7 @@ export async function choice(p, item) {
     for (const e of document.querySelectorAll('[role="menuitem"]')) {
       const r = e.getBoundingClientRect();
       const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
-      if (e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(x, y))) return [x, y];
+      if ((e.querySelector("kbd") ? e.innerText.slice(0, e.innerText.lastIndexOf(e.querySelector("kbd").innerText)) : e.innerText).trim() === t && r.width > 0 && e.contains(document.elementFromPoint(x, y))) return [x, y];
     }
   }, item);
   let at;
@@ -147,7 +162,7 @@ export async function choice(p, item) {
 export const offered = (p, item) =>
   p.evaluate((t) => [...document.querySelectorAll('[role="menuitem"]')].some((e) => {
     const r = e.getBoundingClientRect();
-    return e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    return (e.querySelector("kbd") ? e.innerText.slice(0, e.innerText.lastIndexOf(e.querySelector("kbd").innerText)) : e.innerText).trim() === t && r.width > 0 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
   }), item);
 export async function until(what, f, ms = 30000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
@@ -299,12 +314,28 @@ export async function help(what = "", ms = 60_000) {
   renameSync(join(work, "asked.new"), join(work, "asked"));
   await until(`the help: ${what}`, () => !existsSync(join(work, "asked")), ms);
 }
+/** Adds an item to the selection, which a click alone does not do with a
+ *  folder: that opens it. */
+export async function mark(p, name) {
+  await p.keyboard.down("Control");
+  await pick(p, name);
+  await p.keyboard.up("Control");
+}
+/** Chooses a folder in the dialog that asks for one. */
+export const into = async (p, name) => (await p.waitForSelector(`::-p-xpath(//*[contains(@class,"dialog")]//*[@role="option"][.//span[normalize-space()=${JSON.stringify(name)}]])`, { visible: true })).click();
+/** Types a name into the field that stands in the place of the item. */
+export async function call(p, name) {
+  const h = await p.waitForSelector(".name-field", { visible: true });
+  await until("the field takes the keyboard", () => h.evaluate((e) => document.activeElement === e));
+  await h.evaluate((e) => e.select());
+  await h.type(name);
+  await h.press("Enter");
+}
 /** Makes a folder in the top one and waits until it is saved. */
 export async function newFolder(p, name) {
   await home(p);
   await press(p, "New folder");
-  await field(p, "Name", name);
-  await press(p, "Create");
+  await call(p, name);
   await row(p, `Folder ${name}`);
   await until("the saved folder", () => p.evaluate(() => !document.querySelector(".saving")));
 }
@@ -344,7 +375,12 @@ export async function letIn(p, name) {
 }
 
 /** The top folder of the vault. */
-export const home = async (p) => (await uncovered(p), await p.waitForSelector(".nav.vault", { visible: true })).click();
+export const home = async (p) => {
+  await go(p, "Files");
+  // Once more leads from an open folder to the top.
+  if (await p.$(".crumbs .above, .crumbs .here:not(:first-child)")) await go(p, "Files");
+  await p.waitForSelector(".crumbs .here:first-child");
+};
 
 /** A PNG picture of one colour, with its opacity from 0 to 255. */
 export function png(width, height, [r, g, b, a = 255]) {

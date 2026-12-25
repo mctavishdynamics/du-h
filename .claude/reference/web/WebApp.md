@@ -20,7 +20,7 @@ core: [ClientCore](../client/ClientCore.md#client-core) built to WebAssembly, in
 
 ## Help
 
-A Help link in the sidebar, and on every page before the vault opens, leads to the guide for the owner in a tab of its own. That page is made from the guide in the repository at the build. It has no script, needs no sign-in, and has the look of [Theme](../design/Theme.md#theme).
+A Help link beside the settings, and on every page before the vault opens, leads to the guide for the owner in a tab of its own. That page is made from the guide in the repository at the build. It has no script, needs no sign-in, and has the look of [Theme](../design/Theme.md#theme).
 
 ## Rules
 

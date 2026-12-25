@@ -9,13 +9,17 @@ pub(super) enum Act {
     Go(String),
     Open,
     Preview,
+    /// Another surface.
+    Page(View),
+    Lock,
+    PutBack,
+    Purge,
+    EmptyTrash,
     Verify,
     CopyName,
     CopyPath,
     /// Shows the transfer of a file that is not in the vault yet.
     Transfer,
-    NewFolder,
-    Sort(By),
     Reveal,
     Download,
     Versions,
@@ -39,36 +43,13 @@ pub(super) struct Menu {
     at: Point<Pixels>,
     items: Vec<(Act, SharedString)>,
     on: usize,
+    /// What it was opened for, whatever the list does meanwhile.
+    aim: Vec<Value>,
 }
 
 impl Drive {
-    pub(super) fn switch_grid(&mut self, cx: &mut Context<Self>) {
-        self.grid = !self.grid;
-        self.refocus = true;
-        cx.notify();
-    }
-
-    /// Shows a change now and saves it behind the list.
-    pub(super) fn edit(&mut self, change: Change, request: Value, done: String, undo: Option<Value>, cx: &mut Context<Self>) {
-        let number = self.list.edit(change);
-        self.last_undo = None;
-        self.ask(request, cx, move |this, r, cx| {
-            this.list.edit_ended(number);
-            match r {
-                Ok(_) if done.is_empty() => {}
-                Ok(_) => {
-                    this.last_undo = undo.clone();
-                    this.say_undo(done, undo, cx)
-                }
-                Err(e) => this.fail(&e, cx),
-            }
-            this.load(cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn trash_picked(&mut self, cx: &mut Context<Self>) {
-        let list = self.list.picked();
+    /// Moves these to the trash. The keyboard goes to the item after them.
+    fn trash_items(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
         let ids: Vec<String> = list.iter().map(|e| text(e, "id").to_string()).collect();
         let done = match &list[..] {
             [] => return,
@@ -77,34 +58,50 @@ impl Drive {
         };
         let undo = Self::view_change("untrashItem", json!({"ids": ids}));
         let request = Self::view_change("trashItem", json!({"ids": ids}));
-        self.edit(Change::Hide { ids, to: None }, request, done, Some(undo), cx);
+        self.edit(Change::Hide { ids, to: None }, request, done, Some((undo, None)), cx);
+    }
+
+    /// The selection goes to the trash.
+    pub(super) fn trash_picked(&mut self, cx: &mut Context<Self>) {
+        self.trash_items(self.list.picked(), cx);
+    }
+
+    /// Before the open folder itself goes away, the one above it shows.
+    fn leave_for(&mut self, items: &[String], window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let path = self.list.listing["path"].as_array().cloned().unwrap_or_default();
+        let Some(at) = path.iter().position(|c| items.iter().any(|i| i == text(c, "id"))) else { return };
+        if self.view != View::Files || self.list.found.is_some() {
+            return;
+        }
+        let up = at.checked_sub(1).map_or(text(&self.vault, "root").to_string(), |i| text(&path[i], "id").to_string());
+        self.show_folder(&up, window, cx);
     }
 
     /// Moves to a folder. The message takes it back when all came from
     /// one folder, which `from` names.
     ///
     /// Names that the folder has already are asked about first.
-    pub(super) fn move_to(&mut self, ids: Vec<String>, from: Option<String>, to: String, cx: &mut Context<Self>) {
-        let named: Vec<(String, String)> = self.list.rows.iter().filter(|e| ids.iter().any(|i| i == text(e, "id"))).map(|e| (text(e, "id").into(), text(e, "name").into())).collect();
-        let names: Vec<&String> = named.iter().map(|x| &x.1).collect();
+    pub(super) fn move_to(&mut self, items: Vec<(String, String)>, from: Option<String>, to: String, cx: &mut Context<Self>) {
+        let names: Vec<&String> = items.iter().map(|x| &x.1).collect();
         // A move takes no two names that look alike, so each stands for itself.
-        let each: Vec<&String> = named.iter().map(|x| &x.0).collect();
+        let each: Vec<&String> = items.iter().map(|x| &x.0).collect();
         self.ask(Self::view_change("preflight", json!({"id": to, "names": names, "sources": each})), cx, move |this, r, cx| {
             let states = r.ok().and_then(|v| v["names"].as_array().cloned()).unwrap_or_default();
-            let taken: Vec<(String, String)> = named.into_iter().zip(states).filter(|(_, s)| matches!(text(s, "state"), "identical" | "similar" | "duplicate")).map(|x| x.0).collect();
+            let taken: Vec<(String, String)> = items.iter().cloned().zip(states).filter(|(_, s)| matches!(text(s, "state"), "identical" | "similar" | "duplicate")).map(|x| x.0).collect();
             if taken.is_empty() {
-                this.move_now(ids, from, to, Vec::new(), cx);
+                this.move_now(items, from, to, Vec::new(), cx);
             } else {
-                this.dialogs.show(Modal::Taken { ids, from, to, taken });
+                this.dialogs.show(Modal::Taken { items, from, to, taken });
             }
         });
     }
 
     /// Moves in one revision; those in `both` go in beside their namesakes.
-    pub(super) fn move_now(&mut self, ids: Vec<String>, from: Option<String>, to: String, both: Vec<String>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
+    pub(super) fn move_now(&mut self, items: Vec<(String, String)>, from: Option<String>, to: String, both: Vec<String>, cx: &mut Context<Self>) {
+        if items.is_empty() {
             return;
         }
+        let ids: Vec<String> = items.iter().map(|x| x.0.clone()).collect();
         // A new name would not go away with the way back.
         let from = from.filter(|_| both.is_empty());
         let mut what = json!({"ids": ids, "folder": to});
@@ -112,8 +109,10 @@ impl Drive {
             what["keepBoth"] = json!(both);
         }
         let request = Self::view_change("moveItem", what);
-        let undo = from.map(|f| Self::view_change("moveItem", json!({"ids": ids, "folder": f})));
-        let done = format!("Moved {}.", ui::plural(ids.len(), "item"));
+        let place = if to == text(&self.vault, "root") { self.title() } else { self.folders.path(&to).last().map(|x| x.0.clone()).unwrap_or_default() };
+        let done = match &items[..] { [one] => format!("Moved {} to {place}.", one.1), _ => format!("Moved {} to {place}.", ui::plural(items.len(), "item")) };
+        let undo = from.map(|f| (Self::view_change("moveItem", json!({"ids": ids, "folder": f})), Some((to.clone(), items.clone()))));
+        self.leave_for(&ids, None, cx);
         self.edit(Change::Hide { ids, to: Some(to) }, request, done, undo, cx);
     }
 
@@ -123,21 +122,45 @@ impl Drive {
         if items.is_empty() || self.covered() {
             return;
         }
-        self.menu = Some(Menu { at, items, on: 0 });
+        let aim = self.aim();
+        self.menu = Some(Menu { at, items, on: 0, aim });
         window.focus(&self.menu_focus.clone(), cx);
         cx.notify();
     }
 
     /// Everything that can be done with the selection.
     pub(super) fn open_actions(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = self.list.picked();
+        let picked = self.aim();
         let mut items = Vec::new();
+        if self.view == View::Trash {
+            if !picked.is_empty() && self.can_write() {
+                items.push((Act::PutBack, "Put back".into()));
+            }
+            if !picked.is_empty() && self.owner() && self.online {
+                items.push((Act::Purge, "Delete forever".into()));
+            }
+            if self.owner() && self.online && !self.trash.is_empty() {
+                items.push((Act::EmptyTrash, "Empty trash".into()));
+            }
+            return self.open_menu(at, items, window, cx);
+        }
+        if self.view == View::Shared {
+            if !picked.is_empty() {
+                items.push((Act::Open, "Open".into()));
+            }
+            if self.whole["vault"].is_string() {
+                items.push((Act::NewShare, "New shared folder".into()));
+            }
+            items.push((Act::JoinShare, "Join with a code".into()));
+            return self.open_menu(at, items, window, cx);
+        }
         if picked.is_empty() && !self.list.picked_jobs().is_empty() {
             items.push((Act::Transfer, SharedString::from("Show the transfer")));
         }
         if let [e] = &picked[..] {
             let folder = is_folder(e);
-            if folder || self.online {
+            let open = self.list.folder == text(e, "id") && self.list.found.is_none();
+            if (folder || self.online) && !open {
                 items.push((Act::Open, SharedString::from(if folder { "Open" } else { "Open a read-only copy" })));
             }
             if !folder {
@@ -186,23 +209,8 @@ impl Drive {
     }
 
     pub(super) fn open_upload(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut items = vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())];
-        // The button beside it has no room in a narrow window.
-        if self.page_width() < 760. {
-            items.push((Act::NewFolder, "New empty folder".into()));
-        }
+        let items = vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())];
         self.open_menu(at, items, window, cx);
-    }
-
-    /// The orders of the files. The present one has an arrow and turns
-    /// round when it is chosen again.
-    pub(super) fn open_sort(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.list.order();
-        let items = [By::Name, By::Time, By::Size].map(|by| {
-            let arrow = match now { Some((now, down)) if now == by => if down { " ↓" } else { " ↑" }, _ => "" };
-            (Act::Sort(by), format!("{}{arrow}", files::by_words(by)).into())
-        });
-        self.open_menu(at, items.to_vec(), window, cx);
     }
 
     /// The key that does the same in the list.
@@ -214,8 +222,33 @@ impl Drive {
             Act::Trash => keys::of(InList::Trash),
             Act::CopyPath => keys::of(InList::CopyPath),
             Act::UploadFiles => keys::shown("ctrl-u"),
-            Act::NewFolder => keys::shown("ctrl-shift-n"),
             _ => String::new(),
+        }
+    }
+
+    fn sign_of(act: &Act) -> &'static str {
+        match act {
+            Act::Go(_) | Act::UploadFolder => "folder",
+            Act::Open => "open",
+            Act::Preview => "eye",
+            Act::Page(View::Transfers) | Act::Transfer => "transfers",
+            Act::Page(View::Storage) | Act::Place => "storage",
+            Act::Page(View::Devices) => "devices",
+            Act::Page(_) => "settings",
+            Act::Lock => "lock",
+            Act::PutBack => "left",
+            Act::Purge | Act::EmptyTrash | Act::Trash => "trash",
+            Act::Verify => "check",
+            Act::CopyName | Act::CopyPath => "copy",
+            Act::Reveal => "folder-line",
+            Act::Download => "download",
+            Act::Versions => "recent",
+            Act::Rename => "pen",
+            Act::Move | Act::ToVault => "move",
+            Act::UploadFiles => "upload",
+            Act::MakePreviews => "image",
+            Act::NewShare => "plus",
+            Act::JoinShare | Act::Share => "people",
         }
     }
 
@@ -227,22 +260,38 @@ impl Drive {
 
     pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        window.focus(&self.list_focus.clone(), cx);
+        window.focus(&self.home(), cx);
         cx.notify();
     }
 
     pub(super) fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menu(window, cx);
-        let one = self.list.picked().first().cloned();
+        // From a menu it is for what the menu was opened for.
+        let aim = match self.menu.take() { Some(m) => m.aim, None => self.aim() };
+        window.focus(&self.home(), cx);
+        cx.notify();
+        let one = aim.first().cloned();
+        self.aimed = Some(aim.clone());
+        self.act_on(act, one, aim, window, cx);
+        self.aimed = None;
+    }
+
+    fn act_on(&mut self, act: Act, one: Option<Value>, aim: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Act::Go(id) => self.open_folder(&id, window, cx),
             Act::UploadFiles => self.upload_dialog(false, cx),
             Act::UploadFolder => self.upload_dialog(true, cx),
             Act::Download => self.download(cx),
             Act::Move => self.show_move(cx),
-            Act::Trash => self.trash_picked(cx),
-            Act::NewFolder => self.ask_name(Modal::NewFolder, cx),
-            Act::Sort(by) => self.sort_by(by, cx),
+            Act::Trash => {
+                let ids: Vec<String> = aim.iter().map(|e| text(e, "id").into()).collect();
+                self.leave_for(&ids, Some(window), cx);
+                self.trash_items(aim, cx)
+            }
+            Act::Page(view) => self.go(view, cx),
+            Act::Lock => self.ask_lock(window, cx),
+            Act::PutBack => self.restore_marked(cx),
+            Act::Purge => self.purge_many(false, cx),
+            Act::EmptyTrash => self.purge_many(true, cx),
             Act::Transfer => self.go(View::Transfers, cx),
             Act::NewShare => self.ask_new_share(None, cx),
             Act::JoinShare => self.ask_join_share(cx),
@@ -255,15 +304,18 @@ impl Drive {
                 let Some(e) = one else { return };
                 match act {
                     Act::Open => self.open(&e, window, cx),
-                    Act::Preview => self.preview(&e, cx),
+                    Act::Preview => self.preview(&e, window, cx),
                     Act::Verify => self.verify(&e, cx),
                     Act::CopyName => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text(&e, "name").into()));
                         self.say("The name is copied.", cx);
                     }
-                    Act::Reveal => self.open_folder(text(&e, "parent"), window, cx),
+                    Act::Reveal => {
+                        self.open_folder(text(&e, "parent"), window, cx);
+                        self.list.show(text(&e, "id"));
+                    },
                     Act::Versions => self.show_versions(&e, cx),
-                    _ => self.ask_name(Modal::Rename { id: text(&e, "id").into(), name: text(&e, "name").into() }, cx),
+                    _ => self.rename(&e, window, cx),
                 }
             }
         }
@@ -290,8 +342,10 @@ impl Drive {
     pub(super) fn menu_view(&self, t: Theme, window: &Window, cx: &mut Context<Self>) -> Option<El> {
         let m = self.menu.as_ref()?;
         let room = window.viewport_size();
+        let wide = m.items.iter().map(|(a, l)| self.wide(l, false, window) + self.wide(&Self::key_of(a), false, window)).fold(0., f32::max) + 66.;
+        let wide = wide.clamp(208., 340.);
         let real = |n: f32| em(n).to_pixels(window.rem_size());
-        let (w, h, edge) = (real(230.), real(m.items.len() as f32 * 28. + 10.), real(6.));
+        let (w, h, edge) = (real(wide), real(m.items.len() as f32 * 28. + 10.), real(8.));
         let x = m.at.x.min(room.width - w - edge).max(edge);
         let y = m.at.y.min(room.height - h - edge).max(edge);
         let close = |button| (button, cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx| this.close_menu(w, cx)));
@@ -300,18 +354,20 @@ impl Drive {
             div().id("menu-room").occlude().absolute().inset_0().on_mouse_down(left, on_left).on_mouse_down(right, on_right)
                 .child(
                     div().id("menu").role(Role::Menu).aria_label("Actions").track_focus(&self.menu_focus).on_key_down(cx.listener(Self::menu_key))
-                        .occlude().absolute().left(x).top(y).w(w).p(em(4.)).flex().flex_col().rounded(em(8.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .occlude().absolute().left(x).top(y).w(w).py(em(4.)).flex().flex_col().rounded(em(4.)).border_1().border_color(t.edge).bg(t.float()).shadow(theme::floats())
                         .children(m.items.iter().enumerate().map(|(i, (act, label))| {
                             let act = act.clone();
                             map::spot(div().id(("menu", i)), ("menu", i), label.clone()).role(Role::MenuItem).aria_label(label.clone()).aria_selected(m.on == i)
                                 .when(m.on == i, |d| d.aria_active_descendant())
-                                .h(em(28.)).px(em(8.)).flex().items_center().rounded(em(4.)).cursor_pointer()
-                                .when(m.on == i, |d| d.bg(t.selected()))
-                                .hover(move |s| s.bg(t.hover()))
-                                .when(act == Act::Trash, |d| d.text_color(t.failure))
+                                .relative().h(em(28.)).px(em(12.)).flex().items_center().gap(em(8.)).cursor_pointer()
+                                .when(m.on == i, |d| d.bg(t.chosen()))
+                                .hover(move |s| s.bg(theme::black(0.2)))
+                                // What takes something away stands apart.
+                                .when(i > 0 && matches!(act, Act::Trash | Act::Purge | Act::Lock), |d| d.border_t_1().border_color(theme::black(0.24)))
                                 .on_click(cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)))
+                                .child(icon(Self::sign_of(&m.items[i].0), t.text))
                                 .child(div().flex_1().min_w(em(0.)).truncate().child(label.clone()))
-                                .child(div().flex_none().text_size(em(12.)).text_color(t.text_2).child(Self::key_of(&m.items[i].0)))
+                                .child(div().flex_none().text_size(em(12.)).text_color(t.soft).child(Self::key_of(&m.items[i].0)))
                         })),
                 )
                 .into_any_element(),

@@ -434,7 +434,7 @@ enum Command {
         #[arg(long)]
         label: String,
         /// The capabilities to give; the default is what the device asked.
-        /// `full` also lets it add and remove devices and delete for good,
+        /// `full` also lets it add and remove devices and delete forever,
         /// and read,contribute does not. Without a terminal, more than read
         /// and contribute must be named here.
         #[arg(long)]
@@ -582,7 +582,7 @@ enum Command {
     },
     /// List what is in the trash.
     TrashList,
-    /// On a device with full access: delete all that is in the trash for good, with
+    /// On a device with full access: delete all that is in the trash forever, with
     /// its whole history. It says how much that is and asks.
     EmptyTrash {
         /// Do it without a question.
@@ -994,7 +994,7 @@ fn empty_trash(paths: &Paths, yes: bool) -> Result<Value, String> {
         return Ok(json!({ "purged": 0 }));
     }
     let what = format!(
-        "{} items with {} go for good, with their whole history",
+        "{} items with {} go forever, with their whole history",
         items.len(),
         text::size(r["size"].as_u64().unwrap_or(0))
     );
@@ -2041,7 +2041,7 @@ enum GcCommand {
         /// Without --yes it only lists that and changes nothing.
         #[arg(long)]
         expire_trash: bool,
-        /// Confirm that the history of the listed items is removed for good.
+        /// Confirm that the history of the listed items is removed forever.
         #[arg(long)]
         yes: bool,
     },

@@ -61,7 +61,7 @@ impl Drive {
         let limits = w["order"].clone();
         buttons.push(ui::unless(button(t, ("worker-limits", i), "Limits", Kind::Plain, free, cx.listener(move |this, _, _, cx| this.ask_worker_limits(&id, &label, &limits, cx))), self.online, AWAY).into_any_element());
         div().pl(em(12.)).pb(em(10.)).flex().flex_col().gap(em(6.))
-            .child(map::spot(div().id(("worker-words", i)), ("worker-words", i), words.clone()).role(Role::Label).aria_label(words.clone()).text_color(t.text_2).child(words))
+            .child(map::spot(div().id(("worker-words", i)), ("worker-words", i), words.clone()).role(Role::Label).aria_label(words.clone()).text_color(t.dim).child(words))
             .child(row().children(buttons)).into_any_element()
     }
 
@@ -91,7 +91,7 @@ impl Drive {
             self.field(t, "Most memory of a decoder, in MiB", &self.fields.work_memory),
             self.field(t, "Most disk of a job, in MiB", &self.fields.work_disk),
             self.field(t, "Hours when it takes jobs, such as 22:00-06:00 in its own time", &self.fields.work_hours),
-            div().text_color(t.text_2).child("An empty field is no limit.").into_any_element(),
+            div().text_color(t.dim).child("An empty field is no limit.").into_any_element(),
         ]);
         (format!("Limits of {label}"), body)
     }

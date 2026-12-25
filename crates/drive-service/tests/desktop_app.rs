@@ -124,10 +124,16 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.picture("03-files");
 
     // The list has the focus: folder, notes.txt, photo.png.
-    v.keys(&["Down", "Down", "Down", "space"]);
+    v.keys(&["Down", "Down", "Down"]);
     v.wait_for("side-open");
     v.picture("04-panel");
-    v.keys(&["space", "Up", "F2"]);
+    // Space shows the file over the whole window, and closes that again.
+    v.keys(&["space"]);
+    v.wait_for("viewer-close");
+    v.picture("04-whole");
+    v.keys(&["space"]);
+    v.wait_gone("viewer-close");
+    v.keys(&["Up", "F2"]);
     v.picture("05-rename");
     // The name without its extension is selected.
     v.write("diary");
@@ -169,19 +175,21 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     let late = files.join("late.png");
     fs::copy(&photo, &late).unwrap();
     ok(&["upload", &s(&late), "/", "--wait"]);
-    let row = v.wait_for("late.png");
-    let (x, y) = ((row.x - row.width / 2) as u32 + 15, row.y as u32 - 13);
-    until("the thumbnail", || v.has_color(x, y, 26, 26));
+    v.wait_for("late.png");
+    // Without a selection the upper half shows the folder as tiles.
+    v.keys(&["Escape"]);
+    let tile = v.wait_for("tile-1");
+    let (x, y) = (tile.x as u32 - 40, tile.y as u32 - 60);
+    until("the thumbnail", || v.has_color(x, y, 80, 60));
     v.picture("05-late");
     ok(&["trash", "/late.png"]);
     v.wait_gone("late.png");
 
-    // By size downwards, and as a grid, where the arrows go sideways.
+    // By size downwards, and the upper half as a list.
     v.press("by-size");
     v.picture("05-sorted");
     v.press("view");
-    v.keys(&["Home", "Right"]);
-    v.picture("05-grid");
+    v.picture("05-list");
     v.press("view");
 
     // Search in another case, and back.
@@ -192,7 +200,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     // What is selected here, the middle button pastes in another field.
     v.keys(&["ctrl+a"]);
     v.write("Selected");
-    v.press_twice("Search");
+    v.press_twice("Search this vault");
     v.keys(&["Escape"]);
 
     // Into the folder and a new folder there, with the mouse.
@@ -204,12 +212,15 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.keys(&["Return"]);
     until("the new folder", || names("/Holiday") == ["Beach"]);
 
-    // The tree of the sidebar unfolds and folds again.
-    v.press("fold-0");
-    v.press("folder-1");
-    v.picture("07-tree");
-    v.press("fold-0");
-    v.wait_gone("folder-1");
+    // Each folder on the way has a column, and one press opens another.
+    v.press("row-0");
+    v.wait_for("in-1-0");
+    v.picture("07-columns");
+    v.press("in-0-0");
+    v.wait_gone("in-1-0");
+    v.wait_for("in-0-0");
+    v.press("root");
+    v.wait_gone("in-0-0");
     for (name, shows) in [
         ("transfers", "clear-finished"),
         ("trash", "restore-0"),
@@ -226,7 +237,10 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.keys(&["ctrl+a", "BackSpace"]);
     v.middle_press("Name of the vault");
     v.keys(&["Return"]);
+    v.press("root");
     v.wait_for("Selected");
+    v.press("nav-settings");
+    v.reach("Name of the vault");
     let head = d.cli(&["status"]).1["head"].as_u64();
     // The name of the vault, in its field.
     v.press("Name of the vault");
@@ -383,7 +397,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     );
     v.picture("08-limit");
     let button = v.wait_for("modal-ok");
-    assert_eq!(button.label, "Delete 1 version for good");
+    assert_eq!(button.label, "Delete 1 version forever");
     // Enter does not confirm it, and so far there is no rule.
     v.keys(&["Return"]);
     let rule = || view_op("version-limit")["rule"].clone();
@@ -423,9 +437,10 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         fs::write(much.join(format!("{n}.txt")), b"small").unwrap();
     }
     v.press("root");
-    let at = v.wait_for("files");
+    v.wait_for("new-folder");
     let (jobs, before) = (view_op("jobs"), names("/"));
-    drop_files(&v.display, (at.x as i16, at.y as i16), &[&much]);
+    // The free place below the rows of the open column.
+    drop_files(&v.display, (1100, 640), &[&much]);
     until("the walk", || hold.exists());
     v.wait_for("Preparing 3000 files in 1 folder");
     v.picture("08-preparing");
@@ -490,6 +505,9 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.press("copy-code");
     v.picture("11-copied");
     v.above(&bin, &home);
+    // The foot has its places once the space and the asking device show.
+    v.wait_for("nav-storage");
+    v.wait_for("1 device waits");
     v.press("nav-devices");
     v.wait_for("approve-0");
     v.picture("12-asks");

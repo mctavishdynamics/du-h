@@ -34,7 +34,7 @@ impl Drive {
         let targets = self.coverage["targets"].as_array().cloned().unwrap_or_default();
         let mut body: Vec<El> = Vec::new();
         if targets.is_empty() {
-            body.push(div().text_color(t.text_2).child("The service has not yet said where the vault is stored.").into_any_element());
+            body.push(div().text_color(t.dim).child("The service has not yet said where the vault is stored.").into_any_element());
         } else {
             let (mark, title, words) = copies(&targets, &self.coverage["placement"], self.account.now["hosted"] == true);
             body.push(standing(t, 4, mark, title, words, vec![]));
@@ -82,11 +82,11 @@ impl Drive {
                 note += &format!(". {} of {} free on it", ui::size(free), ui::size(x["space"]["totalBytes"].as_u64().unwrap_or(0)));
             }
             let bad = lost > 0 || !x["failingSince"].is_null() || x["missing"].as_u64().unwrap_or(0) > 0;
-            body.push(line(t).child(two(t, format!("{} ({role}{kind})", called(x)), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
+            body.push(line(t).child(two(t, format!("{} ({role}{kind})", called(x)), note)).when(bad, |d| d.child(ui::lamp(t.failure))).into_any_element());
         }
         if let Some((bad, words)) = backup(&self.coverage["databaseBackup"]) {
             let id = map::spot(div().id("backup"), "backup", words.clone());
-            body.push(id.role(Role::Label).aria_label(words.clone()).text_size(em(12.)).text_color(if bad { t.pending } else { t.text_2 }).child(words).into_any_element());
+            body.push(id.role(Role::Label).aria_label(words.clone()).text_size(em(12.)).child(said(t, bad.then_some(t.pending), words)).into_any_element());
         }
         body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Your own read paths", 13.)))
             .child(button(t, "check", if self.runs("access") { "Checking…" } else { "Check now" }, Kind::Plain, !self.runs("access") && !self.access.is_empty(), cx.listener(|this, _, _, cx| this.check_access(None, cx))))
@@ -98,7 +98,7 @@ impl Drive {
                 this.dialogs.show(Modal::AddAccess);
                 cx.notify();
             }))).into_any_element());
-        body.push(div().text_color(t.text_2).child("A read path reaches the storage without the service. This computer checks it every week; the service never learns about it. Only such a check makes a file independently recoverable.").into_any_element());
+        body.push(div().text_color(t.dim).child("A read path reaches the storage without the service. This computer checks it every week; the service never learns about it. Only such a check makes a file independently recoverable.").into_any_element());
         for (i, a) in self.access.iter().enumerate() {
             let c = &a["lastCheck"];
             let name = text(a, "name").to_string();
@@ -109,7 +109,7 @@ impl Drive {
             } else {
                 (format!("Failed {}: {}", ui::when(c["at"].as_i64().unwrap_or(0)), c["problem"].as_str().unwrap_or("an object is missing or damaged")), true)
             };
-            body.push(line(t).child(two(t, text(a, "source").to_string(), note).when(bad, |d| d.text_color(t.failure)))
+            body.push(line(t).child(two(t, text(a, "source").to_string(), note)).when(bad, |d| d.child(ui::lamp(t.failure)))
                 .child(button(t, ("drop-access", i), "Remove", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(format!("drop-{name}"), json!({"op": "access-remove", "name": name}), "Removed.", cx))))
                 .into_any_element());
         }
@@ -121,7 +121,7 @@ impl Drive {
                 (format!("All read paths together do not have everything, checked {}: {}", ui::when(at), c["problem"].as_str().map_or_else(|| format!("{} objects are missing. Add a read path for each storage.", c["missing"]), ui::sentence)), true)
             };
             let id = map::spot(div().id("together"), "together", words.clone());
-            body.push(id.role(Role::Label).aria_label(words.clone()).text_color(if bad { t.pending } else { t.text_2 }).child(words).into_any_element());
+            body.push(id.role(Role::Label).aria_label(words.clone()).child(said(t, bad.then_some(t.pending), words)).into_any_element());
         }
         if self.owner() {
             body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Cleanup", 13.)))
@@ -140,13 +140,13 @@ impl Drive {
                         cx.notify();
                     });
                 }))).into_any_element());
-            body.push(div().text_color(t.text_2).child("What you delete for good leaves the storage with a cleanup, after a waiting period. What was in the trash for 30 days goes with it.").into_any_element());
+            body.push(div().text_color(t.dim).child("What you delete forever leaves the storage with a cleanup, after a waiting period. What was in the trash for 30 days goes with it.").into_any_element());
             if self.limit["waits"] == true || self.limit.is_null() && self.plans["automatic"]["limitWaits"] == true {
                 body.push(notice(t, "A rule for earlier versions waits for you", "It deletes nothing before you looked at what would go and confirmed it.", vec![
                     button(t, "limit-waits", "Look at it", Kind::Plain, self.online && !self.runs("limit"), cx.listener(|this, _, _, cx| this.ask_limit(cx))).into_any_element()]));
             }
             if let Some(at) = self.plans["automatic"]["at"].as_i64() {
-                body.push(div().text_color(t.text_2).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
+                body.push(div().text_color(t.dim).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
             }
             if let Some(why) = &self.unread {
                 body.push(div().child(why.clone()).into_any_element());
@@ -154,7 +154,7 @@ impl Drive {
                 body.push(section("Planned deletions").into_any_element());
             }
             if let Some(h) = self.plans["halted"].as_str() {
-                body.push(div().text_color(t.pending).child(ui::sentence(h)).into_any_element());
+                body.push(trouble(t.pending, ui::sentence(h)).into_any_element());
             }
             for (i, p) in self.plans["plans"].as_array().into_iter().flatten().enumerate() {
                 let n = p["report"]["delete"].as_array().map_or(0, Vec::len);
@@ -206,9 +206,8 @@ impl Drive {
         vec![section("Space").into_any_element(), div().flex().flex_col().gap(em(6.))
             .child(map::spot(div().id("space"), "space", words.clone()).role(Role::Meter).aria_label("Space used").aria_value(words.clone()).aria_numeric_value((part * 100.).round()).aria_min_numeric_value(0.).aria_max_numeric_value(100.)
                 .flex().flex_col().gap(em(6.)).child(words)
-                .child(div().w_full().max_w(em(420.)).h(em(6.)).rounded(em(3.)).bg(t.press())
-                    .child(div().h_full().min_w(em(3.)).rounded(em(3.)).bg(if part >= TIGHT { t.pending } else { t.accent }).w(gpui::relative(part as f32)))))
-            .child(div().text_size(em(12.)).text_color(t.text_2).child(format!("{} free{held_words}. Second copies do not count.", ui::size(all.saturating_sub(used + held))))).into_any_element()]
+                .child(ui::meter(t, part as f32, (part >= TIGHT).then_some(t.pending)).w_full().max_w(em(420.))))
+            .child(div().text_size(em(12.)).text_color(t.dim).child(format!("{} free{held_words}. Second copies do not count.", ui::size(all.saturating_sub(used + held))))).into_any_element()]
     }
 }
 

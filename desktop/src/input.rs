@@ -161,7 +161,19 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
     pieces(text).find(|r| r.end > at).or_else(|| pieces(text).last()).unwrap_or(0..0)
 }
 
+/// How a field is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    /// A sunk well of its own.
+    Well,
+    /// White, inside the row of a list.
+    Paper,
+    /// Only the text: what is around it draws the well.
+    Bare,
+}
+
 pub struct TextInput {
+    look: Look,
     label: SharedString,
     hidden: bool,
     /// The person asked to see what is hidden, until they leave the field.
@@ -186,6 +198,7 @@ pub struct TextInput {
 impl TextInput {
     pub fn new(label: &str, placeholder: &str, hidden: bool, cx: &mut Context<Self>) -> Self {
         Self {
+            look: Look::Well,
             label: label.to_string().into(),
             hidden,
             revealed: false,
@@ -202,6 +215,12 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    /// The same field with another look.
+    pub fn looks(mut self, look: Look) -> Self {
+        self.look = look;
+        self
     }
 
     pub fn focus_handle_of(&self) -> FocusHandle {
@@ -225,7 +244,7 @@ impl TextInput {
     }
 
     /// Says under the field why its text cannot be used.
-    pub fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) {
+    pub fn refuse(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.refused = why.into();
         cx.notify();
     }
@@ -851,10 +870,10 @@ impl Element for TextElement {
             .as_ref()
             .map(|r| input.to_shown(r.start)..input.to_shown(r.end));
         let style = window.text_style();
-        let theme = Theme::of(window.appearance());
+        let theme = Theme::now();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), theme.text_2.opacity(0.8))
+            (input.placeholder.clone(), if input.look == Look::Paper { theme.ink.opacity(0.6) } else { theme.soft })
         } else {
             (content, style.color)
         };
@@ -910,7 +929,7 @@ impl Element for TextElement {
                         point(left + cursor_pos, bounds.top()),
                         size(px(1.5), bounds.bottom() - bounds.top()),
                     ),
-                    theme.accent,
+                    style.color,
                 )),
             )
         } else {
@@ -926,7 +945,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme.accent.opacity(0.3),
+                    style.color.opacity(0.3),
                 )),
                 None,
             )
@@ -993,7 +1012,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window.appearance());
+        let t = Theme::now();
         let focused = self.focus_handle.is_focused(window);
         if self.revealed && !self.focus_handle.contains_focused(window, cx) {
             self.revealed = false;
@@ -1005,10 +1024,10 @@ impl Render for TextInput {
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             }))
-            .tooltip(crate::ui::tip(words)).h(em(24.)).px(em(4.)).mr(em(-5.)).cursor_pointer()
+            .tooltip(crate::ui::tip(words)).h(em(20.)).px(em(4.)).mr(em(-6.)).cursor_pointer()
             // The caret stays where it is.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(crate::ui::icon(name, t.text_2))
+            .child(crate::ui::icon(name, t.mark))
         });
         let caps = self.hidden && focused && window.capslock().on;
         let value: SharedString = if self.hidden { "".into() } else { self.content.to_string().into() };
@@ -1055,23 +1074,21 @@ impl Render for TextInput {
             .child(
                 div()
                     .w_full()
-                    .h(em(30.))
-                    .px(em(9.))
-                    .py(em(5.))
-                    .rounded(em(6.))
-                    .border_1()
-                    .border_color(t.border)
-                    .when(focused, |d| crate::ui::ring(d, t.accent))
-                    .when(!self.refused.is_empty(), |d| if focused { crate::ui::ring(d, t.failure) } else { d.border_color(t.failure) })
-                    .bg(t.surface)
                     .overflow_hidden()
-                    .line_height(em(19.))
+                    .line_height(em(18.))
                     .flex().items_center().gap(em(4.))
+                    .map(|d| match self.look {
+                        Look::Well => d.h(em(28.)).px(em(9.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.well).shadow(vec![crate::theme::sunk()])
+                            .when(focused, |d| crate::ui::ring(d.bg(gpui::rgb(0x434343)), t.text))
+                            .when(!self.refused.is_empty(), |d| if focused { crate::ui::ring(d, t.failure) } else { d.border_color(t.failure) }),
+                        Look::Paper => d.h(em(20.)).px(em(4.)).rounded(em(4.)).bg(t.text).text_color(t.ink),
+                        Look::Bare => d.h(em(18.)),
+                    })
                     .child(div().flex_1().min_w(em(0.)).child(TextElement { input: cx.entity() }))
                     .children(eye),
             )
-            .when(caps, |d| d.child(crate::map::spot(div().id("caps"), "caps", "Caps Lock is on").role(Role::Status).aria_label("Caps Lock is on").text_color(t.pending).child("Caps Lock is on")))
-            .when(!self.refused.is_empty(), |d| d.child(div().id("refused").role(Role::Alert).aria_label(self.refused.clone()).text_color(t.failure).child(self.refused.clone())))
+            .when(caps, |d| d.child(crate::map::spot(div().id("caps"), "caps", "Caps Lock is on").role(Role::Status).aria_label("Caps Lock is on").flex().items_center().gap(em(8.)).child(crate::ui::lamp(t.pending)).child("Caps Lock is on")))
+            .when(!self.refused.is_empty(), |d| d.child(div().id("refused").role(Role::Alert).aria_label(self.refused.clone()).flex().items_center().gap(em(8.)).child(crate::ui::lamp(t.failure)).child(div().flex_1().min_w(em(0.)).child(self.refused.clone()))))
     }
 }
 

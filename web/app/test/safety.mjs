@@ -54,7 +54,7 @@ await steps("safety", {}, async (p) => {
   await home(p);
   make("small.bin", pattern(300_000, MARK));
   await choose(p, ["small.bin"]);
-  await pick(p, "small.bin", { count: 2 });
+  await pick(p, "small.bin");
   const mark = () => p.evaluate(() => [...document.querySelectorAll(".flags li")].find((l) => l.textContent.startsWith("Verified")).querySelector("path").getAttribute("class"));
   rules.of = (r) => (r.method === "GET" && /\/objects\//.test(r.url) ? { drop: true } : null);
   await press(p, "Verify now");
@@ -94,7 +94,7 @@ await steps("safety", {}, async (p) => {
   make("fine.txt", `${MARK} fine`);
   await choose(p, ["fine.txt"]);
   await row(p, "fine.txt"); // It comes above the other one, which moves.
-  await pick(p, "small.bin", { count: 2 });
+  await pick(p, "small.bin");
   await press(p, "Download");
   await go(p, "Transfers");
   await says(p, "small.bin", "Failed");

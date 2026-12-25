@@ -41,7 +41,8 @@ fn state(shared: Value) -> State {
 }
 
 fn open_trip(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
-    press("share-0", cx);
+    press("nav-shared", cx);
+    press("row-0", cx);
     until("the shared folder", drive, cx, |d| rows(d) == ["aa01.txt"] && d.can_write());
 }
 
@@ -51,7 +52,8 @@ fn a_shared_folder_stands_beside_the_own_files(cx: &mut TestAppContext) {
     let fake = beside(s.clone(), |_| None);
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
-    assert_eq!(super::tests::spot("share-0", cx).label, "Trip, you can change it");
+    press("nav-shared", cx);
+    assert_eq!(super::tests::spot("row-0", cx).label, "Trip, you can change it");
     let own = fake.asked.lock().unwrap().len();
     open_trip(&drive, cx);
     // From here on every request names the folder, but the state of the
@@ -86,7 +88,8 @@ fn the_files_of_this_computer_are_those_of_the_folder_on_screen(cx: &mut TestApp
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     cx.simulate_resize(size(px(1180.), px(2400.)));
-    press("share-1", cx);
+    press("nav-shared", cx);
+    press("row-1", cx);
     until("the shared folder", &drive, cx, |d| rows(d) == ["aa01.txt"]);
     drive.read_with(cx, |d, _| assert_eq!(d.status["mount"]["dir"], "/home/me/Trip"));
     press("nav-settings", cx);
@@ -99,7 +102,8 @@ fn the_files_of_this_computer_are_those_of_the_folder_on_screen(cx: &mut TestApp
     until("the end", &drive, cx, |_| asks(&fake, "unmount").len() == 1);
     assert_eq!(asks(&fake, "unmount")[0]["vault"], TRIP);
     // Who may only read mounts, and is offered no synchronization.
-    press("share-0", cx);
+    press("nav-shared", cx);
+    press("row-0", cx);
     until("the other folder", &drive, cx, |d| rows(d) == ["bb02.txt"]);
     press("nav-settings", cx);
     assert_eq!(spots("mount", cx).len(), 1);
@@ -115,9 +119,10 @@ fn the_end_of_an_access_takes_the_folder_off_the_screen(cx: &mut TestAppContext)
     open_trip(&drive, cx);
     s.lock().unwrap()["shared"][0] = json!({"vault": TRIP, "name": "Trip", "state": "removed", "locked": true});
     until("the own files", &drive, cx, |d| d.shared.is_none() && d.list.rows.len() == 3);
-    drive.read_with(cx, |d, _| assert!(d.toast.starts_with("You no longer have access to Trip"), "{}", d.toast));
+    drive.read_with(cx, |d, _| assert!(d.toast().starts_with("You no longer have access to Trip"), "{}", d.toast()));
     // The entry says it too, and goes when the person says so.
-    press("share-0", cx);
+    press("nav-shared", cx);
+    press("row-0", cx);
     press("forget-share", cx);
     until("the request", &drive, cx, |_| asks(&fake, "share-forget").first().is_some_and(|r| r["vault"] == TRIP));
 }
@@ -198,6 +203,7 @@ fn a_person_is_invited_and_their_device_needs_the_typed_code(cx: &mut TestAppCon
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     open_trip(&drive, cx);
+    press("nav-settings", cx);
     press("nav-people", cx);
     until("the people", &drive, cx, |d| d.people.len() == 1);
     press("invite", cx);
@@ -264,7 +270,9 @@ fn a_person_without_a_vault_of_their_own_opens_a_shared_folder(cx: &mut TestAppC
     until("the first page", &drive, cx, |d| d.phase == Phase::NoVault);
     press("open-share-0", cx);
     until("the shared folder", &drive, cx, |d| d.phase == Phase::Open && rows(d) == ["aa01.txt"]);
-    assert!(spots("share-add", cx).len() == 1);
+    // One can join another one, but only an own vault starts one.
+    press("nav-shared", cx);
+    assert!(spots("share-join", cx).len() == 1 && spots("share-new", cx).is_empty());
     // Closed, the computer asks for the passphrase and not for a new vault.
     {
         let mut s = s.lock().unwrap();

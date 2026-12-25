@@ -4,9 +4,7 @@
 //   node test/transfers.mjs <service url> <work folder>
 
 import { join } from "node:path";
-import {
-  choose, field, files, go, gone, home, job, make, newVault, pattern, pick, press, row, says, see, shot, sleep, step, steps, unlock, until, url,
-} from "./lib.mjs";
+import { call, choose, files, go, gone, home, job, make, newVault, pattern, pick, press, row, says, see, shot, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const MIB = 1024 * 1024;
@@ -33,7 +31,7 @@ await steps("transfers", {}, async (p) => {
   make("n1.txt", `${MARK} one`);
   make("n2.txt", `${MARK} two`);
   await choose(p, ["report.txt", "same.txt", "n1.txt", "n2.txt"]);
-  await p.evaluate(() => [...document.querySelectorAll(".sidebar .nav")].find((b) => b.textContent.includes("Transfers")).click());
+  await p.evaluate(() => document.querySelector('.foot button[aria-label^="Transfers"]').click());
   await see(p, "This name is taken");
   if (!(await p.evaluate(() => document.title.startsWith("Transfers")))) throw new Error("the question did not show over Transfers");
   await says(p, "n1.txt", "Complete");
@@ -84,16 +82,16 @@ await steps("transfers", {}, async (p) => {
   await p.select("select", "0");
   for (const n of long) await says(p, n, "Complete", 60000);
   await home(p);
-  await pick(p, "a.bin", { count: 2 });
+  await pick(p, "a.bin");
   await press(p, "Verify now");
   await see(p, "matches the digest of its source");
-  await press(p, "Close the preview");
   // The place in the list stays with its file when the order changes.
   await press(p, "Sort by Name, now ascending");
-  await p.focus('[role="listbox"]');
+  await p.focus('.content [role="listbox"]');
   await p.keyboard.press("Enter");
-  await until("the preview of the selected file", () => p.$eval(".panel h3", (e) => e.textContent === "a.bin"));
-  await press(p, "Close the preview");
+  await until("the selected file in full screen", () => p.$eval(".viewer h2", (e) => e.textContent === "a.bin"));
+  await press(p, "Close");
+  await until("the list again", async () => !(await p.$(".viewer")));
   await press(p, "Sort by Name, now descending");
   // Going to the open folder leaves the search.
   await p.type('input[type="search"]', "report");
@@ -147,7 +145,7 @@ await steps("transfers", {}, async (p) => {
   // Drops: nowhere may the browser open the file; the target is fixed when
   // the drop happens; the hint shows in a scrolled list.
   const refused = await p.evaluate(() =>
-    [".sidebar", ".bar", ".content", ".frame"].map((s) => {
+    [".foot", ".bar", ".content", ".frame"].map((s) => {
       const e = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
       e.dataTransfer.items.add(new File(["x"], "x.txt"));
       document.querySelector(s).dispatchEvent(e);
@@ -155,21 +153,21 @@ await steps("transfers", {}, async (p) => {
     }));
   if (refused.includes(false)) throw new Error(`a drop beside the list leaves the vault: ${refused}`);
   await press(p, "New folder");
-  await field(p, "Name", "Elsewhere");
-  await press(p, "Create");
+  await call(p, "Elsewhere");
   await row(p, "Folder Elsewhere");
   await gone(p, "Saving");
   await p.evaluate(() => {
     const e = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
     e.dataTransfer.items.add(new File(["x"], "x.txt"));
-    [...document.querySelectorAll('[role="option"]')].find((x) => x.getAttribute("aria-label").startsWith("Folder Elsewhere")).dispatchEvent(e);
+    [...document.querySelectorAll('.content [role="option"]')].find((x) => x.getAttribute("aria-label").startsWith("Folder Elsewhere")).dispatchEvent(e);
   });
   await see(p, "Drop to upload into Elsewhere");
   if (!(await p.$(".item.target"))) throw new Error("the folder under the pointer is not marked");
   await shot(p, "44-drop");
+  await p.evaluate(() => document.querySelector(".files").dispatchEvent(new DragEvent("dragend", { bubbles: true })));
   // A folder that is dragged onto itself stays, without a message.
   const itself = await p.evaluate(() => {
-    const at = [...document.querySelectorAll('[role="option"]')].find((x) => x.getAttribute("aria-label").startsWith("Folder Elsewhere"));
+    const at = [...document.querySelectorAll('.content [role="option"]')].find((x) => x.getAttribute("aria-label").startsWith("Folder Elsewhere"));
     const dataTransfer = new DataTransfer();
     window.asked = [];
     const send = (t) => {
@@ -193,12 +191,12 @@ await steps("transfers", {}, async (p) => {
   });
   await see(p, "Reading what you chose");
   await shot(p, "45-preparing");
-  await pick(p, "Folder Elsewhere", { count: 2 });
+  await pick(p, "Folder Elsewhere");
   await see(p, "This folder is empty");
   await sleep(3500);
-  if (await p.evaluate(() => !document.querySelector(".content").innerText.includes("This folder is empty"))) throw new Error("the drop went to the folder that was opened later");
+  if (await p.evaluate(() => !document.querySelector(".files").innerText.includes("This folder is empty"))) throw new Error("the drop went to the folder that was opened later");
   await home(p);
-  await pick(p, "Folder Tree", { count: 2 });
+  await pick(p, "Folder Tree");
   await row(p, "slowly.txt");
   step("a drop goes where it was dropped, and no surface opens a dropped file");
 });

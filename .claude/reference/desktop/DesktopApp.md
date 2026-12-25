@@ -47,8 +47,8 @@ otherPlatforms: macOS and Windows, as [DesktopPlatforms](./DesktopPlatforms.md#d
 ## Keys
 
 - A page of the list is fifteen items, and the Menu key or Shift+F10 opens the actions of the selection.
-- The rename dialog opens with the name of the file without its extension selected.
-- The control that the keyboard is on has a ring of two pixels at its edge, in the accent colour.
+- Renaming starts with the name of the file without its extension selected.
+- The control that the keyboard is on has a ring of two pixels at its edge, in white.
 
 ## Message
 
@@ -60,7 +60,7 @@ otherPlatforms: macOS and Windows, as [DesktopPlatforms](./DesktopPlatforms.md#d
 - The daemon tells the desktop session when a transfer needs the person or failed, and when a batch that took more than a minute is
 - complete: one notice for a batch and state. A click opens the
 - transfers, in the window that runs already if there is one, and after the unlock when it is locked. A notice names no file while the device is locked.
-- Follows the system light or dark preference and text scale, and exposes accessibility through the platform's accessibility interface.
+- Follows the text scale and the contrast of the system, and exposes accessibility through the platform's accessibility interface.
 - Ctrl with plus, minus and zero makes everything larger, smaller and as at first, up to twice the size, and the window keeps it.
 - File dialogs use the desktop portal.
 

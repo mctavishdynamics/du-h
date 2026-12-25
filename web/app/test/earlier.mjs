@@ -12,7 +12,7 @@ await steps("earlier", {}, async (p) => {
   await newVault(p);
   execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=black@0.0:size=400x300,format=rgba", "-frames:v", "1", join(files, "logo.png")]);
   await choose(p, ["logo.png"]);
-  await pick(p, "logo.png", { count: 2 });
+  await pick(p, "logo.png");
   const pixel = await until("the preview", () => p.evaluate(() => {
     const i = document.querySelector(".show img");
     if (!i?.complete || !i.naturalWidth) return null;

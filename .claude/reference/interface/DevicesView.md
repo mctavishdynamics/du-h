@@ -6,7 +6,7 @@ The enrolled devices and workers of a vault, with their grants and the means to 
 
 ## Entry
 
-Opened from the sidebar on an owner device; other devices see their own grant only.
+Opened from the list beside the settings; a device that is no owner sees its own grant only.
 
 ## Rules
 
@@ -18,8 +18,8 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 - Which device this client is. A device that an owner removed stays in the list, marked as removed.
 - Pending pairing requests, each with the platform of the new device, the capabilities that it asks for and the time at which it ends. The fingerprint shows only on the device that asks, and is typed here.
 - Each device as full access or limited access, and what limited access allows. The person owns the vault through the account, so no text says that a device owns it. An owner device of [DevicePairing](../keys/DevicePairing.md#device-pairing) is called a device with full access.
-- While one device alone has full access, that fact as the standing of the surface, with what the other devices can still do and the way to a second one, and stronger when the one is a browser. The sidebar and the settings say it too, and the files of a browser in one quiet line that can be put away there.
-- On an owner device every surface says that a request waits, in the sidebar and in a banner that leads here.
+- While one device alone has full access, that fact as the standing of the surface, with what the other devices can still do and the way to a second one, and stronger when the one is a browser. The bar at the foot and the settings say it too.
+- On an owner device every surface says that a request waits, in the bar at the foot and in a banner that leads here.
 
 ## Actions
 

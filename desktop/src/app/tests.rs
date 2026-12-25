@@ -211,17 +211,27 @@ fn a_finished_change_leaves_an_open_dialog_alone(cx: &mut TestAppContext) {
     opened(&drive, cx);
     drive.update(cx, |d, cx| {
         d.change("x", Drive::view_change("untrashItem", json!({"id": "x"})), "x is back.", cx);
-        d.ask_name(Modal::NewFolder, cx);
+        d.ask_limits(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("25");
+    until("the change", &drive, cx, |d| d.toast() == "x is back.");
+    drive.read_with(cx, |d, cx| {
+        assert_eq!(d.dialogs.open().unwrap().modal, Modal::Limits);
+        assert!(d.fields.send.read(cx).text().contains("25"));
+    });
+    cx.simulate_keystrokes("escape");
+    // Neither does it end a name that is being typed.
+    drive.update_in(cx, |d, window, cx| {
+        d.change("x", Drive::view_change("untrashItem", json!({"id": "x"})), "x is back again.", cx);
+        d.name_new(window, cx);
     });
     cx.run_until_parked();
     cx.simulate_input("Beach");
-    until("the change", &drive, cx, |d| d.toast == "x is back.");
-    drive.read_with(cx, |d, cx| {
-        assert_eq!(d.dialogs.open().unwrap().modal, Modal::NewFolder);
-        assert_eq!(d.fields.name.read(cx).text(), "Beach");
-    });
+    until("the change", &drive, cx, |d| d.toast() == "x is back again.");
+    drive.read_with(cx, |d, cx| assert!(d.naming.is_some() && d.fields.rename.read(cx).text() == "Beach"));
     cx.simulate_keystrokes("enter");
-    until("the new folder", &drive, cx, |d| !d.dialogs.is_open());
+    until("the new folder", &drive, cx, |d| d.naming.is_none());
     until("the request", &drive, cx, |_| fake.count(|r| text(r, "view") == "newFolder" && r["params"]["name"] == "Beach") == 1);
 }
 
@@ -237,7 +247,7 @@ fn files_go_to_the_folder_on_screen(cx: &mut TestAppContext) {
     drive.update_in(cx, |d, window, cx| {
         d.open_folder("dir", window, cx);
         d.dropped(vec![source.clone()], cx);
-        assert_eq!(d.toast, "This folder is still being read. Try again in a moment.");
+        assert_eq!(d.toast(), "This folder is still being read. Try again in a moment.");
         assert!(d.list.rows.is_empty());
         assert_eq!(d.folders.path(&d.list.folder), [("dir".to_string(), "dir".to_string())]);
     });
@@ -268,7 +278,7 @@ fn nothing_is_added_to_search_results(cx: &mut TestAppContext) {
     assert!(fake.count(|r| text(r, "view") == "search") <= 2);
     drive.update(cx, |d, cx| {
         d.dropped(vec!["/etc/hostname".into()], cx);
-        assert_eq!(d.toast, "Clear the search to add files.");
+        assert_eq!(d.toast(), "Clear the search to add files.");
     });
     pause(cx, 50);
     assert_eq!(fake.count(|r| text(r, "op") == "upload-tree"), 0);
@@ -306,7 +316,7 @@ fn a_lock_leaves_nothing_and_a_late_answer_changes_nothing(cx: &mut TestAppConte
     pause(cx, 400);
     drive.read_with(cx, |d, cx| {
         assert_eq!(d.phase, Phase::Locked);
-        assert!(d.list.listing.is_null() && d.list.rows.is_empty() && d.vault.is_null() && d.toast.is_empty());
+        assert!(d.list.listing.is_null() && d.list.rows.is_empty() && d.vault.is_null() && d.toast().is_empty());
         for f in d.fields.all() {
             assert_eq!(f.read(cx).text(), "");
         }
@@ -340,7 +350,7 @@ fn a_restart_of_the_daemon_takes_nothing_away(cx: &mut TestAppContext) {
     opened(&drive, cx);
     drive.update_in(cx, |d, window, cx| d.open_folder("dir", window, cx));
     until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
-    drive.update(cx, |d, cx| d.ask_name(Modal::NewFolder, cx));
+    drive.update_in(cx, |d, window, cx| d.name_new(window, cx));
     cx.run_until_parked();
     cx.simulate_input("typed");
     state.store(1, Ordering::SeqCst);
@@ -348,13 +358,13 @@ fn a_restart_of_the_daemon_takes_nothing_away(cx: &mut TestAppContext) {
     state.store(0, Ordering::SeqCst);
     until("the answer", &drive, cx, |d| !d.link.is_silent());
     drive.read_with(cx, |d, cx| {
-        assert_eq!((d.phase.clone(), rows(d), d.dialogs.is_open()), (Phase::Open, vec!["inner.txt"], true));
-        assert_eq!(d.fields.name.read(cx).text(), "typed");
+        assert_eq!((d.phase.clone(), rows(d), d.naming.is_some()), (Phase::Open, vec!["inner.txt"], true));
+        assert_eq!(d.fields.rename.read(cx).text(), "typed");
     });
     // Locked for a moment, it comes back to the same folder.
     state.store(2, Ordering::SeqCst);
     until("the lock", &drive, cx, |d| d.phase == Phase::Locked);
-    drive.read_with(cx, |d, _| assert!(d.list.rows.is_empty() && !d.dialogs.is_open()));
+    drive.read_with(cx, |d, _| assert!(d.list.rows.is_empty() && d.naming.is_none()));
     state.store(0, Ordering::SeqCst);
     until("the same folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
 }
@@ -411,24 +421,64 @@ fn a_folder_that_cannot_be_read_says_why_and_shows_later(cx: &mut TestAppContext
     opened(&drive, cx);
 }
 
+/// A vault that keeps what is moved, renamed and trashed.
+pub(super) fn living() -> impl Fn(&Value) -> Reply + Send + Sync + 'static {
+    let at = |id: &str, folder: &str, kind: &str| json!({"id": id, "name": id, "kind": kind, "folder": folder, "version": "v", "revision": 1});
+    let all = Mutex::new(vec![at("dir", "top", "folder"), at("in", "dir", "folder"), at("inner.txt", "dir", "file"), at("a.txt", "top", "file"), at("b.txt", "top", "file")]);
+    move |r| {
+        let mut all = all.lock().unwrap();
+        let p = &r["params"];
+        let id = if text(p, "id").is_empty() { "top" } else { text(p, "id") };
+        let ids: Vec<&str> = p["ids"].as_array().map_or(vec![id], |a| a.iter().filter_map(|i| i.as_str()).collect());
+        let mut set = |key: &str, v: &Value| {
+            for e in all.iter_mut().filter(|e| ids.contains(&text(e, "id"))) {
+                e[key] = v.clone();
+            }
+        };
+        match text(r, "view") {
+            "moveItem" => set("folder", &p["folder"]),
+            "renameItem" => set("name", &p["name"]),
+            "trashItem" => set("trashed", &json!(true)),
+            "untrashItem" => set("trashed", &json!(false)),
+            "newFolder" => {
+                let mut new = at(text(p, "newId"), id, "folder");
+                new["name"] = p["name"].clone();
+                all.push(new);
+            }
+            "folder" => {
+                let path = match id { "dir" => json!([{"id": "dir", "name": "dir"}]), "in" => json!([{"id": "dir", "name": "dir"}, {"id": "in", "name": "in"}]), _ => json!([]) };
+                let entries: Vec<&Value> = all.iter().filter(|e| text(e, "folder") == id && e["trashed"] != true).collect();
+                return Ok(json!({"id": id, "path": path, "entries": entries}));
+            }
+            "folders" => return Ok(json!({"folders": [{"id": "top", "name": "", "parent": null}, {"id": "dir", "name": "dir", "parent": "top"}, {"id": "in", "name": "in", "parent": "dir"}]})),
+            "preflight" => {
+                let of = |n: &Value| match all.iter().find(|e| text(e, "folder") == id && e["name"] == *n && e["trashed"] != true) {
+                    Some(e) => json!({"name": n, "state": "identical", "existing": {"id": e["id"], "name": e["name"]}}),
+                    None => json!({"name": n, "state": "ok"}),
+                };
+                return Ok(json!({"names": p["names"].as_array().unwrap().iter().map(of).collect::<Vec<_>>()}));
+            }
+            _ => return vault(r),
+        }
+        Ok(json!({}))
+    }
+}
+
 #[gpui::test]
 fn undo_puts_moved_files_back(cx: &mut TestAppContext) {
-    let fake = Fake::start(vault);
+    let fake = Fake::start(living());
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     cx.simulate_keystrokes("end shift-up");
     drive.update(cx, |d, cx| d.show_move(cx));
     until("the folders", &drive, cx, |d| d.dialogs.is_open());
     cx.simulate_keystrokes("down enter");
-    until("the message", &drive, cx, |d| d.undo.is_some());
-    drive.read_with(cx, |d, _| {
-        assert_eq!(d.toast, "Moved 2 items.");
-        let undo = &d.undo.as_ref().unwrap()["params"];
-        assert_eq!((&undo["folder"], undo["ids"].as_array().unwrap().len()), (&json!("top"), 2));
-    });
-    let asked = fake.asked.lock().unwrap();
-    let r = asked.iter().find(|r| text(r, "view") == "moveItem").unwrap();
-    assert_eq!(r["params"], json!({"ids": ["a.txt", "b.txt"], "folder": "dir"}));
+    until("the message", &drive, cx, |d| !d.steps.is_empty());
+    drive.read_with(cx, |d, _| assert_eq!(d.toast(), "Moved 2 items to dir."));
+    press("undo", cx);
+    let moves = || fake.asked.lock().unwrap().iter().filter(|r| text(r, "view") == "moveItem").map(|r| r["params"].clone()).collect::<Vec<_>>();
+    until("the way back", &drive, cx, |_| moves().len() == 2);
+    assert_eq!(moves(), [json!({"ids": ["a.txt", "b.txt"], "folder": "dir"}), json!({"ids": ["a.txt", "b.txt"], "folder": "top"})]);
 }
 
 #[gpui::test]
@@ -456,7 +506,8 @@ fn a_screen_reader_follows_the_arrows(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-down");
     let ((_, label), every) = follows(cx);
     assert!(label.contains("b.txt"), "{label}");
-    assert!(every.contains(&("Button".into(), "Actions for 2 selected items".into())), "{every:?}");
+    assert!(every.contains(&("Button".into(), "Everything that can be done with it".into())), "{every:?}");
+    assert!(every.iter().any(|x| x.1 == "2 items selected"), "{every:?}");
     // The menu, too.
     cx.simulate_keystrokes("home down shift-f10");
     let ((role, first), every) = follows(cx);
@@ -472,20 +523,21 @@ fn a_failure_stays_and_undo_outlives_its_message(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     cx.simulate_keystrokes("end delete");
-    until("the trash", &drive, cx, |d| d.undo.is_some());
+    until("the trash", &drive, cx, |d| !d.steps.is_empty());
     cx.executor().advance_clock(Duration::from_secs(60));
-    until("the end of the message", &drive, cx, |d| d.toast.is_empty());
+    until("the end of the message", &drive, cx, |d| d.toast().is_empty());
     cx.simulate_keystrokes("ctrl-z");
     until("the undo", &drive, cx, |_| fake.count(|r| text(r, "view") == "untrashItem" && r["params"]["ids"] == json!(["b.txt"])) == 1);
     cx.simulate_keystrokes("ctrl-z");
     drive.update(cx, |d, cx| d.ask(json!({"op": "pause"}), cx, |d, r, cx| d.fail(&r.unwrap_err(), cx)));
-    until("the failure", &drive, cx, |d| d.toast == "No such job");
+    until("the failure", &drive, cx, |d| d.toast() == "No such job");
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
     drive.update(cx, |d, _| {
-        assert_eq!(d.toast, "No such job");
-        d.close_toast();
+        assert_eq!(d.toast(), "No such job");
     });
+    press("toast-close", cx);
+    drive.read_with(cx, |d, _| assert!(d.toasts.is_empty()));
     assert_eq!(fake.count(|r| text(r, "view") == "untrashItem"), 1);
 }
 

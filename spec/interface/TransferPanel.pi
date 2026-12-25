@@ -8,8 +8,8 @@ export anchor TransferPanel extends Surface:
         The view of every upload and download, with what is moving, what is
         stalled and exactly why.
     entry:
-        Opened from the sidebar, or automatically as a compact tray when a
-        transfer starts.
+        Opened from the bar at the foot, which says from the start of a transfer
+        what moves and how far it is.
     shows:
         - Batches with their jobs. A batch line shows its total progress and
             speed. Each job row shows name, direction, state of

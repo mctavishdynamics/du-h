@@ -12,7 +12,7 @@ pub(super) const TELL: &str = "The owner of this folder can recover and read eve
 const ROLES: [(&str, &str, &str); 3] = [
     ("read", "Can look", "Opens and downloads the files."),
     ("contribute", "Can change", "Also adds, changes, renames and moves files, and puts them into the trash."),
-    ("manage", "Acts for you", "Also invites and removes people, and deletes for good. Only for somebody whom you trust with everything in this folder."),
+    ("manage", "Acts for you", "Also invites and removes people, and deletes forever. Only for somebody whom you trust with everything in this folder."),
 ];
 
 pub(super) fn role_words(role: &str) -> &'static str {
@@ -116,7 +116,8 @@ impl Drive {
     pub(super) fn choose_vault(&mut self, to: Option<String>, cx: &mut Context<Self>) {
         if self.shared == to {
             self.view = View::Files;
-            self.drawer = false;
+            self.list.leave_search();
+            self.refocus = true;
             return cx.notify();
         }
         if self.shared.is_none() && !self.vault.is_null() {
@@ -140,40 +141,24 @@ impl Drive {
         cx.notify();
     }
 
-    fn open_share(&mut self, vault: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_share(&mut self, vault: &str, cx: &mut Context<Self>) {
         match self.share(vault) {
             Some(f) if f["state"] == "here" && f["locked"] != true => self.choose_vault(Some(vault.into()), cx),
             Some(_) => {
-                self.drawer = false;
-                self.dialogs.show(Modal::ShareState { vault: vault.into() });
+                    self.dialogs.show(Modal::ShareState { vault: vault.into() });
                 cx.notify();
             }
             None => {}
         }
     }
 
-    // -- the sidebar ------------------------------------------------------------------
+    // -- the list of them ---------------------------------------------------------------
 
-    /// The own vault, while a shared folder is on screen.
-    pub(super) fn own_entry(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
-        self.shared.as_ref()?;
-        let name = match (self.whole["vault"].is_null(), self.own_name.is_empty()) {
-            (true, _) => "Set up a vault of your own".to_string(),
-            (_, true) => "Your own files".to_string(),
-            _ => self.own_name.clone(),
-        };
-        Some(nav(t, "own", name.clone(), false).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|this, _, _, cx| this.choose_vault(None, cx)))
-            .child(icon("vault", t.text)).child(div().truncate().child(name)).into_any_element())
-    }
-
-    /// The shared folders, each with what it waits for or what one may do.
-    /// `tree` stands below the one on screen.
-    pub(super) fn shares_section(&self, t: Theme, tree: Option<El>, cx: &mut Context<Self>) -> El {
-        let mut tree = tree;
-        let rows: Vec<El> = self.shares().iter().enumerate().flat_map(|(i, f)| {
-            let vault = text(f, "vault").to_string();
-            let on = self.shared.as_ref() == Some(&vault);
-            let name = self.name_of_share(&vault);
+    /// The shared folders as items of a list, each with what it waits for or
+    /// what one may do.
+    pub(super) fn share_items(&self) -> Vec<Value> {
+        self.shares().iter().map(|f| {
+            let vault = text(f, "vault");
             let stuck = f["jobs"]["blocked"].as_u64().unwrap_or(0) + f["jobs"]["failed"].as_u64().unwrap_or(0);
             let (note, bad) = match text(f, "state") {
                 "here" if f["securityWarning"].is_string() || f["kitMissing"] == true || stuck > 0 => ("needs you", true),
@@ -183,29 +168,21 @@ impl Drive {
                 "removed" => ("ended", true),
                 _ => ("needs you", true),
             };
-            let row = nav(t, ("share", i), format!("{name}, {note}"), on && self.view == View::Files)
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if this.shared.as_ref() == Some(&vault) {
-                        let root = text(&this.vault, "root").to_string();
-                        return this.open_folder(&root, w, cx);
-                    }
-                    this.open_share(&vault, cx)
-                }))
-                .child(icon("devices", t.text)).child(div().flex_1().min_w(em(0.)).truncate().child(name))
-                .child(div().flex_none().text_size(em(12.)).text_color(if bad { t.pending } else { t.text_2 }).child(note)).into_any_element();
-            [Some(row), on.then(|| tree.take()).flatten()].into_iter().flatten().collect::<Vec<_>>()
-        }).collect();
-        div().flex().flex_col().gap(em(1.)).min_h(em(0.)).flex_shrink(1.).pt(em(12.))
-            .child(div().flex().items_center().px(em(8.)).child(div().flex_1().text_color(t.text_2).child(heading("Shared folders", 12.)))
-                .child(icon_button(t, "share-add", "plus", "New or joined shared folder", cx.listener(|this, c: &gpui::ClickEvent, w, cx| {
-                    let mut items = vec![(browse::Act::JoinShare, "Join with a code".into())];
-                    if this.whole["vault"].is_string() {
-                        items.insert(0, (browse::Act::NewShare, "New shared folder".into()));
-                    }
-                    this.open_menu(c.position(), items, w, cx)
-                }))))
-            .children(rows)
-            .when_some(self.whole["sharedProblem"].as_str(), |d, why| d.child(div().px(em(8.)).text_size(em(12.)).text_color(t.pending).child(format!("They are closed: {why}"))))
+            json!({"id": vault, "name": self.name_of_share(vault), "kind": "share", "note": note, "bad": bad})
+        }).collect()
+    }
+
+    /// Puts what the daemon said last into the list of them.
+    pub(super) fn show_shares(&mut self) {
+        let items = json!({"entries": self.share_items()});
+        if self.view == View::Shared && self.list.found.as_ref() != Some(&items) {
+            self.list.matches(items);
+        }
+    }
+
+    pub(super) fn share_keys(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        row().justify_center().when(self.whole["vault"].is_string(), |d| d.child(button(t, "share-add", "New shared folder…", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_new_share(None, cx)))))
+            .child(button(t, "share-add-code", "Join with a code…", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_join_share(cx))))
             .into_any_element()
     }
 
@@ -384,7 +361,7 @@ impl Drive {
         body.push(section("Who has access").into_any_element());
         body.push(line(t).child(two(t, if mine { "You".into() } else { "The owner".into() }, "Owns the folder, and can recover and read everything in it".into())).into_any_element());
         if let Some(why) = &self.unread {
-            body.push(div().text_color(t.text_2).child(why.clone()).into_any_element());
+            body.push(div().text_color(t.dim).child(why.clone()).into_any_element());
         }
         for (i, p) in self.people.iter().enumerate() {
             let me = p["me"] == true;
@@ -409,11 +386,11 @@ impl Drive {
                 yes: "Remove", done: format!("{name} was removed."),
             };
             body.push(line(t).child(two(t, if me { format!("{name} (you)") } else { name }, format!("{}. {state}", role_of(text(p, "role"))))
-                    .when(p["mustRemove"] == true, |d| d.text_color(t.failure)))
+                    .when(p["mustRemove"] == true, |d| d.child(ui::lamp(t.failure))))
                 .when(manages && !me, |d| d.child(ui::unless(button(t, ("remove-person", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| this.ask_sure(sure.clone(), cx))), self.online, AWAY)))
                 .into_any_element());
         }
-        body.push(div().text_color(t.text_2).child("Each device joins with a code of its own, which you compare under Devices.").into_any_element());
+        body.push(div().text_color(t.dim).child("Each device joins with a code of its own, which you compare under Devices.").into_any_element());
         if mine {
             body.push(section("The folder").into_any_element());
             body.push(row().items_end().child(div().w(em(320.)).child(self.field(t, "Name of the folder", &self.fields.vault)))
@@ -555,9 +532,8 @@ impl Drive {
             let mut acts = Vec::new();
             if bad { acts.push(act("move-again", "Try again", "resume", cx)) }
             acts.push(if state == "moving" { act("move-stop", "Stop", "cancel", cx) } else { act("move-off", "Close", "forget", cx) });
-            map::spot(div().id(("move", i)), ("move", i), words.clone()).role(Role::Status).aria_label(words.clone()).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.))
-                .bg(if bad { t.failure.opacity(0.12) } else { t.surface }).border_b_1().border_color(t.border)
-                .child(icon(if bad { "warn" } else { "transfers" }, if bad { t.failure } else { t.text_2 })).child(div().flex_1().min_w(em(0.)).child(words)).children(acts).into_any_element()
+            map::spot(div().id(("move", i)), ("move", i), words.clone()).role(Role::Status).aria_label(words.clone()).map(|d| banner_look(t, d))
+                .when(bad, |d| d.child(ui::lamp(t.failure))).child(div().flex_1().min_w(em(0.)).child(words)).children(acts).into_any_element()
         }).collect()
     }
 
@@ -567,9 +543,9 @@ impl Drive {
     /// that says no is not among them.
     pub(super) fn share_dialog(&self, t: Theme, modal: &Modal, busy: bool, cx: &mut Context<Self>) -> Option<(String, Vec<El>, Vec<El>, &'static str)> {
         let p = |s: &str| div().child(s.to_string()).into_any_element();
-        let dim = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let dim = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         let ok = |label: &str, cx: &mut Context<Self>| button(t, "modal-ok", label.to_string(), Kind::Primary, !busy, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))).into_any_element();
-        let code_box = |id: &'static str, code: &str| div().id(id).role(Role::Label).aria_label(code.to_string()).p(em(14.)).rounded(em(6.)).bg(t.sunken)
+        let code_box = |id: &'static str, code: &str| div().id(id).role(Role::Label).aria_label(code.to_string()).p(em(14.)).rounded(em(6.)).bg(t.well)
             .font_family("JetBrains Mono").text_size(em(14.)).child(code.to_string()).into_any_element();
         let copy = |what: String, cx: &mut Context<Self>| button(t, "copy-share-code", "Copy the code", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(what.clone()));
@@ -643,7 +619,7 @@ impl Drive {
                             if let Some(dialogs::Open { modal: Modal::Invite { role }, .. }) = this.dialogs.open_mut() { *role = word }
                             cx.notify();
                         }))
-                        .child(div().size(em(16.)).flex_none().when(on, |d| d.child(icon("check", t.accent)))).child(two(t, label.to_string(), about.to_string())).into_any_element()
+                        .child(div().size(em(16.)).flex_none().when(on, |d| d.child(icon("check", t.text)))).child(two(t, label.to_string(), about.to_string())).into_any_element()
                 }));
                 body.push(dim("The service learns the role, but not the name. Everybody in the folder sees the name."));
                 ("Invite a person".into(), body, vec![ok(if busy { "Inviting…" } else { "Make the invitation" }, cx)], "Cancel")

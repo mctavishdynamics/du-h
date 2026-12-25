@@ -14,10 +14,10 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::input::{FieldEvent, TextInput};
+use crate::input::{FieldEvent, Look, TextInput};
 use crate::keys::{self, InList, *};
 use crate::map;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use crate::ui::{self, Flag, Kind, Mark, button, em, icon, icon_button, text};
 
 // What the window holds, without its drawing.
@@ -30,6 +30,9 @@ mod trail;
 // The surfaces.
 mod account;
 mod browse;
+mod changes;
+mod chooser;
+mod columns;
 mod daemon;
 mod decide;
 mod deployment;
@@ -38,6 +41,8 @@ mod dialog;
 mod drag;
 mod events;
 mod files;
+mod frame;
+mod help;
 mod kit;
 mod limit;
 mod local;
@@ -48,7 +53,6 @@ mod saved;
 mod scrub;
 mod setup;
 mod shares;
-mod sidebar;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -57,15 +61,20 @@ mod pages_test;
 #[cfg(test)]
 mod account_test;
 #[cfg(test)]
+mod columns_test;
+#[cfg(test)]
 mod shares_test;
 mod transfers;
 mod trash;
 mod uploading;
 mod uploads;
+mod upper;
 mod worker;
 
 use browse::Menu;
+use changes::{Naming, Step, Toast};
 use files::SKELETON;
+use frame::{FOOT, Peek};
 use dialogs::{Clash, Dialogs, KitUse, Modal};
 use list::{By, Change, Folders, List, is_folder, is_job, key};
 use parts::*;
@@ -74,9 +83,6 @@ use pictures::Pictures;
 use requests::{Link, Reading, Requests};
 use transfers::moves;
 use trail::{Place, Trail};
-
-/// The width of the preview, `Theme.spacing.previewPanelPixels`.
-const PANEL: f32 = 360.;
 
 type El = AnyElement;
 type Handler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
@@ -94,12 +100,40 @@ enum View {
     People,
     Storage,
     Settings,
+    /// The shared folders, as a list of its own.
+    Shared,
+    Help,
 }
 
 impl View {
-    /// It shows the list of files.
+    /// It shows a list in the two halves.
     fn lists(self) -> bool {
+        matches!(self, View::Files | View::Recent | View::Shared | View::Trash)
+    }
+
+    /// The list is of files that have pictures.
+    fn browses(self) -> bool {
         matches!(self, View::Files | View::Recent)
+    }
+
+    /// It stands beside the list of the settings.
+    fn is_settings(self) -> bool {
+        matches!(self, View::Settings | View::Devices | View::Storage | View::People | View::Help)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            View::Files => "Files",
+            View::Recent => "Recent",
+            View::Transfers => "Transfers",
+            View::Trash => "Trash",
+            View::Devices => "Devices",
+            View::People => "People",
+            View::Storage => "Storage and copies",
+            View::Settings => "Settings",
+            View::Shared => "Shared",
+            View::Help => "Help",
+        }
     }
 }
 
@@ -126,6 +160,8 @@ struct Fields {
     unlock: Entity<TextInput>,
     search: Entity<TextInput>,
     name: Entity<TextInput>,
+    /// The name in the row of an item.
+    rename: Entity<TextInput>,
     code: Entity<TextInput>,
     label: Entity<TextInput>,
     service: Entity<TextInput>,
@@ -175,10 +211,10 @@ struct Fields {
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 38] {
+    fn all(&self) -> [&Entity<TextInput>; 39] {
         let f = self;
         [
-            &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
+            &f.unlock, &f.search, &f.name, &f.rename, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.parts, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
             &f.kit_pass, &f.kit_again, &f.limit, &f.invite, &f.sync_to,
@@ -287,25 +323,60 @@ pub struct Drive {
     sheets: HashMap<String, Value>,
     /// The place in a video that the pointer is on.
     moment: Option<(String, u64)>,
+    /// The one column of a narrow window shows tiles.
     grid: bool,
-    panel: bool,
-    unfolded: HashSet<String>,
-    /// The folder of the tree that the arrow keys stand on.
-    tree_at: String,
-    tree_focus: FocusHandle,
-    tree_scroll: UniformListScrollHandle,
+    /// The upper half does, and not a list.
+    tiles: bool,
+    /// The height of the columns, once a person chose one.
+    low: Option<f32>,
+    /// The height that the banners take.
+    bars: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The preview is larger than its room.
+    enlarged: bool,
+    /// The preview lies over the whole window.
+    full: bool,
+    full_focus: FocusHandle,
+    /// Several are selected from the tiles, which stay.
+    from_tiles: bool,
+    /// The words of a search one goes back to, and its opened match.
+    found_again: Option<(String, String)>,
+    /// The pointer is over the columns, and over the tiles.
+    over: [bool; 2],
+    /// Each press selects one more, in a narrow window.
+    selecting: bool,
+    tile_focus: FocusHandle,
+    tile_scroll: UniformListScrollHandle,
+    /// The folders that were read, by identifier, and those being read.
+    shelves: HashMap<String, Value>,
+    shelving: HashSet<String>,
+    /// Where each folder is scrolled to, and the item the keyboard was on.
+    scrolls: HashMap<String, UniformListScrollHandle>,
+    marks: HashMap<String, String>,
+    /// The way that each column showed last.
+    shown_way: HashMap<usize, String>,
+    columns_scroll: ScrollHandle,
+    /// The open folder comes into view with the next frame.
+    to_end: bool,
+    /// The item of the last press, so that a double click is on one item.
+    clicked: String,
+    /// So many rows go with Page up and Page down.
+    page_rows: usize,
+    naming: Option<Naming>,
+    peek: Option<Peek>,
+    peek_count: usize,
+    /// What the action that is just chosen is for.
+    aimed: Option<Vec<Value>>,
     /// The actions of the pages that are under way, each by its name: what
     /// one of them does disables only the control that started it.
     running: HashSet<String>,
     /// The width of the window, as the last frame had it, in the units of
     /// [`em`]: larger text leaves less room.
     width: f32,
+    height: f32,
     /// How much larger than at first everything is: what the system asks for
     /// text, times what the person chose here in percent.
     scale: f32,
     zoom: u32,
-    /// The sidebar is open over the page of a narrow window.
-    drawer: bool,
     /// The checks that this window asked for, by version.
     checked: HashMap<String, Value>,
     /// Downloads that this window started and that have not all ended.
@@ -318,7 +389,7 @@ pub struct Drive {
     /// over them. They keep their places while it is.
     transfer_order: Vec<transfers::Line>,
     transfers_pointed: bool,
-    /// The folder of the tree that the pointer rests on with items.
+    /// The folder that the pointer rests on with items.
     hovered: Option<(String, Instant)>,
     /// What the daemon said when it changed the jobs last.
     jobs_seen: String,
@@ -339,15 +410,12 @@ pub struct Drive {
     join_problem: String,
     /// After the vault was set aside the person goes on to join again.
     rejoin: bool,
-    /// Grid, order and panel as the last frame had them.
+    /// The forms and the order as the last frame had them.
     shape: (bool, (By, bool), bool),
     /// The page to open after the unlock.
     wanted: Option<View>,
     /// What the whole trash holds, in bytes.
     trash_size: u64,
-    /// The items of the trash that are ticked.
-    trash_marked: HashSet<String>,
-    trash_shown: usize,
     /// The search looks only below the open folder.
     only_here: bool,
     /// How often the window changed its shape.
@@ -364,18 +432,15 @@ pub struct Drive {
     dialog_shown: Option<u64>,
     dialog_before: Option<FocusHandle>,
     dialog_scroll: ScrollHandle,
-    toast: String,
-    /// What takes back the change that the message names.
-    undo: Option<Value>,
-    /// The file or folder that the message is about, on this computer.
-    toast_shows: Option<PathBuf>,
-    /// The message is a failure, which stays until it is closed.
-    toast_failed: bool,
-    /// The pointer is on the message.
+    chooser_scroll: ScrollHandle,
+    chooser_rows: ScrollHandle,
+    /// The changes that can be taken back, the last one first.
+    steps: Vec<Step>,
+    step_count: usize,
+    toasts: Vec<Toast>,
+    /// The pointer is on a message.
     toast_held: bool,
     toast_count: usize,
-    /// What Ctrl+Z takes back, also when its message is gone.
-    last_undo: Option<Value>,
 
     /// The list takes the focus back when a page closed.
     refocus: bool,
@@ -401,8 +466,9 @@ impl Drive {
         };
         let fields = Fields {
             unlock: field("Unlock passphrase", "", true, cx),
-            search: field("Search this vault", "Search this vault", false, cx),
+            search: cx.new(|cx| TextInput::new("Search this vault", "Search", false, cx).looks(Look::Bare)),
             name: field("Name", "", false, cx),
+            rename: cx.new(|cx| TextInput::new("Name", "", false, cx).looks(Look::Paper)),
             code: field("Code on the new device", "XXXXX XXXXX XXXXX XXXXX", false, cx),
             label: field("Name for the device", "", false, cx),
             service: field("Address of the service", "https://drive.example", false, cx),
@@ -415,7 +481,7 @@ impl Drive {
             send: field("Most to send, in MB per second", "No limit", false, cx),
             receive: field("Most to receive, in MB per second", "No limit", false, cx),
             parts: field("Parts that move at once", "4", false, cx),
-            filter: field("Find a folder", "Find a folder", false, cx),
+            filter: cx.new(|cx| TextInput::new("Find a folder", "Find a folder", false, cx).looks(Look::Bare)),
             present: field("Present passphrase", "", true, cx),
             fresh: field("New passphrase", "", true, cx),
             repeat: field("Repeat it", "", true, cx),
@@ -467,7 +533,7 @@ impl Drive {
             (&fields.send, |this, window, cx| this.enter(&this.fields.send.clone(), window, cx)),
             (&fields.receive, |this, window, cx| this.enter(&this.fields.receive.clone(), window, cx)),
             (&fields.parts, |this, window, cx| this.enter(&this.fields.parts.clone(), window, cx)),
-            (&fields.filter, |this, window, cx| this.enter(&this.fields.filter.clone(), window, cx)),
+            (&fields.filter, |this, window, cx| this.finish_dialog(window, cx)),
             (&fields.present, |this, window, cx| this.enter(&this.fields.present.clone(), window, cx)),
             (&fields.fresh, |this, window, cx| this.enter(&this.fields.fresh.clone(), window, cx)),
             (&fields.repeat, |this, window, cx| this.enter(&this.fields.repeat.clone(), window, cx)),
@@ -498,6 +564,7 @@ impl Drive {
                 this.name_vault(cx)
             }),
             (&fields.search, |this, window, cx| window.focus(&this.list_focus.clone(), cx)),
+            (&fields.rename, |this, _, cx| this.keep_name(false, cx)),
         ] {
             cx.subscribe_in(f, window, move |this, _, e: &FieldEvent, window, cx| {
                 if matches!(e, FieldEvent::Submitted) {
@@ -510,6 +577,12 @@ impl Drive {
             if matches!(e, FieldEvent::Changed) {
                 this.list.search_changes();
                 this.search_soon(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&fields.rename, |this, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Changed) {
+                this.name_changes(cx);
             }
         })
         .detach();
@@ -578,8 +651,6 @@ impl Drive {
             only_here: false,
             wanted: None,
             trash_size: 0,
-            trash_marked: HashSet::new(),
-            trash_shown: trash::SHOWN,
             list,
             place: None,
             trail: Trail::default(),
@@ -593,16 +664,36 @@ impl Drive {
             sheets: HashMap::new(),
             moment: None,
             grid: kept.grid,
-            panel: kept.panel,
-            unfolded: HashSet::new(),
-            tree_at: String::new(),
-            tree_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            tree_scroll: UniformListScrollHandle::new(),
+            tiles: kept.tiles,
+            low: kept.low,
+            bars: Default::default(),
+            enlarged: false,
+            full: false,
+            full_focus: cx.focus_handle(),
+            from_tiles: false,
+            found_again: None,
+            over: [false; 2],
+            selecting: false,
+            tile_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            tile_scroll: UniformListScrollHandle::new(),
+            shelves: HashMap::new(),
+            shelving: HashSet::new(),
+            scrolls: HashMap::new(),
+            marks: HashMap::new(),
+            shown_way: HashMap::new(),
+            columns_scroll: ScrollHandle::new(),
+            to_end: false,
+            clicked: String::new(),
+            page_rows: 10,
+            naming: None,
+            peek: None,
+            peek_count: 0,
+            aimed: None,
             running: HashSet::new(),
             width: f32::from(window.viewport_size().width),
+            height: f32::from(window.viewport_size().height),
             scale: 1.,
             zoom: kept.zoom,
-            drawer: false,
             checked: HashMap::new(),
             batches: Vec::new(),
             gathering: Vec::new(),
@@ -621,7 +712,7 @@ impl Drive {
             join_wait: 0,
             join_problem: String::new(),
             rejoin: false,
-            shape: (kept.grid, kept.sort, kept.panel),
+            shape: (kept.grid, kept.sort, kept.tiles),
             moved: 0,
             newest: Default::default(),
             host: first.host,
@@ -632,13 +723,13 @@ impl Drive {
             dialog_shown: None,
             dialog_before: None,
             dialog_scroll: ScrollHandle::new(),
-            toast: String::new(),
-            undo: None,
-            toast_shows: None,
-            toast_failed: false,
+            chooser_scroll: ScrollHandle::new(),
+            chooser_rows: ScrollHandle::new(),
+            steps: Vec::new(),
+            step_count: 0,
+            toasts: Vec::new(),
             toast_held: false,
             toast_count: 0,
-            last_undo: None,
             refocus: false,
             list_focus: cx.focus_handle().tab_stop(true),
             menu_focus: cx.focus_handle(),
@@ -684,41 +775,33 @@ impl Drive {
         self.phase == Phase::Open && self.status["updateNeeded"].is_string()
     }
 
-    /// The sidebar opens from a button.
+    /// There is room for one column only.
     fn slim(&self) -> bool {
         self.width < 760.
     }
 
-    /// The preview lies over the list. Beside it the names would have too
-    /// little room.
-    fn over(&self) -> bool {
-        self.width < 920.
-    }
-
-    /// What the sidebar leaves of the window.
+    /// What a page has of the window.
     fn page_width(&self) -> f32 {
-        self.width - if self.slim() { 0. } else { 240. }
-    }
-
-    /// What the list has of it.
-    fn list_width(&self) -> f32 {
-        self.page_width() - if self.panel && !self.over() { PANEL } else { 0. }
+        self.width - if self.view.is_settings() && !self.slim() { 236. } else { 0. }
     }
 
     /// Escape: closes the topmost thing, and nothing behind it.
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
-            window.focus(&self.list_focus.clone(), cx);
+            window.focus(&self.home(), cx);
         } else if self.dialogs.is_open() {
             self.dialogs.dismiss();
-        } else if std::mem::take(&mut self.drawer) {
-            self.refocus = true;
+        } else if self.naming.is_some() {
+            self.drop_name(cx);
+        } else if self.full {
+            self.close_full(cx);
+        } else if self.peek.take().is_some() {
         } else {
             if !self.fields.search.read(cx).text().is_empty() {
                 self.fields.search.update(cx, |f, cx| f.set("", None, cx));
-            } else if self.panel {
-                self.panel = false;
             } else {
+                self.selecting = false;
+                self.from_tiles = false;
                 self.list.selected.clear();
             }
             self.refocus = true;
@@ -733,12 +816,14 @@ impl Drive {
 
     /// Tab goes round inside an open dialog and never behind it.
     fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
+        // The name is kept or dropped first.
+        if self.menu.is_some() || self.naming.is_some() {
             return;
         }
         if back { window.focus_prev(cx) } else { window.focus_next(cx) }
-        let dialog = self.dialog_focus.clone();
-        if !self.dialogs.is_open() || dialog.contains_focused(window, cx) {
+        let full = self.full && !self.dialogs.is_open();
+        let dialog = if full { self.full_focus.clone() } else { self.dialog_focus.clone() };
+        if !full && !self.dialogs.is_open() || dialog.contains_focused(window, cx) {
             return;
         }
         window.focus(&dialog, cx);
@@ -803,7 +888,7 @@ impl Drive {
 
     /// What has the focus when nothing else asks for it.
     fn home(&self) -> FocusHandle {
-        if self.phase == Phase::Open && self.view.lists() { self.list_focus.clone() } else { self.root.clone() }
+        if self.phase == Phase::Open && self.full { self.full_focus.clone() } else if self.phase == Phase::Open && self.view.lists() { self.list_focus.clone() } else { self.root.clone() }
     }
 
     /// Takes pictures that went out of every cache, with their decoded form.
@@ -816,21 +901,21 @@ impl Drive {
         }
     }
 
-    fn page(&self, t: Theme, title: &str, actions: Vec<El>, body: Vec<El>, cx: &mut Context<Self>) -> El {
-        div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
-            .child(self.page_bar(t, title, actions, cx))
-            .child(div().id("page").overflow_y_scroll().flex_1().px(em(16.)).pt(em(20.)).pb(em(80.)).child(div().max_w(em(860.)).flex().flex_col().gap(em(10.)).children(body)))
+    fn page(&self, t: Theme, title: &str, actions: Vec<El>, body: Vec<El>, _: &mut Context<Self>) -> El {
+        div().flex_1().min_w(em(0.)).min_h(em(0.)).h_full().flex().flex_col().bg(t.panel)
+            .child(self.page_bar(t, title, actions))
+            .child(div().id("page").overflow_y_scroll().flex_1().p(em(12.)).child(div().max_w(em(860.)).flex().flex_col().gap(em(8.)).children(body)))
             .into_any_element()
     }
 
-    fn page_bar(&self, t: Theme, title: &str, actions: Vec<El>, cx: &mut Context<Self>) -> El {
+    fn page_bar(&self, t: Theme, title: &str, actions: Vec<El>) -> El {
         // Large text leaves no room beside the title: the buttons go below it.
-        bar(t).h_auto().min_h(em(44.)).py(em(6.)).pl(em(8.)).flex_wrap().child(self.ways(t, cx)).child(div().flex_none().whitespace_nowrap().child(heading(title, 15.)))
+        bar(t).h_auto().min_h(em(parts::BAR)).py(em(8.)).px(em(12.)).flex_wrap().child(div().flex_none().whitespace_nowrap().child(heading(title, 13.)))
             .child(div().ml_auto().flex().flex_wrap().items_center().justify_end().gap(em(8.)).children(actions)).into_any_element()
     }
 
     fn field(&self, t: Theme, label: &str, f: &Entity<TextInput>) -> El {
-        div().flex().flex_col().gap(em(4.)).child(div().text_color(t.text_2).child(label.to_string())).child(f.clone()).into_any_element()
+        div().flex().flex_col().gap(em(4.)).child(div().text_color(t.text).child(label.to_string())).child(f.clone()).into_any_element()
     }
 
     /// A computer that waits for its approval shows on every page of an
@@ -844,8 +929,7 @@ impl Drive {
             1 => "A device asks for your approval.",
             _ => "Several devices ask for your approval.",
         };
-        Some(div().id("asks").role(Role::Status).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.pending.opacity(0.12)).border_b_1().border_color(t.border)
-            .child(icon("devices", t.pending)).child(div().flex_1().min_w(em(0.)).child(words))
+        Some(banner_line(t, "asks", Some(t.pending), words)
             .child(button(t, "see-devices", "Look at it", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx)))).into_any_element())
     }
 
@@ -856,14 +940,12 @@ impl Drive {
         if self.link.hangs() {
             let starting = self.starting.is_some();
             let words = "The drive on this computer does not answer. This is what it said last.";
-            return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
-                .child(icon("warn", t.failure)).child(div().flex_1().min_w(em(0.)).child(words))
+            return Some(banner_line(t, "banner", Some(t.failure), words)
                 .child(button(t, "restart-daemon", if starting { "Restarting…" } else { "Restart" }, Kind::Plain, !starting, cx.listener(|this, _, _, cx| this.start_daemon(true, cx)))).into_any_element());
         }
         if self.status["denied"] == true {
             let words = "The service refuses this computer: another device may have removed it. To use it again, set this vault aside and join anew.";
-            return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
-                .child(icon("warn", t.failure)).child(div().flex_1().min_w(em(0.)).child(words))
+            return Some(banner_line(t, "banner", Some(t.failure), words)
                 .child(button(t, "denied", "Set it aside…", Kind::Plain, true, cx.listener(|this, _, _, cx| {
                     this.dialogs.show(Modal::Leave { to: None });
                     cx.notify();
@@ -871,7 +953,7 @@ impl Drive {
         }
         if self.link.is_silent() {
             let words = "Connecting again to the background service of this computer.";
-            return Some(div().id("banner").role(Role::Status).aria_label(words).px(em(16.)).py(em(8.)).text_color(t.text_2).border_b_1().border_color(t.border).child(words).into_any_element());
+            return Some(banner_line(t, "banner", None, words).into_any_element());
         }
         let (color, words) = if !self.lock_failed.is_empty() {
             (t.failure, format!("This computer is not locked: {}", self.lock_failed))
@@ -883,7 +965,7 @@ impl Drive {
             let a = failing?;
             (t.failure, format!("The check of {} failed. See Storage and copies.", text(a, "source")))
         };
-        Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(div().flex_1().child(words))
+        Some(banner_line(t, "banner", Some(color), words)
             .when(!self.lock_failed.is_empty(), |d| d.child(icon_button(t, "lock-failed", "close", "Close", cx.listener(|this, _, _, cx| {
                 this.lock_failed.clear();
                 cx.notify();
@@ -895,19 +977,20 @@ impl Drive {
 
 impl Render for Drive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window.appearance());
+        let t = Theme::now();
         let open = self.phase == Phase::Open && !self.undecided() && !self.outdated();
         self.scale = saved::scale(cx.text_scale_factor(), self.zoom);
         window.set_rem_size(px(ui::BASE * self.scale));
         self.width = f32::from(window.viewport_size().width) / self.scale;
+        self.height = f32::from(window.viewport_size().height) / self.scale;
         #[cfg(test)]
         {
             self.frames += 1;
         }
         if !self.slim() {
-            self.drawer = false;
+            self.selecting = false;
         }
-        let shape = (self.grid, self.list.sort, self.panel);
+        let shape = (self.grid, self.list.sort, self.tiles);
         if self.shape != shape {
             self.shape = shape;
             self.keep_later(window, cx);
@@ -915,37 +998,44 @@ impl Render for Drive {
         self.drop_pictures(window, cx);
         self.settle_focus(window, cx);
         self.keep_keyboard(window, cx);
-        let body: El = if open {
-            let view = match self.view {
-                View::Files | View::Recent => {
-                    let files = self.files(t, window, cx);
-                    div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
-                        .child(self.toolbar(t, cx))
-                        .child(div().relative().flex_1().min_h(em(0.)).flex().child(files).when(self.panel, |d| d.child(self.side(t, cx))))
-                        .into_any_element()
-                }
+        self.pictures.frame();
+        let viewer = if open { self.viewer(t, window, cx) } else { None };
+        // Nothing behind a preview over the whole window is drawn.
+        let body: El = if viewer.is_some() {
+            div().into_any_element()
+        } else if open {
+            let banners: Vec<El> = [self.banner(t, cx), self.asks_banner(t, cx)].into_iter().flatten().chain(self.moves_bar(t, cx)).chain(self.gather_bar(t, cx)).chain(self.import_bar(t, cx)).collect();
+            let page: El = match self.view {
+                View::Files | View::Recent | View::Trash | View::Shared => self.browser(t, window, cx),
                 View::Transfers => self.transfers(t, cx),
-                View::Trash => self.trash_page(t, cx),
-                View::Devices => self.devices_page(t, cx),
-                View::People => self.people_page(t, cx),
-                View::Storage => self.storage_page(t, cx),
-                View::Settings if self.old.open => {
-                    let body = self.old_body(t, cx);
-                    self.page(t, "Files from a recovery kit", vec![], body, cx)
+                View::Devices => { let p = self.devices_page(t, cx); self.beside(t, p, cx) }
+                View::People => { let p = self.people_page(t, cx); self.beside(t, p, cx) }
+                View::Storage => { let p = self.storage_page(t, cx); self.beside(t, p, cx) }
+                View::Help => { let p = self.help_page(t, cx); self.beside(t, p, cx) }
+                View::Settings => {
+                    let p = if self.old.open {
+                        let body = self.old_body(t, cx);
+                        self.page(t, "Files from a recovery kit", vec![], body, cx)
+                    } else {
+                        self.settings_page(t, cx)
+                    };
+                    self.beside(t, p, cx)
                 }
-                View::Settings => self.settings_page(t, cx),
             };
-            div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.moves_bar(t, cx)).children(self.gather_bar(t, cx)).children(self.import_bar(t, cx)).child(view))
-                .when(self.drawer, |d| d.child(
-                    div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
-                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            this.drawer = false;
-                            cx.notify();
-                        }))
-                        // A press inside is for what is inside.
-                        .child(div().id("drawer").occlude().h_full().w(em(240.)).shadow_lg()
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.sidebar(t, cx)))))
+            let (bars, scale, this) = (self.bars.clone(), self.scale, cx.weak_entity());
+            div().size_full().flex().flex_col()
+                .child(self.top_bar(t, window, cx))
+                .child(div().relative().flex_none().children(banners).child(
+                    // The halves share what the banners leave.
+                    gpui::canvas(move |b, _, cx| {
+                        let high = f32::from(b.size.height) / scale;
+                        if (bars.replace(high) - high).abs() > 0.5 {
+                            cx.defer(move |cx| { this.update(cx, |_, cx| cx.notify()).ok(); });
+                        }
+                    }, |_, _, _, _| {}).absolute().size_full()))
+                .child(div().flex_1().min_h(em(0.)).flex().flex_col().child(page))
+                .children(self.transfer_line(t, cx))
+                .child(self.foot_bar(t, window, cx))
                 .into_any_element()
         } else if self.outdated() {
             self.update_page(t, cx)
@@ -960,18 +1050,17 @@ impl Render for Drive {
             map::count();
             cx.notify();
         }));
-        whole
-            .id("window")
+        self.follows_divider(whole.id("window"), cx)
             .track_focus(&self.root)
             .role(Role::Application)
             .aria_label("Drive")
             .relative()
             .size_full()
-            .bg(t.background)
+            .bg(t.panel)
             .text_color(t.text)
             .font_family("Inter")
             .text_size(em(13.))
-            .line_height(em(19.))
+            .line_height(em(18.))
             .on_action(cx.listener(|this, _: &NextField, window, cx| this.tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousField, window, cx| this.tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
@@ -998,7 +1087,7 @@ impl Render for Drive {
             .on_action(cx.listener(|this, _: &Larger, window, cx| this.resize(Some(true), window, cx)))
             .on_action(cx.listener(|this, _: &Smaller, window, cx| this.resize(Some(false), window, cx)))
             .on_action(cx.listener(|this, _: &FirstSize, window, cx| this.resize(None, window, cx)))
-            .on_action(cx.listener(|this, _: &NewFolder, _, cx| if this.may_add_now(cx) { this.ask_name(Modal::NewFolder, cx) }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| if this.may_add_now(cx) { this.name_new(window, cx) }))
             .on_action(cx.listener(|this, _: &UploadFiles, _, cx| if this.may_add_now(cx) { this.upload_dialog(false, cx) }))
             .on_action(cx.listener(|this, _: &ShowKeys, _, cx| if !this.covered() {
                 this.dialogs.show(Modal::Keys);
@@ -1008,22 +1097,11 @@ impl Render for Drive {
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| this.travel(true, window, cx)))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(|this, _, window, cx| this.travel(false, window, cx)))
             .child(body)
+            .children(viewer)
+            .children(self.peek_view(t, cx))
             .children(self.dialog(t, window, cx))
             .children(self.menu_view(t, window, cx))
-            .when(!self.toast.is_empty(), |d| {
-                d.child(div().absolute().bottom(em(18.)).left(em(if open && !self.slim() { 240. } else { 0. })).px(em(12.)).right_0().flex().justify_center().child(
-                    map::spot(div().id("toast"), "toast", self.toast.clone()).role(Role::Status).aria_label(self.toast.clone()).px(em(14.)).py(em(9.)).max_w(em(560.)).rounded(em(6.)).bg(t.text).text_color(t.background).shadow_lg().flex().items_center().gap(em(12.)).child(div().min_w(em(0.)).child(self.toast.clone()))
-                        .on_hover(cx.listener(|this, on: &bool, _, _| this.toast_held = *on))
-                        .when(self.undo.is_some(), |d| d.child(button(t, "undo", "Undo", Kind::Plain, true, cx.listener(|this, _, _, cx| this.undo_last(cx))).text_color(t.text)))
-                        .when_some(self.toast_shows.clone(), |d, at| d.child(button(t, "toast-show", "Show in folder", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_in_folder(at.clone(), cx))).text_color(t.text)))
-                        .when(self.toast_failed, |d| d.child(button(t, "toast-copy", "Copy", Kind::Plain, true, cx.listener(|this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.toast.clone()));
-                        })).text_color(t.text)))
-                        .when(self.toast_failed, |d| d.child(button(t, "toast-close", "Close", Kind::Plain, true, cx.listener(|this, _, _, cx| {
-                            this.close_toast();
-                            cx.notify();
-                        })).text_color(t.text)))))
-            })
+            .children(self.toasts_view(t, cx))
             .children(map::end())
     }
 }

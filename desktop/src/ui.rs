@@ -1,13 +1,13 @@
 //! Small shared parts: icons, buttons, the evidence strip and wording.
 
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, Hsla, PathBuilder, Rems, Role, SharedString, Stateful,
+    App, ClickEvent, ElementId, Hsla, PathBuilder, Rems, Role, SharedString, Stateful,
     Window, canvas, div, point, prelude::*, px, svg,
 };
 use serde_json::Value;
 
 use crate::map;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 
 /// The text of a window at its first size, in pixels. The root of every
 /// length: one step of [`em`].
@@ -18,39 +18,89 @@ pub fn em(n: f32) -> Rems {
     gpui::rems(n / BASE)
 }
 
+/// The drawing of an icon in a box of 16 by 16. One that starts with a hash
+/// is filled, the others are thin lines.
 pub fn icon_path(name: &str) -> Option<&'static str> {
     Some(match name {
-        "folder" => "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
-        "file" => "M4 1.8h5l3.4 3.4v8c0 .6-.4 1-1 1H4.6c-.6 0-1-.4-1-1V2.8zM9 1.8v3.4h3.4",
-        "upload" => "M8 10.5V2.5M4.8 5.5 8 2.3l3.2 3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
-        "download" => "M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
-        "list" => "M2.5 4h11M2.5 8h11M2.5 12h11",
-        "grid" => "M2.5 2.5h4.5V7H2.5zM9 2.5h4.5V7H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
+        "folder" => "#M1.5 4v8.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1H8L6.500 3H2.500a1 1 0 0 0-1 1z",
+        "folder-line" => "M1.5 4v8.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1H8L6.500 3H2.500a1 1 0 0 0-1 1z",
+        "new-folder" => "M1.5 4v8.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1H8L6.500 3H2.500a1 1 0 0 0-1 1zM8 7v4M6 9h4",
+        "file" => "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3",
+        "doc" => "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5M5.500 9.500h5M5.500 11.500h3",
+        "text" => "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5M5.500 10h3",
+        "sheet" => "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5v4.500h-5zM5.500 9.750h5M8 7.500v4.500",
+        "image" => "M2.500 2.500h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M2 11.500l3.500-3.500 2.800 2.800 2-2 3.700 3.200M10.500 4.700a1 1 0 1 0 0 2 1 1 0 0 0 0-2",
+        "video" => "M2.500 2.500h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M6.500 5.500l4 2.500-4 2.500z",
+        "audio" => "M2.500 7v2M5.250 4.500v7M8 2.500v11M10.750 5v6M13.500 7v2",
+        "archive" => "M1.500 3h13v3h-13zM2.500 6v7.500h11V6M6.500 8.500h3",
+        "upload" => "M8 10.500v-8M4.500 5.700 8 2.200l3.500 3.500M2.500 13.500h11",
+        "download" => "M8 2v8M4.500 6.800 8 10.300l3.500-3.500M2.500 13.500h11",
+        "list" => "M2 3.500h12M2 8h12M2 12.500h12",
+        "grid" => "M2.500 2.500h4v4h-4zM9.500 2.500h4v4h-4zM2.500 9.500h4v4h-4zM9.500 9.500h4v4h-4z",
         "plus" => "M8 3v10M3 8h10",
-        "trash" => "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5V11M9.5 6.5V11",
-        "recent" => "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 4.500V8l2.500 1.500",
+        "trash" => "M2.500 4.500h11M6 4.500v-2h4v2M4 4.500l.6 9h6.800l.6-9M6.800 7v4M9.200 7v4",
+        "recent" => "M8 14.500A6.500 6.500 0 1 0 8 1.500a6.500 6.500 0 0 0 0 13M8 4.500V8l2.500 1.500",
+        "people" => "M6 3a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M1.500 13.500c0-2.500 1.800-4 4.500-4s4.500 1.500 4.500 4M10.500 3.200a2.500 2.500 0 0 1 0 4.600M12.300 9.900c1.400.5 2.200 1.700 2.200 3.600",
         "transfers" => "M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5",
         "devices" => "M2 3h9v7H2zM4 12.5h4M12 6h2.5v7.5H11V11",
-        "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
+        "settings" => "M1.500 4.500h7M12.500 4.500h2M1.500 11.500h2M7.500 11.500h7M10.500 2.500a2 2 0 1 0 0 4 2 2 0 0 0 0-4M5.500 9.500a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
         "storage" => "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
+        "help" => "M8 14.500A6.500 6.500 0 1 0 8 1.500a6.500 6.500 0 0 0 0 13M6 6.200c0-1.100.9-1.900 2-1.900s2 .8 2 1.900c0 1.400-2 1.500-2 3M8 11.500v.1",
         "vault" => "M2.500 2.500h11v10h-11zM4.500 12.500V14M11.500 12.500V14M8 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M8 7.500h.01",
+        "next" => "M6 4l4 4-4 4",
         "right" => "M6 3.500 10.500 8 6 12.500",
         "left" => "M10 3.500 5.500 8 10 12.500",
         "down" => "M3.500 6 8 10.500 12.500 6",
-        "lock" => "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
+        "lock" => "M4 7.500h8a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.500a1 1 0 0 1 1-1M5.500 7.500V5a2.500 2.500 0 0 1 5 0v2.500",
         "check" => "M3 8.500l3.200 3.200L13 4.800",
         "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
         "pause" => "M5.500 3v10M10.500 3v10",
-        "play" => "M5 3l7.500 5L5 13z",
-        "eye" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4",
-        "eye-off" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M2.500 13.500 13.500 2.500",
-        "menu" => "M2.500 4h11M2.500 8h11M2.500 12h11",
+        "play" => "#M5 3l7.500 5L5 13z",
+        "eye" => "M1.500 8S4 3.500 8 3.500 14.500 8 14.500 8 12 12.500 8 12.500 1.500 8 1.500 8M8 9.800a1.800 1.800 0 1 0 0-3.600 1.800 1.800 0 0 0 0 3.600",
+        "eye-off" => "M1.500 8S4 3.500 8 3.500 14.500 8 14.500 8 12 12.500 8 12.500 1.500 8 1.500 8M2.500 13.500 13.500 2.500",
+        "more" => "M3.500 8h.01M8 8h.01M12.500 8h.01M3.500 7.500h.01M8 7.500h.01M12.500 7.500h.01M3.500 8.500h.01M8 8.500h.01M12.500 8.500h.01",
         "sort" => "M2.500 4h11M2.500 8h7M2.500 12h3.500",
+        "search" => "M7 2.500a4.500 4.500 0 1 0 0 9 4.500 4.500 0 0 0 0-9M10.500 10.500l3 3",
         "copy" => "M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3",
+        "pen" => "M2.500 13.500l.7-3.200 7.600-7.600 2.500 2.500-7.600 7.600z",
+        "move" => "M6.500 12.500h-5v-9H6l1.500 1.500h7v2.500M9 11h5.500M12.300 8.700l2.300 2.300-2.300 2.300",
         "open" => "M9 2.500h4.500V7M13.500 2.500 7.500 8.500M11.500 9.500v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3",
         "warn" => "M8 2 14.500 13.500h-13zM8 6.500V10M8 11.900v.1",
         _ => return None,
     })
+}
+
+/// The icon of an item by its kind, or by the end of its name.
+pub fn kind_icon(e: &Value) -> &'static str {
+    if e["kind"] == "folder" {
+        return "folder";
+    }
+    let name = text(e, "name").to_lowercase();
+    match name.rsplit_once('.').map_or("", |x| x.1) {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" | "svg" | "raw" | "dng" | "cr2" | "nef" | "arw" => "image",
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "mpg" | "mpeg" => "video",
+        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "aiff" => "audio",
+        "xlsx" | "xls" | "ods" | "csv" | "tsv" | "numbers" => "sheet",
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" | "tgz" => "archive",
+        "txt" | "md" | "log" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" => "text",
+        "pdf" | "doc" | "docx" | "odt" | "rtf" | "pages" | "epub" => "doc",
+        _ => "file",
+    }
+}
+
+/// What a kind of item is called.
+pub fn kind_word(e: &Value) -> &'static str {
+    match kind_icon(e) {
+        "folder" => "Folder",
+        "image" => "Picture",
+        "video" => "Video",
+        "audio" => "Audio",
+        "sheet" => "Spreadsheet",
+        "archive" => "Archive",
+        "text" => "Text",
+        "doc" => "Document",
+        _ => "File",
+    }
 }
 
 pub fn icon(name: &'static str, color: Hsla) -> impl IntoElement {
@@ -89,11 +139,31 @@ pub fn icon_button(
     let label: SharedString = label.into();
     frame(t, id, label.clone(), Kind::Quiet, true, on_click)
         .tooltip(tip(label))
-        .px(em(6.))
+        .w(em(28.))
+        .px(em(0.))
         .child(icon(name, t.text))
 }
 
-/// A button without its content.
+/// A key of one icon, as wide as it is high.
+/// While it cannot be pressed, the caller says why in place of its name.
+pub fn square(
+    t: Theme,
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    frame(t, id, label.clone(), Kind::Plain, enabled, on_click)
+        .when(enabled, |d| d.tooltip(tip(label)))
+        .w(em(28.))
+        .px(em(0.))
+        .child(icon(name, t.ink))
+}
+
+/// A button without its content: a raised key, or for Quiet a flat one that
+/// only the pointer and the keyboard make visible.
 pub fn frame(
     t: Theme,
     id: impl Into<ElementId>,
@@ -102,13 +172,8 @@ pub fn frame(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    let (bg, border, fg) = match kind {
-        Kind::Primary => (t.accent, t.accent, t.on_accent),
-        Kind::Danger => (t.surface, t.border, t.failure),
-        Kind::Plain => (t.surface, t.border, t.text),
-        Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
-    };
     let id = id.into();
+    let flat = kind == Kind::Quiet;
     map::spot_if(div().id(id.clone()), id, label.clone(), enabled)
         .role(Role::Button)
         .aria_label(label)
@@ -116,24 +181,30 @@ pub fn frame(
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(em(6.))
+        .gap(em(8.))
         .h(em(28.))
         .px(em(12.))
-        .rounded(em(6.))
+        .rounded(em(4.))
         .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_color(fg)
         .whitespace_nowrap()
-        .when(kind == Kind::Primary, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .when(!enabled, |d| d.opacity(0.5))
+        .map(|d| match kind {
+            Kind::Quiet => d.border_color(gpui::transparent_black()).text_color(t.text),
+            _ => d.border_color(t.edge).shadow(theme::raised()).text_color(if kind == Kind::Danger { t.danger_ink } else { t.ink })
+                .bg(if kind == Kind::Primary { t.main() } else { t.face() }),
+        })
+        .when(!enabled, |d| d.opacity(0.45))
         .when(enabled, |d| {
             d.tab_index(0)
                 .cursor_pointer()
-                .hover(move |s| {
-                    if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(t.press()) }
+                .hover(move |s| match kind {
+                    Kind::Quiet => s.bg(theme::white(0.09)),
+                    Kind::Primary => s.bg(t.main_hover()),
+                    _ => s.bg(t.face_hover()),
                 })
-                .focus_visible(move |s| ring(s, if kind == Kind::Primary { t.text } else { t.accent }))
+                .active(move |s| if flat { s.bg(theme::black(0.12)) } else {
+                    s.bg(t.pressed()).shadow(vec![gpui::BoxShadow::new(px(0.), px(2.), theme::black(0.28)).blur_radius(px(2.)).inset()])
+                })
+                .focus_visible(move |s| if flat { ring(s, t.text) } else { around(s, t.text) })
                 .on_click(on_click)
         })
 }
@@ -144,15 +215,34 @@ pub fn ring<S: Styled>(s: S, color: Hsla) -> S {
     s.border_color(color).shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.)).inset()])
 }
 
+/// The same around a raised key, which keeps its edge.
+pub fn around<S: Styled>(s: S, color: Hsla) -> S {
+    let mut all = vec![gpui::BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))];
+    all.extend(theme::raised().into_iter().take(1));
+    s.shadow(all)
+}
+
+/// A small round lamp in the colour of what it says.
+pub fn lamp(color: Hsla) -> gpui::Div {
+    div().size(em(8.)).flex_none().rounded_full().bg(color).shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), color.opacity(0.5)).blur_radius(px(6.))])
+}
+
+/// How far something is: a light bar in a sunk one.
+pub fn meter(t: Theme, part: f32, color: Option<Hsla>) -> gpui::Div {
+    div().h(em(6.)).rounded(em(4.)).bg(gpui::rgb(0x434343)).overflow_hidden().shadow(vec![theme::sunk()])
+        .child(div().h_full().rounded(em(4.)).w(gpui::relative(part.clamp(0., 1.)))
+            .map(|d| match color { Some(c) => d.bg(c), None => d.bg(theme::pour((t.soft, gpui::rgb(0xc4c4c4).into()))) }))
+}
+
 /// A few words beside the pointer.
 struct Tip(SharedString);
 
 impl gpui::Render for Tip {
-    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window.appearance());
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = Theme::now();
         div().pt(em(6.)).pl(em(8.)).child(
-            div().max_w(em(320.)).px(em(8.)).py(em(5.)).rounded(em(6.)).border_1().border_color(t.border).bg(t.surface).shadow_md()
-                .font_family("Inter").text_size(em(12.)).line_height(em(17.)).text_color(t.text).child(self.0.clone()),
+            div().max_w(em(320.)).px(em(8.)).py(em(4.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.float()).shadow(theme::floats())
+                .font_family("Inter").text_size(em(12.)).line_height(em(18.)).text_color(t.text).child(self.0.clone()),
         )
     }
 }
@@ -219,12 +309,12 @@ fn marked(
         .items_center()
         .gap(em(8.))
         .py(em(3.))
-        .rounded(em(6.))
+        .rounded(em(4.))
         .border_1()
         .border_color(gpui::transparent_black())
         .tab_index(0)
         .cursor_pointer()
-        .focus_visible(move |s| ring(s, t.accent))
+        .focus_visible(move |s| ring(s, t.text))
         .on_click(on_click)
         .child(
             div()
@@ -235,9 +325,9 @@ fn marked(
                 .size(em(16.))
                 .rounded(em(if round { 8. } else { 4. }))
                 .border_1()
-                .border_color(if on { t.accent } else { t.text_2 })
-                .when(on && !round, |d| d.bg(t.accent).child(icon("check", t.on_accent)))
-                .when(on && round, |d| d.child(div().size(em(8.)).rounded(em(4.)).bg(t.accent))),
+                .border_color(t.edge)
+                .map(|d| if on && !round { d.bg(t.main()).child(icon("check", t.ink)) } else { d.bg(t.well).shadow(vec![theme::sunk()]) })
+                .when(on && round, |d| d.child(lamp(t.text))),
         )
 }
 
@@ -281,13 +371,12 @@ const SHAPES: [&[(f32, f32)]; 6] = [
 ];
 
 pub fn glyph(t: Theme, index: usize, mark: Mark, full: bool, side: f32) -> impl IntoElement {
-    let own = [t.stored, t.committed, t.recoverable, t.verified, t.backed_up, t.preview][index];
     let color = match mark {
         Mark::Failed => t.failure,
         Mark::Pending => t.pending,
-        Mark::Filled if full => own,
-        Mark::Filled => t.text_2,
-        Mark::Hollow => t.text_2.opacity(0.6),
+        Mark::Filled if full => t.text,
+        Mark::Filled => t.mark,
+        Mark::Hollow => t.mark.opacity(0.75),
     };
     let solid = matches!(mark, Mark::Filled | Mark::Failed);
     canvas(

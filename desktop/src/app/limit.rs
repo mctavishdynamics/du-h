@@ -140,7 +140,7 @@ impl Drive {
 
     pub(super) fn limit_dialog(&self, t: Theme, keep: &str, shown: Option<&Value>, busy: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
         let p = |s: String| div().child(s).into_any_element();
-        let dim = |s: String| div().text_color(t.text_2).child(s).into_any_element();
+        let dim = |s: String| div().text_color(t.dim).child(s).into_any_element();
         let cancel = |label: &'static str, cx: &mut Context<Self>| button(t, "modal-cancel", label, Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element();
         let Some(v) = shown else {
             let mut body = Vec::new();
@@ -177,17 +177,17 @@ impl Drive {
         if n == 0 {
             body.push(p("No version is beyond this rule now.".into()));
         } else {
-            body.push(p(format!("{} of {} would go for good now, {} in all:", ui::plural(n, "earlier version"), ui::plural(files, "file"), ui::size(v["bytes"].as_u64().unwrap_or(0)))));
+            body.push(p(format!("{} of {} would now be deleted forever, {} in all:", ui::plural(n, "earlier version"), ui::plural(files, "file"), ui::size(v["bytes"].as_u64().unwrap_or(0)))));
             let list = v["list"].as_array().cloned().unwrap_or_default();
             for (i, f) in list.iter().enumerate() {
                 let words = format!("{}: {}, {}", text(f, "path"), ui::plural(f["versions"].as_array().map_or(0, Vec::len), "version"), ui::size(f["bytes"].as_u64().unwrap_or(0)));
-                body.push(map::spot(div().id(("gone", i)), ("gone", i), words.clone()).role(Role::Label).aria_label(words.clone()).text_color(t.text_2).child(words).into_any_element());
+                body.push(map::spot(div().id(("gone", i)), ("gone", i), words.clone()).role(Role::Label).aria_label(words.clone()).text_color(t.dim).child(words).into_any_element());
             }
             if files > list.len() {
                 body.push(dim(format!("and {}", ui::plural(files - list.len(), "more file"))));
             }
         }
-        let label = match (busy, n) { (true, _) => "Working…".into(), (_, 0) => "Set this rule".into(), _ => format!("Delete {} for good", ui::plural(n, "version")) };
+        let label = match (busy, n) { (true, _) => "Working…".into(), (_, 0) => "Set this rule".into(), _ => format!("Delete {} forever", ui::plural(n, "version")) };
         let back = button(t, "limit-back", "Change the rule", Kind::Plain, !busy, cx.listener(|this, _, _, cx| {
             if let Some(dialogs::Open { modal: Modal::VersionLimit { shown, .. }, error, .. }) = this.dialogs.open_mut() {
                 *shown = None;

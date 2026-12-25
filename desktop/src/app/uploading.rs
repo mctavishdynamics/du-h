@@ -41,7 +41,7 @@ impl Drive {
         if list.is_empty() || *folder != self.list.folder || self.view != View::Files || self.list.found.is_some() {
             return None;
         }
-        Some(div().id("uploading").flex().flex_none().gap(em(12.)).p(em(8.)).overflow_x_scroll().border_b_1().border_color(t.border)
+        Some(div().id("uploading").flex().flex_none().gap(em(12.)).p(em(8.)).overflow_x_scroll().border_b_1().border_color(t.edge)
             .children(list.iter().enumerate().map(|(i, u)| {
                 let name = text(&u.said, "name").to_string();
                 let from = u.said["from"].as_str().map(|f| format!(" from {f}")).unwrap_or_default();
@@ -51,7 +51,7 @@ impl Drive {
                     .children(u.image.clone().map(|p| img(p).w(em(64.)).h(em(48.)).flex_none().object_fit(gpui::ObjectFit::Contain)))
                     .child(div().flex_1().min_w(em(0.)).flex().flex_col()
                         .child(div().truncate().child(name))
-                        .child(div().text_size(em(12.)).text_color(t.text_2).child(words)))
+                        .child(div().text_size(em(12.)).text_color(t.dim).child(words)))
             }))
             .into_any_element())
     }

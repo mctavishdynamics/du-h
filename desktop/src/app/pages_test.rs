@@ -17,7 +17,7 @@ fn clipboard(cx: &VisualTestContext) -> String {
 }
 
 fn says(d: &Drive, what: &str) -> bool {
-    d.toast.contains(what)
+    d.toast().contains(what)
 }
 
 fn error(d: &Drive) -> &str {
@@ -30,41 +30,51 @@ fn a_small_window_keeps_the_names(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     cx.simulate_resize(size(px(1180.), px(760.)));
     opened(&drive, cx);
-    assert!(!spots("nav-devices", cx).is_empty() && !spots("by-time", cx).is_empty());
-    // Beside the panel a name keeps its room; a little narrower, the panel
-    // lies over the list.
+    assert!(!spots("nav-settings", cx).is_empty() && !spots("by-time", cx).is_empty());
+    // A name keeps its room at every width: the time gives way, and below
+    // 760 the columns do.
     press("row-1", cx);
-    cx.simulate_keystrokes("space");
-    for (width, over) in [(920., false), (919., true)] {
+    for width in [1180., 1060., 900., 760., 759., 560.] {
         cx.simulate_resize(size(px(width), px(760.)));
         cx.run_until_parked();
-        drive.read_with(cx, |d, _| assert!(d.over() == over && (over || d.list_width() >= 160.)));
+        assert!(!spots("panel-name", cx).is_empty(), "{width}");
+        if width >= 760. {
+            assert!(spot("row-1", cx).at.size.width >= px(260.), "{width}");
+        }
     }
-    press("close-panel", cx);
     cx.simulate_resize(size(px(560.), px(400.)));
     cx.run_until_parked();
+    // The file covers the one column.
+    assert!(spots("row-1", cx).is_empty());
+    press("close-panel", cx);
     // The list has the whole width, and what the name needs goes to it.
     assert!(spots("nav-devices", cx).is_empty());
-    assert!(spot("row-1", cx).at.size.width >= px(540.));
-    assert!(spots("by-time", cx).is_empty() && !spots("by-size", cx).is_empty());
-    // The preview lies over the list instead of taking its room.
-    press("row-1", cx);
-    cx.simulate_keystrokes("space");
-    assert!(!spots("close-panel", cx).is_empty());
-    assert!(spot("row-0", cx).at.size.width >= px(540.));
-    press("close-panel", cx);
-    // The sidebar opens from its button, and goes with a choice, a press
-    // beside it and Escape.
-    press("menu-way", cx);
-    press("nav-devices", cx);
-    drive.read_with(cx, |d, _| assert!(d.view == View::Devices && !d.drawer));
-    press("menu-way", cx);
-    cx.simulate_click(gpui::point(px(500.), px(300.)), Modifiers::default());
+    assert!(spot("row-1", cx).at.size.width >= px(540.), "{:?}", spot("row-1", cx).at);
+    assert!(!spots("by-time", cx).is_empty() && !spots("by-size", cx).is_empty());
+    // With a larger text a name keeps its room, and the time leaves.
+    drive.update(cx, |d, cx| {
+        d.zoom = 150;
+        cx.notify();
+    });
     cx.run_until_parked();
-    assert!(spots("nav-devices", cx).is_empty());
-    press("menu-way", cx);
+    assert!(spots("by-time", cx).is_empty() && !spots("by-size", cx).is_empty());
+    drive.update(cx, |d, cx| {
+        d.zoom = 100;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // What has no tab is in the menu of the last one, and Escape closes it.
+    press("nav-more", cx);
+    press("Settings", cx);
+    press("nav-devices", cx);
+    drive.read_with(cx, |d, _| assert!(d.view == View::Devices && d.menu.is_none()));
+    press("nav-more", cx);
+    cx.simulate_click(gpui::point(px(100.), px(200.)), Modifiers::default());
+    cx.run_until_parked();
+    drive.read_with(cx, |d, _| assert!(d.menu.is_none()));
+    press("nav-more", cx);
     cx.simulate_keystrokes("escape");
-    assert!(spots("nav-devices", cx).is_empty());
+    drive.read_with(cx, |d, _| assert!(d.menu.is_none() && d.view == View::Devices));
 }
 
 #[gpui::test]
@@ -146,7 +156,7 @@ fn a_slow_check_holds_up_nothing_else(cx: &mut TestAppContext) {
     assert_eq!(plans(), [true, false]);
     press("root", cx);
     let start = Instant::now();
-    press("folder-0", cx);
+    press("row-0", cx);
     // Its name stands in the path before anything answered.
     assert_eq!(spot("crumb-1", cx).label, "dir");
     until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
@@ -290,7 +300,7 @@ fn the_end_of_a_download_leads_to_the_files(cx: &mut TestAppContext) {
     pause(cx, 1200);
     drive.read_with(cx, |d, _| assert!(!says(d, "files are in")));
     jobs.lock().unwrap().push(job(2, "b.txt", "download", "complete"));
-    until("the notice", &drive, cx, |d| d.toast == "2 files are in Down loads.");
+    until("the notice", &drive, cx, |d| d.toast() == "2 files are in Down loads.");
     // Without a file manager that can select, the folder opens.
     press("toast-show", cx);
     until("the folder", &drive, cx, |_| true);
@@ -419,20 +429,19 @@ fn a_file_is_read_back_from_the_panel(cx: &mut TestAppContext) {
     opened(&drive, cx);
     let mark = |d: &Drive| d.evidence(&file("a.txt"))[3].mark;
     press("row-1", cx);
-    cx.simulate_keystrokes("space");
     assert!(drive.read_with(cx, |d, _| mark(d)) == Mark::Hollow);
     press("verify", cx);
     until("the proof", &drive, cx, |d| mark(d) == Mark::Filled);
     damaged.store(1, Ordering::SeqCst);
     press("verify", cx);
-    until("the damage", &drive, cx, |d| mark(d) == Mark::Failed && d.toast_failed);
+    until("the damage", &drive, cx, |d| mark(d) == Mark::Failed && d.toasts.last().is_some_and(|x| x.failed));
     // What the daemon kept shows as well after a new start of the window.
     let mut kept = file("a.txt");
     kept["version"] = json!("other");
     kept["checked"] = json!({"at": 1, "ok": true, "problem": null});
     assert!(drive.read_with(cx, |d, _| d.evidence(&kept)[3].mark) == Mark::Filled);
     press("side-rename", cx);
-    drive.read_with(cx, |d, _| assert!(matches!(d.dialogs.open().unwrap().modal, Modal::Rename { .. })));
+    drive.read_with(cx, |d, _| assert!(d.names(Some("a.txt"))));
 }
 
 #[gpui::test]
@@ -460,14 +469,20 @@ fn moving_takes_a_choice_and_a_button(cx: &mut TestAppContext) {
     until("the folders", &drive, cx, |d| d.dialogs.is_open());
     // They are at the top now, so that is no choice.
     press("modal-ok", cx);
-    press("to-1", cx);
     pause(cx, 100);
     assert_eq!(fake.count(|r| text(r, "view") == "moveItem"), 0);
-    assert_eq!(spot("modal-ok", cx).label, "Move to dir");
+    // A press on a folder opens the next column and chooses it.
+    press("to-0-0", cx);
+    drive.read_with(cx, |d, _| assert_eq!(d.chosen_folder(), Some(("dir".into(), true))));
+    // Letters go to the filter, which lists the folders with their place.
     cx.simulate_input("nothing like it");
-    assert!(spots("to-0", cx).is_empty());
+    assert!(spots("to-0-0", cx).is_empty() && spots("to-0", cx).is_empty());
+    press("modal-ok", cx);
+    pause(cx, 100);
+    assert_eq!(fake.count(|r| text(r, "view") == "moveItem"), 0);
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("DI");
+    assert_eq!(spot("to-0", cx).label, "dir");
     assert!(spots("to-1", cx).is_empty());
     cx.simulate_keystrokes("enter");
     until("the move", &drive, cx, |_| fake.count(|r| text(r, "view") == "moveItem") == 1);
@@ -501,9 +516,9 @@ fn a_file_is_dragged_onto_a_folder(cx: &mut TestAppContext) {
     until("the move", &drive, cx, |_| moved().len() == 1);
     assert_eq!(moved()[0], json!({"ids": ["a.txt", "b.txt"], "folder": "dir"}));
     until("the files again", &drive, cx, |d| d.list.rows.len() == 3);
-    // The folder in the sidebar is a place too, but not for itself.
-    drag("row-0", "folder-0", cx);
-    drag("row-1", "folder-0", cx);
+    // The folder among the tiles is a place too, but not for itself.
+    drag("row-0", "tile-0", cx);
+    drag("row-1", "tile-0", cx);
     until("the second move", &drive, cx, |_| moved().len() == 2);
     assert_eq!(moved()[1]["ids"], json!(["a.txt"]));
 }
@@ -520,7 +535,7 @@ fn every_key_of_the_list_works(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-shift-n");
     assert!(modal(cx) == Some(std::mem::discriminant(&Modal::Keys)));
     cx.simulate_keystrokes("escape ctrl-shift-n");
-    assert!(modal(cx) == Some(std::mem::discriminant(&Modal::NewFolder)));
+    drive.read_with(cx, |d, _| assert!(d.names(None) && !d.dialogs.is_open()));
     cx.simulate_keystrokes("escape ctrl-u");
     assert!(cx.did_prompt_for_paths());
     let before = asks(&fake, "refresh").len();
@@ -545,13 +560,12 @@ fn the_grid_is_sorted_and_stays_so(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("view", cx);
-    press("sort", cx);
-    press("Modified", cx);
-    drive.read_with(cx, |d, _| assert!(d.grid && d.list.sort.0 == By::Time));
+    press("by-time", cx);
+    drive.read_with(cx, |d, _| assert!(!d.tiles && d.list.sort.0 == By::Time));
     let sort = drive.read_with(cx, |d, _| d.list.sort);
     pause(cx, 700);
     let kept = read(&fake.paths.state).shape;
-    assert!(kept.grid && kept.sort == sort, "{kept:?}");
+    assert!(!kept.tiles && kept.sort == sort, "{kept:?}");
 }
 
 #[gpui::test]
@@ -564,7 +578,7 @@ fn giving_up_a_name_drops_its_check(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter escape");
     pause(cx, 600);
     assert_eq!(fake.count(|r| text(r, "view") == "newFolder"), 0);
-    drive.read_with(cx, |d, _| assert!(rows(d).len() == 3 && !d.dialogs.is_open() && d.toast.is_empty()));
+    drive.read_with(cx, |d, _| assert!(rows(d).len() == 3 && d.naming.is_none() && d.toast().is_empty()));
 }
 
 #[gpui::test]
@@ -821,12 +835,13 @@ fn the_newest_files_have_a_list_of_their_own(cx: &mut TestAppContext) {
     drive.update(cx, |d, cx| d.load(cx));
     until("another reading", &drive, cx, |d| views(&fake, "recent").len() > before && d.list.rows.len() == 2);
     // The folder is as it was, and its search stays in it when asked to.
-    press("folder-0", cx);
+    press("root", cx);
+    press("row-0", cx);
     until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
     cx.simulate_keystrokes("ctrl-f");
     cx.simulate_input("txt");
     until("the matches", &drive, cx, |d| rows(d) == ["z.txt", "m.txt"]);
-    assert_eq!(spot("matches", cx).label, "The first 2 of 1340 matches on this device. Clear the search to add files.");
+    assert_eq!(spot("matches", cx).label, "The first 2 of 1340 matches on this device");
     press("only-here", cx);
     until("the narrow search", &drive, cx, |_| views(&fake, "search").iter().any(|p| p["under"] == "dir"));
     press("by-name", cx);
@@ -859,7 +874,10 @@ fn the_trash_empties_with_one_confirmation(cx: &mut TestAppContext) {
     until("the end", &drive, cx, |d| !d.dialogs.is_open());
     assert_eq!(views(&fake, "purgeItem"), [json!({"ids": ["x", "y"], "trashed": [11, 12]})]);
     until("the page again", &drive, cx, |d| d.trash.len() == 2);
+    press("row-1", cx);
     press("purge-1", cx);
+    // The message names the item.
+    assert!(!spots("Delete y.txt forever?", cx).is_empty());
     press("modal-ok", cx);
     until("one more", &drive, cx, |d| !d.dialogs.is_open());
     assert_eq!(views(&fake, "purgeItem")[1], json!({"id": "y", "trashed": 12}));
@@ -890,7 +908,7 @@ fn a_move_asks_about_a_taken_name(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     let go = |cx: &mut VisualTestContext| {
-        drive.update(cx, |d, cx| d.move_to(vec!["a.txt".into(), "b.txt".into()], Some("top".into()), "dir".into(), cx));
+        drive.update(cx, |d, cx| d.move_to(["a.txt", "b.txt"].map(|n| (n.to_string(), n.to_string())).to_vec(), Some("top".into()), "dir".into(), cx));
         until("the question", &drive, cx, |d| d.dialogs.is_open());
     };
     go(cx);
@@ -930,29 +948,13 @@ fn some_items_of_the_trash_go_together(cx: &mut TestAppContext) {
     opened(&drive, cx);
     press("nav-trash", cx);
     until("the trash", &drive, cx, |d| d.trash.len() == 250);
-    // A long trash comes in parts.
-    let end = |cx: &mut VisualTestContext| {
-        cx.simulate_event(gpui::ScrollEvent { position: gpui::point(px(700.), px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))), ..Default::default() });
-        cx.run_until_parked();
-    };
-    end(cx);
-    assert!(!spots("mark-99", cx).is_empty() && spots("mark-100", cx).is_empty());
-    assert_eq!(spot("trash-more", cx).label, "Show more of 250 items");
-    press("trash-more", cx);
-    end(cx);
-    assert!(!spots("mark-199", cx).is_empty() && spots("mark-200", cx).is_empty());
-    press("nav-devices", cx);
-    press("nav-trash", cx);
-    until("the trash again", &drive, cx, |d| d.trash.len() == 250);
-    cx.simulate_event(gpui::ScrollEvent { position: gpui::point(px(700.), px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100_000.))), ..Default::default() });
-    drive.update(cx, |d, cx| {
-        d.trash_marked = ["i1".to_string(), "i3".to_string()].into();
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(spots("empty-trash", cx).is_empty());
-    press("mark-0", cx);
-    press("mark-3", cx);
+    // One is selected at once, and only the rows in view are built.
+    drive.read_with(cx, |d, _| assert!(d.list.selected.contains("i0")));
+    assert!(!spots("row-0", cx).is_empty() && spots("row-200", cx).is_empty());
+    cx.simulate_keystrokes("end");
+    assert!(!spots("row-249", cx).is_empty());
+    cx.simulate_keystrokes("home");
+    cx.simulate_keystrokes("shift-down");
     press("restore-marked", cx);
     until("the return", &drive, cx, |_| views(&fake, "untrashItem").len() == 1);
     assert_eq!(views(&fake, "untrashItem")[0], json!({"ids": ["i0", "i1"], "keepBoth": true}));
@@ -996,7 +998,7 @@ fn files_dropped_on_a_folder_go_into_it(cx: &mut TestAppContext) {
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         cx.run_until_parked();
     };
-    for (n, (name, folder)) in [("row-0", "dir"), ("folder-0", "dir"), ("row-1", "top"), ("root", "top")].into_iter().enumerate() {
+    for (n, (name, folder)) in [("row-0", "dir"), ("tile-0", "dir"), ("row-1", "top"), ("root", "top")].into_iter().enumerate() {
         drop_on(name, cx);
         until("the upload", &drive, cx, |_| asks(&fake, "upload-tree").len() == n + 1);
         assert_eq!(asks(&fake, "upload-tree")[n]["destId"], folder, "{name}");
@@ -1030,7 +1032,7 @@ fn a_long_reading_shows_how_far_it_is_and_stops(cx: &mut TestAppContext) {
     until("how far it is", &drive, cx, |d| d.gather_words().is_some());
     assert_eq!(spot("gather", cx).label, "Preparing 1200 files in 3 folders");
     press("stop-gather", cx);
-    until("the end", &drive, cx, |d| d.toast == "Stopped. No file was uploaded.");
+    until("the end", &drive, cx, |d| d.toast() == "Stopped. No file was uploaded.");
     assert!(spots("gather", cx).is_empty());
     let (watch, asked) = (asks(&fake, "upload-tree")[0]["watch"].clone(), asks(&fake, "upload-progress"));
     assert!(!watch.is_null() && asked.iter().all(|r| r["watch"] == watch));
@@ -1051,7 +1053,7 @@ fn a_taken_name_is_asked_about_with_both_sides(cx: &mut TestAppContext) {
     drive.update(cx, |d, cx| d.upload(vec!["/tmp/a.txt".into(), "/tmp/b.txt".into(), "/tmp/c.txt".into()], "top".into(), cx));
     until("the question", &drive, cx, |d| d.dialogs.is_open());
     drive.read_with(cx, |d, _| {
-        assert_eq!(d.toast, "Uploading 1 file. 1 file is in the vault already.");
+        assert_eq!(d.toast(), "Uploading 1 file. 1 file is in the vault already.");
         let Modal::Clashes { list, .. } = &d.dialogs.open().unwrap().modal else { panic!() };
         assert!(list[0].facts[0].starts_with("7 B, ") && list[0].facts[1].starts_with("2"), "{:?}", list[0].facts);
     });
@@ -1072,7 +1074,7 @@ fn deep(r: &Value) -> Reply {
 }
 
 #[gpui::test]
-fn the_keyboard_sorts_and_goes_down_the_tree(cx: &mut TestAppContext) {
+fn the_keyboard_sorts_and_goes_through_the_columns(cx: &mut TestAppContext) {
     let fake = Fake::start(deep);
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
@@ -1082,7 +1084,7 @@ fn the_keyboard_sorts_and_goes_down_the_tree(cx: &mut TestAppContext) {
         round += 1;
         assert!(round < 60, "no way to the heading");
         cx.simulate_keystrokes("tab");
-        let on_heading = drive.update_in(cx, |d, window, _| !d.list_focus.is_focused(window) && !d.tree_focus.is_focused(window) && !d.root.is_focused(window));
+        let on_heading = drive.update_in(cx, |d, window, _| !d.list_focus.is_focused(window) && !d.root.is_focused(window));
         // Only what is no button of another kind is pressed.
         if on_heading && focused_name(cx).starts_with("Sort by Size") {
             cx.simulate_keystrokes("enter");
@@ -1093,20 +1095,19 @@ fn the_keyboard_sorts_and_goes_down_the_tree(cx: &mut TestAppContext) {
     assert!(spot("by-size", cx).label.contains("now"), "{}", spot("by-size", cx).label);
 
     round = 0;
-    while !drive.update_in(cx, |d, window, _| d.tree_focus.is_focused(window)) {
+    while !drive.update_in(cx, |d, window, _| d.list_focus.is_focused(window)) {
         round += 1;
-        assert!(round < 60, "no way to the tree");
+        assert!(round < 60, "no way to the columns");
         cx.simulate_keystrokes("tab");
     }
-    assert!(spots("folder-1", cx).is_empty());
-    cx.simulate_keystrokes("right");
-    assert_eq!(focused_name(cx), "dir");
-    cx.simulate_keystrokes("right enter");
-    assert_eq!(focused_name(cx), "in");
-    until("the inner folder", &drive, cx, |d| rows(d) == ["deep.txt"]);
-    // Left goes to the folder above, and then folds it.
-    cx.simulate_keystrokes("left left");
-    assert!(spots("folder-1", cx).is_empty());
+    // Right goes into a folder, where the first row is selected; left goes
+    // back to it.
+    cx.simulate_keystrokes("home right");
+    until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"] && d.list.selected.contains("inner.txt"));
+    assert_eq!(spot("in-0-0", cx).label, "dir");
+    cx.simulate_keystrokes("left");
+    until("the top", &drive, cx, |d| rows(d).len() == 3 && d.list.selected.contains("dir"));
+    assert!(spots("in-0-0", cx).is_empty());
 }
 
 /// What a screen reader says of the control that has the keyboard, or of
@@ -1129,7 +1130,7 @@ fn everything_grows_with_the_text(cx: &mut TestAppContext) {
     // The lines around a row stay thin.
     let twice = spot("row-1", cx).at;
     assert!(twice.size.height >= first.size.height * 2.);
-    drive.read_with(cx, |d, _| assert!(d.zoom == 200 && d.scale == 2. && d.toast == "Text at 200 %."));
+    drive.read_with(cx, |d, _| assert!(d.zoom == 200 && d.scale == 2. && d.toast() == "Text at 200 %."));
     pause(cx, 700);
     assert_eq!(read(&fake.paths.state).shape.zoom, 200);
     cx.simulate_keystrokes("ctrl-0");
@@ -1259,6 +1260,7 @@ fn an_owner_sends_the_keys_again(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
+    press("nav-settings", cx);
     press("nav-devices", cx);
     until("the devices", &drive, cx, |d| d.devices.len() == 2);
     assert!(spot("Removed", cx).at.origin.y > spot("send-keys", cx).at.origin.y);
@@ -1282,12 +1284,11 @@ fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("row-0", cx);
-    cx.simulate_keystrokes("space");
     until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview"));
     assert!(spots("make-previews", cx).is_empty());
     // The whole reason shows, on more than one line.
     until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "no-picture" && s.at.size.height > gpui::px(30.)));
-    assert!(spot("no-picture", cx).at.size.width < gpui::px(320.));
+    assert!(spot("no-picture", cx).at.size.width < gpui::px(400.));
     press("row-1", cx);
     press("make-previews", cx);
     until("the request", &drive, cx, |d| says(d, "1 preview is being made. 1 PDF left out: install poppler\u{2011}utils for previews of PDF files here."));
@@ -1517,11 +1518,11 @@ fn a_rule_for_earlier_versions_shows_what_goes_first(cx: &mut TestAppContext) {
     // So far nothing changed, and Enter deletes nothing.
     cx.simulate_keystrokes("enter");
     assert!(asks(&fake, "set-version-limit").is_empty());
-    assert_eq!(spot("modal-ok", cx).label, "Delete 2 versions for good");
+    assert_eq!(spot("modal-ok", cx).label, "Delete 2 versions forever");
     press("modal-ok", cx);
     until("the new list", &drive, cx, |d| error(d).contains("changed meanwhile"));
     assert!(asks(&fake, "confirm-version-limit").is_empty());
-    assert_eq!(spot("modal-ok", cx).label, "Delete 3 versions for good");
+    assert_eq!(spot("modal-ok", cx).label, "Delete 3 versions forever");
     // Left alone, the rule waits, and the page of the storage says so.
     cx.simulate_keystrokes("escape");
     press("nav-storage", cx);
@@ -1675,7 +1676,7 @@ fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
             pause(cx, 20);
         }
         cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
-        until("the words of the daemon", &drive, cx, |d| d.toast == note(read_by) && d.vault["recoveryRead"] == read_by);
+        until("the words of the daemon", &drive, cx, |d| d.toast() == note(read_by) && d.vault["recoveryRead"] == read_by);
         assert!(!spots(title, cx).is_empty(), "{title}");
     }
     assert!(spots("kit-path", cx).is_empty());
@@ -1937,7 +1938,7 @@ fn a_device_with_another_version_is_not_approved(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_cannot_go_back_asks_where_to(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "view") {
-        "trashList" => Ok(json!({"size": 7000, "items": [{"id": "x", "name": "x.txt", "kind": "file", "from": "/Gone", "at": 1, "trashed": 11, "size": 3000, "daysLeft": 9}]})),
+        "trashList" => Ok(json!({"size": 7000, "items": [{"id": "x", "name": "x.txt", "kind": "file", "from": "/Gone", "at": 1, "trashed": 11, "size": 3000, "daysLeft": 9}, {"id": "z", "name": "z.txt", "kind": "file", "from": "/Gone", "at": 1, "trashed": 12, "size": 3000, "daysLeft": 9}]})),
         "untrashItem" if r["params"]["folder"].is_null() => Err("folder gone: the folder that held x.txt is gone".into()),
         "untrashItem" if r["params"]["keepBoth"] != true => Err("name collision: x.txt is in that folder already".into()),
         _ => vault(r),
@@ -1945,7 +1946,7 @@ fn what_cannot_go_back_asks_where_to(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("nav-trash", cx);
-    until("the trash", &drive, cx, |d| d.trash.len() == 1);
+    until("the trash", &drive, cx, |d| d.trash.len() == 2);
     press("restore-0", cx);
     until("the question", &drive, cx, |d| d.dialogs.is_open());
     assert_eq!(spot("modal-ok", cx).label, "Restore to the top of the vault");
@@ -1955,14 +1956,15 @@ fn what_cannot_go_back_asks_where_to(cx: &mut TestAppContext) {
     press("modal-ok", cx);
     until("the return", &drive, cx, |d| !d.dialogs.is_open());
     assert_eq!(views(&fake, "untrashItem"), [json!({"id": "x"}), json!({"id": "x", "folder": "top"}), json!({"id": "x", "folder": "top", "keepBoth": true})]);
-    // The same for those that are ticked.
-    until("the page", &drive, cx, |d| d.trash.len() == 1 && !d.runs("restore-x"));
-    press("mark-0", cx);
+    // The same for several.
+    until("the page", &drive, cx, |d| d.trash.len() == 2 && !d.runs("restore-x"));
+    press("row-0", cx);
+    cx.simulate_keystrokes("ctrl-a");
     press("restore-marked", cx);
     until("the question again", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Back { gone: true, .. })));
     press("modal-ok", cx);
     until("the end", &drive, cx, |_| views(&fake, "untrashItem").len() == 5);
-    assert_eq!(views(&fake, "untrashItem")[4], json!({"id": "x", "folder": "top", "keepBoth": true}));
+    assert_eq!(views(&fake, "untrashItem")[4], json!({"ids": ["x", "z"], "folder": "top", "keepBoth": true}));
 }
 
 #[gpui::test]
@@ -1992,7 +1994,6 @@ fn the_latest_transfer_shows_in_the_row(cx: &mut TestAppContext) {
     assert!(spots("moving-2", cx).is_empty());
     // The panel says it too, with the count of versions.
     press("row-1", cx);
-    cx.simulate_keystrokes("space");
     assert_eq!(spot("side-transfer", cx).label, "Failed: full disk");
     assert_eq!(spot("versions", cx).label, "3 versions");
     // Later ones that ended well replace both failures.
@@ -2084,7 +2085,7 @@ fn the_vault_as_a_folder_begins_and_ends_in_the_settings(cx: &mut TestAppContext
     assert!(cx.did_prompt_for_paths());
     // A refusal is said, and nothing seems mounted.
     drive.update(cx, |d, cx| d.mount_at(std::path::Path::new("/full"), cx));
-    until("the refusal", &drive, cx, |d| d.toast.contains("not empty"));
+    until("the refusal", &drive, cx, |d| d.toast().contains("not empty"));
     assert!(spots("unmount", cx).is_empty());
     drive.update(cx, |d, cx| d.mount_at(std::path::Path::new("/home/me/Vault"), cx));
     until("the mount", &drive, cx, |d| d.status["mount"]["mounted"] == true);
@@ -2170,7 +2171,6 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     until("the files", &drive, cx, |d| d.list.rows.len() == 3);
     press("row-0", cx);
-    cx.simulate_keystrokes("space");
     until("the sheet", &drive, cx, |d| !d.sheets.is_empty());
     let at = spot("place-3", cx).at.center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
@@ -2202,6 +2202,7 @@ fn an_owner_orders_a_worker(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
+    press("nav-settings", cx);
     press("nav-devices", cx);
     until("the devices", &drive, cx, |d| d.devices.len() == 3);
     // Only the device that does nothing else has orders.

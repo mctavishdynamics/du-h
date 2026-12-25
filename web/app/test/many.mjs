@@ -43,7 +43,7 @@ await steps("many", {}, async (p) => {
   await press(p, "Change it");
   await gone(p, "Present passphrase");
   await home(p);
-  await until("all small files", () => p.evaluate(() => document.querySelector('[role="option"]')?.getAttribute("aria-setsize") === "100" && !document.querySelector(".tray")), 90000);
+  await until("all small files", () => p.evaluate(() => document.querySelector('.content [role="option"]')?.getAttribute("aria-setsize") === "100" && !document.querySelector(".tray")), 90000);
   const load = await p.evaluate(() => {
     const at = window.asked.filter((x) => x.op === "folder").map((x) => x.at);
     let most = 0;

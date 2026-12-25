@@ -176,7 +176,9 @@ impl Drive {
                 let place = b.folder.file_name().map_or_else(|| b.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
                 let what = if b.done == 1 { b.first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() + " is" } else { format!("{} files are", b.done) };
                 self.say(format!("{what} in {place}."), cx);
-                self.toast_shows = Some(b.first.clone());
+                if let Some(last) = self.toasts.last_mut() {
+                    last.shows = Some(b.first.clone());
+                }
             }
             false
         });
@@ -385,7 +387,7 @@ impl Drive {
         if any(is_ended) {
             actions.push(all("clear-finished", "Clear finished", "forget-jobs", cx));
         }
-        actions.push(button(t, "limits", if self.slim() { "Limits" } else { "Speed limits" }, Kind::Quiet, true, cx.listener(|this, _, _, cx| this.ask_limits(cx))).into_any_element());
+        actions.push(button(t, "limits", if self.slim() { "Limits" } else { "Speed limits" }, Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_limits(cx))).into_any_element());
         if self.jobs.is_empty() {
             let body = vec![empty(t, "No transfers", "Drop files into a folder to upload them. What moves shows here, with the reason when it stops.").into_any_element()];
             return self.page(t, "Transfers", actions, body, cx);
@@ -413,21 +415,21 @@ impl Drive {
                     },
                     None => div().into_any_element(),
                 };
-                div().px(em(16.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
+                div().px(em(12.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
             })
         });
         div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
-            .child(self.page_bar(t, "Transfers", actions, cx))
+            .child(self.page_bar(t, "Transfers", actions))
             .child(div().id("transfer-list").on_hover(cx.listener(|this, on: &bool, _, cx| {
                 this.transfers_pointed = *on;
                 cx.notify();
-            })).flex_1().min_h(em(0.)).pt(em(20.)).child(list.size_full()))
-            .when(live, |d| d.child(div().flex_none().px(em(16.)).py(em(8.)).text_color(t.text_2).text_size(em(12.)).child("Transfers go on when you close this window.")))
+            })).flex_1().min_h(em(0.)).pt(em(12.)).child(list.size_full()))
+            .when(live, |d| d.child(div().flex_none().px(em(12.)).py(em(8.)).text_color(t.dim).text_size(em(12.)).child("Transfers go on when you close this window.")))
             .into_any_element()
     }
 
     /// Asks which finished uploads the vault still has: a mark never speaks
-    /// for a version that was deleted for good since.
+    /// for a version that was deleted forever since.
     pub(super) fn load_held(&mut self, cx: &mut Context<Self>) {
         let versions = finished_uploads(&self.jobs);
         if versions.is_empty() {
@@ -470,7 +472,7 @@ impl Drive {
         let s = text(j, "state").to_string();
         let (size, done) = (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0));
         let part = if s == "complete" { 1. } else if size > 0 { (done as f32 / size as f32).min(1.) } else { 0. };
-        let color = match s.as_str() { "failed" => t.failure, "blocked" | "waitingForNetwork" => t.pending, _ => t.text_2 };
+        let color = match s.as_str() { "failed" => Some(t.failure), "blocked" | "waitingForNetwork" => Some(t.pending), _ => None };
         let word = state_word(j);
         let reason = text(j, "reason");
         let mut note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
@@ -509,20 +511,20 @@ impl Drive {
         // One line for what ended, but for a name that has to be read.
         let short = g == 2 && beside.is_none();
         let marks = self.job_marks(j);
-        let said = marks.iter().map(|f| format!("{}: {}", f.name, f.mark.word())).collect::<Vec<_>>().join(", ");
+        let spoken = marks.iter().map(|f| format!("{}: {}", f.name, f.mark.word())).collect::<Vec<_>>().join(", ");
         line(t)
             .when(short, |d| d.min_h(em(36.)).py(em(3.)))
-            .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
+            .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.dim } else { t.text }))
             .child(if short {
                 div().flex_1().min_w(em(0.)).flex().items_center().gap(em(10.))
                     .child(div().min_w(em(60.)).flex_shrink(1.).truncate().child(name.clone()))
-                    .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).text_color(color).child(note))
+                    .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).child(said(t, color, note)))
             } else {
-                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(map::spot(div().id(("note", n)), ("note", n), note.clone()).role(Role::Label).aria_label(note.clone()).text_size(em(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(map::spot(div().id(("note", n)), ("note", n), note.clone()).role(Role::Label).aria_label(note.clone()).text_size(em(12.)).child(said(t, color, note)))
             })
-            .when(!marks.is_empty(), |d| d.child(map::spot(div().id(("marks", n)), ("marks", n), said.clone()).role(Role::Label).aria_label(said).flex_none().child(ui::strip(t, &marks, false))))
-            .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
-            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
+            .when(!marks.is_empty(), |d| d.child(map::spot(div().id(("marks", n)), ("marks", n), spoken.clone()).role(Role::Label).aria_label(spoken).flex_none().child(ui::strip(t, &marks, false))))
+            .when(g == 1 && !slim, |d| d.child(ui::meter(t, part, None).w(em(150.)).flex_none()))
+            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.dim).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
             .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))
                 .when(open && s != "blocked" && self.jobs.len() > 1, |d| {
                     let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);

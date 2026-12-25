@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::*;
 
 pub(super) struct Dragged {
-    pub ids: Vec<String>,
+    pub items: Vec<(String, String)>,
     /// The folder that holds all of them, if one does.
     pub from: Option<String>,
     label: SharedString,
@@ -15,16 +15,16 @@ pub(super) struct Dragged {
 struct Carried(SharedString);
 
 impl Render for Carried {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window.appearance());
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::now();
         div().pl(em(12.)).pt(em(8.)).child(
-            div().max_w(em(260.)).px(em(10.)).py(em(5.)).rounded(em(6.)).border_1().border_color(t.accent).bg(t.surface).shadow_md()
+            div().max_w(em(260.)).px(em(12.)).py(em(4.)).rounded(em(4.)).border_1().border_color(t.edge).bg(t.float()).shadow(theme::floats())
                 .font_family("Inter").text_size(em(13.)).text_color(t.text).truncate().child(self.0.clone()),
         )
     }
 }
 
-/// How long the pointer rests on a folded folder until it opens.
+/// How long the pointer rests on a folder until it opens.
 const REST: Duration = Duration::from_millis(700);
 
 impl Drive {
@@ -33,7 +33,7 @@ impl Drive {
         let items = if self.list.selected.contains(text(e, "id")) { self.list.picked() } else { vec![e.clone()] };
         Dragged {
             from: self.list.parent_of(&items),
-            ids: items.iter().map(|e| text(e, "id").to_string()).collect(),
+            items: items.iter().map(|e| (text(e, "id").to_string(), text(e, "name").to_string())).collect(),
             label: if items.len() == 1 { text(e, "name").to_string() } else { ui::plural(items.len(), "item") }.into(),
         }
     }
@@ -56,43 +56,44 @@ impl Drive {
         above.push(id.to_string());
         let (to, into) = (id.to_string(), id.to_string());
         d.can_drop(move |what, _, _| match what.downcast_ref::<Rc<Dragged>>() {
-            Some(x) => x.from.as_deref() != above.last().map(String::as_str) && !x.ids.iter().any(|i| above.contains(i)),
+            Some(x) => x.from.as_deref() != above.last().map(String::as_str) && !x.items.iter().any(|i| above.contains(&i.0)),
             None => what.is::<ExternalPaths>(),
         })
-        .drag_over::<Rc<Dragged>>(move |s, _, _, _| s.bg(t.selected()).border_color(t.accent))
-        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.selected()).border_color(t.accent))
+        .drag_over::<Rc<Dragged>>(move |s, _, _, _| ui::ring(s.bg(t.hover), t.text))
+        .drag_over::<ExternalPaths>(move |s, _, _, _| ui::ring(s.bg(t.hover), t.text))
         .on_drop(cx.listener(move |this, x: &Rc<Dragged>, _, cx| {
-            this.move_to(x.ids.clone(), x.from.clone(), to.clone(), cx);
+            this.move_to(x.items.clone(), x.from.clone(), to.clone(), cx);
         }))
         .on_drop(cx.listener(move |this, x: &ExternalPaths, _, cx| this.upload(x.0.to_vec(), into.clone(), cx)))
     }
 
-    /// A folded folder of the tree opens when the pointer rests on it.
-    pub(super) fn unfolds(&self, d: gpui::Stateful<gpui::Div>, id: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        d.on_drag_move(cx.listener(move |this, e: &gpui::DragMoveEvent<Rc<Dragged>>, _, cx| {
-            let here = e.bounds.contains(&e.event.position);
-            let was = this.hovered.as_ref().is_some_and(|h| h.0 == id);
-            if here == was {
-                return;
-            }
-            if !here {
-                this.hovered = None;
-                return;
-            }
-            let at = Instant::now();
-            this.hovered = Some((id.clone(), at));
-            let id = id.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(REST).await;
-                this.update(cx, |this, cx| {
-                    if cx.has_active_drag() && this.hovered == Some((id.clone(), at)) {
-                        this.unfolded.insert(id);
-                        cx.notify();
-                    }
-                })
-                .ok();
+    /// A folder opens when the pointer rests on it with items or files.
+    pub(super) fn opens_under(&self, d: gpui::Stateful<gpui::Div>, id: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let of = id.clone();
+        d.on_drag_move(cx.listener(move |this, e: &gpui::DragMoveEvent<Rc<Dragged>>, w, cx| this.hovers(&id, e.bounds.contains(&e.event.position), w, cx)))
+            .on_drag_move(cx.listener(move |this, e: &gpui::DragMoveEvent<ExternalPaths>, w, cx| this.hovers(&of, e.bounds.contains(&e.event.position), w, cx)))
+    }
+
+    fn hovers(&mut self, id: &str, here: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.hovered.as_ref().is_some_and(|h| h.0 == id);
+        if here == was {
+            return;
+        }
+        if !here {
+            self.hovered = None;
+            return;
+        }
+        let (id, at) = (id.to_string(), Instant::now());
+        self.hovered = Some((id.clone(), at));
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            this.update_in(cx, |this, window, cx| {
+                if cx.has_active_drag() && this.hovered == Some((id.clone(), at)) && this.list.folder != id {
+                    this.open_folder(&id, window, cx);
+                }
             })
-            .detach();
-        }))
+            .ok();
+        })
+        .detach();
     }
 }

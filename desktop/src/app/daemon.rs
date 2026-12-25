@@ -119,6 +119,7 @@ impl Drive {
                         return every;
                     }
                     this.absorb(status, jobs, window, cx);
+                    this.show_shares();
                     this.drop_lost_share(cx);
                     if matches!(this.phase, Phase::NoVault | Phase::Locked | Phase::Open) {
                         this.follow_old(cx);
@@ -151,7 +152,7 @@ impl Drive {
                     if this.view == View::Files && this.list.found.as_ref().is_some_and(super::files::index_moves) {
                         this.search_again(cx);
                     }
-                    if this.view.lists() && this.pictures.is_due(Instant::now()) {
+                    if this.view.browses() && this.pictures.is_due(Instant::now()) {
                         cx.notify();
                     }
                     // "5 min ago" is another time after a minute.
@@ -350,10 +351,21 @@ impl Drive {
         self.history = Value::Null;
         self.history_failed.clear();
         self.running.clear();
-        self.drawer = false;
         self.hovered = None;
+        self.shelves.clear();
+        self.shelving.clear();
+        self.scrolls.clear();
+        self.marks.clear();
+        self.shown_way.clear();
+        self.steps.clear();
+        self.naming = None;
+        self.peek = None;
+        self.full = false;
+        self.enlarged = false;
+        self.from_tiles = false;
+        self.selecting = false;
+        self.clicked.clear();
         self.trash.clear();
-        self.trash_marked.clear();
         self.devices.clear();
         self.people.clear();
         self.pairings.clear();
@@ -363,11 +375,10 @@ impl Drive {
         self.plans = Value::Null;
         self.unread = None;
         self.pictures.forget();
-        self.unfolded.clear();
         self.menu = None;
         self.dialogs.forget();
-        self.close_toast();
-        self.last_undo = None;
+        self.toasts.clear();
+        self.toast_held = false;
         self.searching = false;
         self.search_failed.clear();
         self.setup_error.clear();
@@ -433,6 +444,7 @@ impl Drive {
             }
         });
         self.load_folder(cx);
+        self.load_shelves(true, cx);
         self.read(Reading::Folders, view("folders"), cx, |this, r, _| {
             if let Some(f) = r.ok().and_then(|v| v["folders"].as_array().cloned()) {
                 this.folders = Folders::new(f);
@@ -466,6 +478,14 @@ impl Drive {
                 this.was_read(View::Trash, &r);
                 this.trash_size = r.as_ref().ok().and_then(|v| v["size"].as_u64()).unwrap_or(0);
                 this.trash = r.ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
+                if this.view == View::Trash {
+                    this.list.matches(json!({"entries": this.trash}));
+                    // One is always selected, so that its actions show.
+                    if this.list.selected.is_empty() || this.list.picked().is_empty() {
+                        this.list.selected.clear();
+                        this.list.select(this.list.cursor, false, false);
+                    }
+                }
             }),
             View::Devices => {
                 self.read(Reading::Devices, json!({"op": "devices"}), cx, |this, r, _| {
@@ -489,6 +509,7 @@ impl Drive {
                 })
             }
             View::Transfers => self.load_held(cx),
+            View::Shared => self.show_shares(),
             View::Settings => {
                 self.load_recovery(cx);
                 self.load_deployment(cx);
@@ -561,10 +582,14 @@ impl Drive {
         if r.is_ok() && self.list.folder == id {
             self.place = None;
         }
+        if let Ok(v) = &r {
+            self.shelves.insert(text(v, "id").into(), v.clone());
+        }
         self.list.read(id, r.map_err(|e| ui::sentence(&e)));
+        self.load_shelves(false, cx);
         self.want_all(cx);
         // Matches are of the vault as it was; look again.
-        if self.view != View::Recent && self.list.found.is_some() {
+        if self.view == View::Files && self.list.found.is_some() {
             self.run_search(cx);
         }
     }
@@ -577,6 +602,9 @@ impl Drive {
 
     /// Back, or Forward again.
     pub(super) fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.phase == Phase::Open && self.full {
+            return self.close_full(cx);
+        }
         if self.phase != Phase::Open || self.covered() {
             return;
         }
@@ -587,9 +615,13 @@ impl Drive {
             self.refocus = true;
             return self.show_page(to.view, cx);
         }
-        self.show_folder(&to.folder, window, cx);
-        self.list.wanted = to.row;
+        self.show_folder(&to.folder, Some(window), cx);
+        if let Some(row) = &to.row {
+            self.list.show(row);
+        }
         if !to.query.is_empty() {
+            // The match that was opened is selected again once they are there.
+            self.found_again = to.row.map(|row| (to.query.clone(), row));
             self.fields.search.update(cx, |f, cx| f.set(&to.query, None, cx));
         }
     }
@@ -597,23 +629,44 @@ impl Drive {
     pub(super) fn open_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let to = Place { view: View::Files, folder: id.into(), query: String::new(), row: None };
         self.trail.leave(self.here(cx), &to);
-        self.show_folder(id, window, cx);
+        self.show_folder(id, Some(window), cx);
     }
 
-    fn show_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Notes where the keyboard is in the folder that is left.
+    fn mark_row(&mut self) {
+        if self.view == View::Files && self.list.found.is_none() && let Some(e) = self.list.rows.get(self.list.cursor) {
+            self.marks.insert(self.list.folder.clone(), text(e, "id").into());
+        }
+    }
+
+    pub(super) fn show_folder(&mut self, id: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.mark_row();
         self.view = View::Files;
-        self.drawer = false;
         self.place = None;
+        self.naming = None;
+        self.from_tiles = false;
+        self.selecting = false;
+        self.enlarged = false;
         self.list.open(id);
+        self.list.resume = self.marks.get(id).cloned();
         self.opened = Instant::now();
-        self.scroll = UniformListScrollHandle::new();
+        self.scroll = self.scrolls.entry(id.into()).or_default().clone();
+        self.tile_scroll = UniformListScrollHandle::new();
+        self.to_end = true;
+        // What was read of it before shows until it is read again.
+        if let Some(known) = self.shelves.get(id).cloned() {
+            self.list.read(id, Ok(known));
+        }
         self.fields.search.update(cx, |f, cx| {
             if !f.text().is_empty() {
                 f.set("", None, cx)
             }
         });
         self.load_folder(cx);
-        window.focus(&self.list_focus.clone(), cx);
+        match window {
+            Some(window) => window.focus(&self.list_focus.clone(), cx),
+            None => self.refocus = true,
+        }
         // Then the skeleton shows, if there is still no answer.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SKELETON).await;
@@ -630,16 +683,22 @@ impl Drive {
     }
 
     fn show_page(&mut self, view: View, cx: &mut Context<Self>) {
+        self.mark_row();
         self.view = view;
         self.old.open = false;
-        self.drawer = false;
-        self.trash_marked.clear();
-        self.trash_shown = trash::SHOWN;
-        if view == View::Recent {
+        self.naming = None;
+        self.peek = None;
+        self.from_tiles = false;
+        self.selecting = false;
+        self.enlarged = false;
+        if matches!(view, View::Recent | View::Trash | View::Shared) {
             self.fields.search.update(cx, |f, cx| f.clear(cx));
             self.search_failed.clear();
+            self.list.selected.clear();
+            self.list.cursor = 0;
             self.list.matches(json!({"entries": [], "reading": true}));
             self.scroll = UniformListScrollHandle::new();
+            self.tile_scroll = UniformListScrollHandle::new();
             self.refocus = true;
         } else if self.fields.search.read(cx).text().trim().is_empty() {
             self.list.leave_search();
@@ -659,7 +718,12 @@ impl Drive {
         if q.trim().is_empty() {
             return self.run_search(cx);
         }
+        if self.view != View::Files {
+            // The words stay; what another place listed goes.
+            self.list.leave_search();
+        }
         self.view = View::Files;
+        self.from_tiles = false;
         self.searching = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
@@ -697,6 +761,9 @@ impl Drive {
                 Ok(v) => {
                     this.search_failed.clear();
                     this.list.matches(v);
+                    if let Some((_, row)) = this.found_again.take().filter(|x| x.0 == q) {
+                        this.list.show(&row);
+                    }
                     this.want_all(cx);
                 }
                 Err(e) => this.search_failed = ui::sentence(&e),
@@ -726,68 +793,6 @@ impl Drive {
     /// The open folder is one below the top, so that a search can stay in it.
     pub(super) fn may_narrow(&self) -> bool {
         !self.list.folder.is_empty() && self.list.folder != text(&self.vault, "root")
-    }
-
-    pub(super) fn say(&mut self, what: impl Into<String>, cx: &mut Context<Self>) {
-        self.say_undo(what.into(), None, cx)
-    }
-
-    /// A failure stays on screen until it is closed.
-    pub(super) fn fail(&mut self, why: &str, cx: &mut Context<Self>) {
-        self.say_undo(ui::sentence(why), None, cx);
-        self.toast_failed = true;
-    }
-
-    /// Says what happened, for longer when it can be taken back, and as long
-    /// as the pointer is on it.
-    pub(super) fn say_undo(&mut self, what: String, undo: Option<Value>, cx: &mut Context<Self>) {
-        let time = Duration::from_secs(if undo.is_some() { 12 } else { 6 });
-        self.toast = what;
-        self.toast_failed = false;
-        self.undo = undo;
-        self.toast_shows = None;
-        self.toast_count += 1;
-        let mine = self.toast_count;
-        cx.spawn(async move |this, cx| {
-            let mut time = time;
-            loop {
-                cx.background_executor().timer(time).await;
-                let over = this.update(cx, |this, cx| {
-                    let mine = this.toast_count == mine && !this.toast_failed;
-                    if mine && this.toast_held {
-                        return false;
-                    }
-                    if mine {
-                        this.close_toast();
-                        cx.notify();
-                    }
-                    true
-                });
-                if over.unwrap_or(true) {
-                    return;
-                }
-                time = Duration::from_secs(2);
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn close_toast(&mut self) {
-        self.toast.clear();
-        self.undo = None;
-        self.toast_shows = None;
-        self.toast_failed = false;
-        self.toast_held = false;
-    }
-
-    /// Takes the last change of the files back, from its message or with
-    /// Ctrl+Z, until there is another change.
-    pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
-        if let Some(undo) = self.last_undo.take() {
-            self.close_toast();
-            self.change("undo", undo, "The last change is taken back.", cx);
-        }
     }
 
     /// One change from a page or a message; a failure is said and a success

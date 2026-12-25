@@ -490,7 +490,7 @@ fn read_old(r: &Request, passphrase: Option<SecretString>) -> Result<(Old, Value
 /// The operations that commit a group, and those of it that cannot go in any
 /// more, each with the reason.
 fn plan_group(w: &Work, s: &Session, group: &[&Ready]) -> (Vec<Operation>, Vec<(usize, String)>) {
-    const GONE: &str = "it was deleted for good in the new vault while the import ran";
+    const GONE: &str = "it was deleted forever in the new vault while the import ran";
     let mut taken = Taken::new(s, &w.record);
     let (mut ops, mut out) = (Vec::new(), Vec::new());
     for (i, r) in group.iter().enumerate() {

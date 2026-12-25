@@ -5,12 +5,12 @@
 
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { choose, drop, files, go, home, make, newVault, pdf, pick, press, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
+import { choose, drop, files, go, home, make, newVault, pdf, pick, press, relay, row, shot, sleep, step, steps, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
-const count = (p) => p.evaluate(() => Number(document.querySelector('[role="option"]')?.getAttribute("aria-setsize") ?? 0));
-const names = (p) => p.$$eval('[role="option"]', (l) => l.map((e) => [Number(e.getAttribute("aria-posinset")), /\. (?:Folder )?([^,]+)/.exec(e.getAttribute("aria-label"))[1]]).sort((a, b) => a[0] - b[0]).map((x) => x[1]));
+const count = (p) => p.evaluate(() => Number(document.querySelector('.content [role="option"]')?.getAttribute("aria-setsize") ?? 0));
+const names = (p) => p.$$eval('.content [role="option"]', (l) => l.map((e) => [Number(e.getAttribute("aria-posinset")), /\. (?:Folder )?([^,]+)/.exec(e.getAttribute("aria-label"))[1]]).sort((a, b) => a[0] - b[0]).map((x) => x[1]));
 
 await steps("still", {}, async (p) => {
   await newVault(p);
@@ -29,6 +29,8 @@ await steps("still", {}, async (p) => {
   const place = () => p.$eval(".content", (c) => c.scrollHeight);
   const high = await place();
   const aim = await row(p, "m-11.txt");
+  await aim.evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await sleep(200);
   const box = await aim.boundingBox();
   await p.mouse.move(box.x + 60, box.y + box.height / 2);
   // Every frame says what is under the pointer from here on.
@@ -45,16 +47,17 @@ await steps("still", {}, async (p) => {
   await shot(p, "s1-pointer-over-the-list");
   await p.mouse.down();
   await p.mouse.up();
-  const chosen = await p.$$eval('[role="option"][aria-selected="true"]', (l) => l.map((e) => e.getAttribute("aria-label")));
+  const chosen = await p.$$eval('.content [role="option"][aria-selected="true"]', (l) => l.map((e) => e.getAttribute("aria-label")));
   const under = await p.evaluate(() => (cancelAnimationFrame(window.watch), [...window.under]));
   if (under.length !== 1 || chosen.length !== 1 || !chosen[0].includes("m-11.txt")) throw new Error(`under the pointer: ${under}; chosen: ${chosen}`);
   // Each file is there once, and none of them left a gap.
-  const [left, now, one] = [(await p.$$(".arriving")).length, await place(), (await (await p.$('[role="option"]')).boundingBox()).height];
+  const [left, now, one] = [(await p.$$(".arriving")).length, await place(), (await (await p.$('.content [role="option"]')).boundingBox()).height];
   if (left || now > high + 7 * one + 1) throw new Error(`the uploads left ${left} rows; ${high} px became ${now} px, ${one} px a row`);
   step(`20 uploads ended and the row under the pointer stayed: ${under}`);
 
   // The pointer leaves, and everything is in its order.
   await p.mouse.move(5, 5);
+  await p.$eval(".content", (e) => (e.scrollTop = 0));
   await until("the order", async () => !(await p.$(".arriving")) && (await names(p))[0] === "a-11.txt");
   const all = await names(p);
   if (all.join() !== [...all].sort().join()) throw new Error(`the order after it: ${all}`);
@@ -91,8 +94,7 @@ await steps("still", {}, async (p) => {
   await choose(p, ["film.webm", "leaf.pdf"]);
   let n = 0;
   const open = async (name, what, start) => {
-    // The second click opens the preview the first time.
-    await pick(p, name, n ? undefined : { count: 2 });
+    await pick(p, name);
     if (start) await press(p, start);
     await p.waitForSelector(`.panel ${what}`);
     await p.$eval(`.panel ${what}`, (e) => (e.same = true));

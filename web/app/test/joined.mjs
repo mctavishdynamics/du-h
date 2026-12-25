@@ -3,33 +3,23 @@
 //
 //   node test/joined.mjs <page url> <work folder>
 
-import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, make, menu, newFolder, newVault, PASS, pick, press, problems, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { askToJoin, browser, button, call, choose, field, go, gone, home, kept, look, make, newFolder, newVault, PASS, press, problems, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
-const LINE = "Only this browser can add or remove devices, and a browser can lose its keys.";
 
 await steps("joined", {}, async (p) => {
   await newVault(p, "Laptop");
-  // One owner device: a quiet line, which can be put away here.
-  await see(p, LINE);
+  // The kit comes first at the foot; Settings and Devices name the one owner.
+  await button(p, "Recovery kit not tested");
   await shot(p, "j1-one-owner");
-  await go(p, "Transfers");
-  if (await text(p, LINE)) throw new Error("the line is on every page");
-  await home(p);
-  await press(p, "Put this line away");
-  await gone(p, LINE);
-  await p.goto(url);
-  await unlock(p);
-  await see(p, "This folder is empty");
-  if (await text(p, LINE)) throw new Error("the line came back");
   await go(p, "Settings");
   await see(p, "Only this browser has full access");
   await shot(p, "j2-settings");
   await press(p, "Open Devices");
   await see(p, "Only this browser has full access");
-  step("a vault with one owner device says so in Settings and Devices, and in one line that can be put away");
+  step("a vault with one owner device says so in Settings and Devices");
 
   const other = await browser("desk");
   try {
@@ -110,9 +100,9 @@ await steps("joined", {}, async (p) => {
     await see(q, "Complete");
     holds = false;
     await see(p, "Another device changed report.txt too. Yours is beside it as report (conflict from Laptop ");
-    const mark = '[role="option"][aria-label*="conflict: another device changed the same file"]';
+    const mark = '.content [role="option"][aria-label*="conflict: another device changed the same file"]';
     await p.waitForSelector(`${mark} .mark.conflict`, { visible: true });
-    if ((await p.$$('[role="option"]')).length !== 2 || (await p.$$(".mark.conflict")).length !== 1) throw new Error("not one file and one conflict");
+    if ((await p.$$('.content [role="option"]')).length !== 2 || (await p.$$(".content .mark.conflict")).length !== 1) throw new Error("not one file and one conflict");
     await shot(p, "j7-conflict");
     await go(p, "Transfers");
     await see(p, "Complete: Another device changed this file too. Yours is beside it as report (conflict from Laptop ");
@@ -125,21 +115,20 @@ await steps("joined", {}, async (p) => {
     await p.waitForSelector(mark, { visible: true });
     await shot(p, "j10-conflict-phone");
     await p.setViewport({ width: 1280, height: 800 });
-    await press(p, "Show as grid");
-    await p.waitForSelector(`${mark} .mark.conflict`, { visible: true });
+    await p.waitForSelector(`${mark.replace(".content", ".spread")}.tile .mark.conflict`, { visible: true });
     await shot(p, "j11-conflict-grid");
     await press(p, "Show as list");
+    await p.waitForSelector(`${mark.replace(".content", ".spread")}.item .mark.conflict`, { visible: true });
+    await press(p, "Show as grid");
     // The other device marks it as well, until it is renamed.
     await home(q);
     await look(q);
     await q.waitForSelector(`${mark} .mark.conflict`, { visible: true });
-    await (await p.$(mark)).click({ count: 2 });
+    await (await p.$(mark)).click();
     await see(p, "Two devices changed this file at the same time");
     await shot(p, "j12-conflict-panel");
-    await press(p, "Close the preview");
-    await menu(p, "Actions", "Rename");
-    await field(p, "Name", "report of the laptop.txt");
     await press(p, "Rename");
+    await call(p, "report of the laptop.txt");
     await row(p, "report of the laptop.txt");
     await until("the mark goes", async () => !(await p.$(".mark.conflict")));
     await look(q);
@@ -182,8 +171,7 @@ await steps("joined", {}, async (p) => {
       return n;
     });
     if (records || (await kept(q)).records || (await q.evaluate(() => caches.keys())).includes("sealed-previews")) throw new Error("the removed browser kept something");
-    await home(p);
-    await see(p, LINE);
+    await see(p, "Only this browser has full access");
     problems.length = 0; // The refused requests of the removed browser.
     step("a removed browser deleted its keys and what it kept, and the line about one owner is back");
   } finally {

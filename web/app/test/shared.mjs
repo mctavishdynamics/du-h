@@ -34,6 +34,7 @@ await steps("shared-owner", {}, async (p) => {
   await row(p, "own.txt");
 
   step("a shared folder needs the passphrase once, and the right one");
+  await go(p, "Shared");
   await press(p, "New shared folder");
   await field(p, "Name of the folder", "Summer trip");
   await field(p, "Unlock passphrase of this browser", "not the passphrase");
@@ -50,11 +51,13 @@ await steps("shared-owner", {}, async (p) => {
   await go(f, "People");
   await see(f, "It is in your own vault, in Recovery keys of shared folders");
   await press(f, "Back to My files");
-  await pick(p, "Folder Recovery keys of shared folders", { count: 2 });
+  await home(p);
+  await pick(p, "Folder Recovery keys of shared folders");
   await row(p, "Summer trip (");
   await home(p);
 
   step("an invitation, and a second person with another account");
+  await go(p, "Shared");
   await press(p, "Shared folder Summer trip");
   f = await folder(p);
   await press(f, "Invite a person");
@@ -132,6 +135,7 @@ await steps("shared-owner", {}, async (p) => {
   await see(p, "Unlock passphrase");
   check(!(await p.$("iframe.folder")), "a frame outlived the lock");
   await unlock(p);
+  await go(p, "Shared");
   await press(p, "Shared folder Summer trip");
   f = await folder(p);
   await row(f, "own.txt");
@@ -152,12 +156,13 @@ await steps("shared-owner", {}, async (p) => {
   await see(p, "Trip is in Summer trip now");
   await go(p, "Trash");
   await see(p, "Trip");
+  await go(p, "Shared");
   await press(p, "Shared folder Summer trip");
   f = await folder(p);
   await home(f);
-  await pick(f, "Folder Trip", { count: 2 });
+  await pick(f, "Folder Trip");
   await row(f, names[11]);
-  const there = await f.evaluate(() => [...document.querySelectorAll('[role="option"]')].map((e) => /day-\d\d.*?\.txt/.exec(e.getAttribute("aria-label"))?.[0]));
+  const there = await f.evaluate(() => [...document.querySelectorAll('.content [role="option"]')].map((e) => /day-\d\d.*?\.txt/.exec(e.getAttribute("aria-label"))?.[0]));
   check(there.join() === names.join(), `the folder holds ${there}`);
 
   step("a new recovery key goes into the own vault, beside the earlier one");
@@ -166,11 +171,12 @@ await steps("shared-owner", {}, async (p) => {
   await f.waitForFunction(() => document.body.innerText.includes("The folder has a new recovery key"), { timeout: 60000 });
   await press(f, "Back to My files");
   await home(p);
-  await pick(p, "Folder Recovery keys of shared folders", { count: 2 });
+  await pick(p, "Folder Recovery keys of shared folders");
   await row(p, "key 2).kit");
   await row(p, "key 1).kit");
 
   step("a removed person loses this folder's keys, and only those");
+  await go(p, "Shared");
   await press(p, "Shared folder Summer trip");
   f = await folder(p);
   await go(f, "People");

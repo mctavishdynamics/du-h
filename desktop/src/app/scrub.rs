@@ -57,8 +57,8 @@ impl Drive {
         let words = format!("Find a place in the video. {}", clock(seconds(&sheet, now.unwrap_or(0))));
         let (of, sheet_keys, path_keys) = (id.clone(), sheet.clone(), path.clone());
         Some(map::spot(div().id("track"), "track", words.clone()).role(Role::Slider).aria_label(words).tab_index(0)
-            .h(em(18.)).w_full().flex_none().flex().rounded(em(4.)).overflow_hidden().bg(t.sunken).border_1().border_color(t.border)
-            .focus_visible(|s| s.border_color(t.accent))
+            .h(em(18.)).w_full().flex_none().flex().rounded(em(4.)).overflow_hidden().bg(t.well).border_1().border_color(t.edge)
+            .focus_visible(|s| s.border_color(t.text))
             .on_key_down(cx.listener(move |this, k: &gpui::KeyDownEvent, _, cx| {
                 let n = this.moment.as_ref().filter(|(m, _)| *m == of).map(|m| m.1);
                 match k.keystroke.key.as_str() {
@@ -73,7 +73,7 @@ impl Drive {
             .children((0..count).map(|n| {
                 let (of, path, at) = (id.clone(), path.clone(), seconds(&sheet, n));
                 map::spot(div().id(("place", n as usize)), ("place", n as usize), "").flex_1().h_full().cursor_pointer()
-                    .when(now == Some(n), |d| d.bg(t.accent))
+                    .when(now == Some(n), |d| d.bg(t.text))
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                         if *on {
                             this.moment = Some((of.clone(), n));

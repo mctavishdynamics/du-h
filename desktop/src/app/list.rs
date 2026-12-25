@@ -79,6 +79,10 @@ pub struct List {
     anchor: usize,
     /// The row to select as soon as it is there, after Back.
     pub wanted: Option<String>,
+    /// The first row is to be selected as soon as there are some.
+    first: bool,
+    /// The row that the keyboard was on when this folder was left.
+    pub resume: Option<String>,
 }
 
 impl Default for List {
@@ -106,12 +110,14 @@ impl Default for List {
             cursor: 0,
             anchor: 0,
             wanted: None,
+            first: false,
+            resume: None,
         }
     }
 }
 
 /// Names in the order that people expect: without case, numbers by value.
-fn natural(name: &str) -> Vec<(u8, u64, String)> {
+pub fn natural(name: &str) -> Vec<(u8, u64, String)> {
     let mut out: Vec<(u8, u64, String)> = Vec::new();
     for c in name.to_lowercase().chars() {
         match (c.to_digit(10), out.last_mut()) {
@@ -124,6 +130,22 @@ fn natural(name: &str) -> Vec<(u8, u64, String)> {
     out
 }
 
+/// Puts items in this order, the folders first.
+pub fn order(rows: &mut [Value], (by, down): (By, bool), facts: &HashMap<String, Value>) {
+    let fact = |e: &Value| {
+        let f = facts.get(&key(e));
+        f.and_then(|f| f[if by == By::Size { "size" } else { "mtimeMs" }].as_i64()).unwrap_or(-1)
+    };
+    rows.sort_by_cached_key(|e| natural(text(e, "name")));
+    if by != By::Name {
+        rows.sort_by_cached_key(fact);
+    }
+    if down {
+        rows.reverse();
+    }
+    rows.sort_by_key(|e| !is_folder(e));
+}
+
 impl List {
     /// Another folder: nothing of the one before stays, not even until the
     /// answer comes.
@@ -133,6 +155,9 @@ impl List {
         self.failed.clear();
         self.leave_search();
         self.selected.clear();
+        self.first = false;
+        self.resume = None;
+        self.wanted = None;
         (self.cursor, self.anchor) = (0, 0);
         self.arrange();
     }
@@ -165,8 +190,26 @@ impl List {
         let row = self.wanted.as_ref().and_then(|id| self.rows.iter().position(|e| text(e, "id") == id));
         if let Some(i) = row {
             self.wanted = None;
+            self.first = false;
             self.select(i, false, false);
+        } else if self.first && !self.rows.is_empty() {
+            self.first = false;
+            self.select(0, false, false);
+        } else if self.selected.is_empty() && let Some(i) = self.resume.take().and_then(|id| self.rows.iter().position(|e| text(e, "id") == id)) {
+            (self.cursor, self.anchor) = (i, i);
         }
+    }
+
+    /// Selects the first row, or does so once there is one.
+    pub fn show_first(&mut self) {
+        self.first = true;
+        self.go_to_wanted();
+    }
+
+    /// Selects this item, or does so once it is there.
+    pub fn show(&mut self, id: &str) {
+        self.wanted = Some(id.to_string());
+        self.go_to_wanted();
     }
 
     /// The query changed, so what was selected may be out of view.
@@ -225,18 +268,7 @@ impl List {
         }
         // Matches come in an order of their own until a heading sorts them.
         if let Some((by, down)) = self.order() {
-            let fact = |e: &Value| {
-                let f = self.facts.get(&key(e));
-                f.and_then(|f| f[if by == By::Size { "size" } else { "mtimeMs" }].as_i64()).unwrap_or(-1)
-            };
-            rows.sort_by_cached_key(|e| natural(text(e, "name")));
-            if by != By::Name {
-                rows.sort_by_cached_key(fact);
-            }
-            if down {
-                rows.reverse();
-            }
-            rows.sort_by_key(|e| !is_folder(e));
+            order(&mut rows, (by, down), &self.facts);
             if self.ready() && self.found.is_none() {
                 let folder = self.folder_path();
                 let at = rows.iter().take_while(|e| is_folder(e)).count();
@@ -481,7 +513,7 @@ impl List {
 }
 
 /// The folders of the vault, with the way from each to those in it.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 pub struct Folders {
     all: Vec<Value>,
     kids: HashMap<String, Vec<usize>>,
@@ -513,6 +545,11 @@ impl Folders {
             }
         }
         out
+    }
+
+    /// The folders right in this one.
+    pub fn kids_of(&self, id: &str) -> Vec<&Value> {
+        self.kids.get(id).into_iter().flatten().map(|i| &self.all[*i]).collect()
     }
 
     /// The names and identifiers from below the top to this folder.

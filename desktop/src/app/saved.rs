@@ -11,9 +11,13 @@ use super::*;
 /// in the file of an older version, has its first form.
 #[derive(Debug, PartialEq)]
 pub struct Saved {
+    /// The one column of a narrow window shows tiles.
     pub grid: bool,
+    /// The upper half of a wide one does.
+    pub tiles: bool,
     pub sort: (By, bool),
-    pub panel: bool,
+    /// The height of the columns, once a person chose one.
+    pub low: Option<f32>,
     /// Left, top, width and height.
     pub bounds: Option<[f32; 4]>,
     pub maximized: bool,
@@ -54,7 +58,8 @@ fn shape(state: &Path) -> Saved {
     Saved {
         grid: v["grid"] == true,
         sort: (by, v["down"] == true),
-        panel: v["panel"] == true,
+        tiles: v["tiles"] != false,
+        low: v["low"].as_f64().map(|n| n as f32).filter(|n| (1. ..10_000.).contains(n)),
         bounds: <[f32; 4]>::try_from(n).ok().filter(|b| b[2] >= 560. && b[3] >= 400. && b.iter().all(|x| x.abs() < 1e5)),
         maximized: v["maximized"] == true,
         zoom: v["zoom"].as_u64().map(|z| z as u32).filter(|z| ZOOMS.contains(z)).unwrap_or(100),
@@ -67,7 +72,7 @@ pub(super) type Newest = Arc<std::sync::Mutex<usize>>;
 
 fn write(state: &Path, s: &Saved) -> std::io::Result<()> {
     let by = match s.sort.0 { By::Name => "name", By::Size => "size", By::Time => "time" };
-    let v = json!({"grid": s.grid, "sort": by, "down": s.sort.1, "panel": s.panel, "bounds": s.bounds, "maximized": s.maximized, "zoom": s.zoom});
+    let v = json!({"grid": s.grid, "sort": by, "down": s.sort.1, "tiles": s.tiles, "low": s.low, "bounds": s.bounds, "maximized": s.maximized, "zoom": s.zoom});
     let part = state.join("window.json.part");
     std::fs::write(&part, v.to_string())?;
     std::fs::rename(part, state.join("window.json"))
@@ -84,7 +89,8 @@ impl Drive {
         let s = Saved {
             grid: self.grid,
             sort: self.list.sort,
-            panel: self.panel,
+            tiles: self.tiles,
+            low: self.low,
             bounds: Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)),
             maximized: window.is_maximized(),
             zoom: self.zoom,
@@ -220,10 +226,10 @@ mod tests {
     fn the_shape_survives_and_an_older_file_still_reads() {
         let dir = std::env::temp_dir().join(format!("drive-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(shape(&dir), Saved { grid: false, sort: (By::Name, false), panel: false, bounds: None, maximized: false, zoom: 100 });
-        std::fs::write(dir.join("window.json"), r#"{"grid":true}"#).unwrap();
+        assert_eq!(shape(&dir), Saved { grid: false, sort: (By::Name, false), tiles: true, low: None, bounds: None, maximized: false, zoom: 100 });
+        std::fs::write(dir.join("window.json"), r#"{"grid":true,"panel":true}"#).unwrap();
         assert!(shape(&dir).grid);
-        let s = Saved { grid: true, sort: (By::Time, true), panel: true, bounds: Some([5., 6., 900., 700.]), maximized: false, zoom: 150 };
+        let s = Saved { grid: true, sort: (By::Time, true), tiles: false, low: Some(310.), bounds: Some([5., 6., 900., 700.]), maximized: false, zoom: 150 };
         write(&dir, &s).unwrap();
         assert_eq!(shape(&dir), s);
         // A size that no window has is not taken.

@@ -132,16 +132,16 @@ export function Approve(p: { ask: Ask; known?: string; onClose: () => void }) {
             <input class="input" value={label()} onInput={(e) => setLabel(e.currentTarget.value)} />
           </label>
         </Show>
-        <Show when={asksForAll()} fallback={<p class="dim">{can(p.ask.capabilities).replace(/^Can/, "It will be able to")}. It cannot add devices or delete files for good.</p>}>
-          <Show when={!p.known} fallback={<p class="dim">It can then also add and remove devices, this one too, and delete files for good.</p>}>
+        <Show when={asksForAll()} fallback={<p class="dim">{can(p.ask.capabilities).replace(/^Can/, "It will be able to")}. It cannot add devices or delete files forever.</p>}>
+          <Show when={!p.known} fallback={<p class="dim">It can then also add and remove devices, this one too, and delete files forever.</p>}>
             <label class="check">
               <input type="checkbox" checked={owner()} onChange={(e) => setOwner(e.currentTarget.checked)} />
               <span>
                 Full access<br />
                 <span class="dim">
                   {owner()
-                    ? "It can also add and remove devices, this one too, and delete files for good. Turn this off for a device that is not yours alone."
-                    : "Limited: it can read, add and change files. It cannot add or remove devices or delete files for good."}
+                    ? "It can also add and remove devices, this one too, and delete files forever. Turn this off for a device that is not yours alone."
+                    : "Limited: it can read, add and change files. It cannot add or remove devices or delete files forever."}
                 </span>
               </span>
             </label>

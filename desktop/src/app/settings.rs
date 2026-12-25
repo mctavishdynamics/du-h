@@ -68,10 +68,10 @@ impl Drive {
         // The kit, the name and the people of a shared folder are under People.
         let shared = self.shared.is_some();
         if shared {
-            body.push(div().text_color(t.text_2).child("This is about this computer. The shared folder itself is under People.").into_any_element());
+            body.push(div().text_color(t.dim).child("This is about this computer. The shared folder itself is under People.").into_any_element());
         } else if self.owner() {
             body.extend(self.recovery_section(t, cx));
-            body.push(div().text_color(t.text_2).child(independent).into_any_element());
+            body.push(div().text_color(t.dim).child(independent).into_any_element());
             body.extend(self.drill_section(t, cx));
             body.extend(self.deployment_section(t, cx));
             if self.one_owner() {
@@ -79,8 +79,8 @@ impl Drive {
                     button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
             }
         } else {
-            body.push(div().text_color(t.text_2).child("A device with full access keeps the recovery kit and the name of this vault.").into_any_element());
-            body.push(div().text_color(t.text_2).child(independent).into_any_element());
+            body.push(div().text_color(t.dim).child("A device with full access keeps the recovery kit and the name of this vault.").into_any_element());
+            body.push(div().text_color(t.dim).child(independent).into_any_element());
         }
         if self.owner() && !shared {
             body.push(section("Vault").into_any_element());
@@ -104,7 +104,7 @@ impl Drive {
                     this.change("keyring", json!({"op": "keyring", "on": !on}), done, cx)
                 })).into_any_element()
             } else {
-                div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
+                div().text_color(t.dim).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
             },
             {
                 let (s, on) = (&self.status["screenLock"], self.status["screenLock"]["on"] == true);
@@ -114,7 +114,7 @@ impl Drive {
                 }))).child(if on && s["state"] == "none" {
                     notice(t, "The vault does not lock with the screen now", "Nothing in this session tells when its screen locks. Lock the vault by hand.", vec![])
                 } else {
-                    div().text_color(t.text_2).child(if self.status["keyring"]["on"] == true {
+                    div().text_color(t.dim).child(if self.status["keyring"]["on"] == true {
                         "The transfers wait meanwhile. When you open the screen, the keyring unlocks the vault again, unless you locked it by hand."
                     } else {
                         "The transfers wait meanwhile. After that you type the passphrase."
@@ -153,7 +153,7 @@ impl Drive {
             body.extend(self.account_section(t, cx));
         }
         body.extend([
-            div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
+            div().text_color(t.dim).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
             row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true && !self.runs("sign-out"), cx.listener(|this, _, _, cx| this.change("sign-out", json!({"op": "sign-out"}), "You are signed out.", cx))))
                 .child(button(t, "leave", "Use a different server", Kind::Plain, true, cx.listener(|this, _, _, cx| {
                     this.dialogs.show(Modal::Leave { to: None });

@@ -6,13 +6,13 @@
 //
 // The caller holds the recovery storage and lets it go.
 
-import { agree, choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { mark, agree, call, choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
 /** The page says it once it has waited for a while. */
 const late = (p, t) => until(t, () => text(p, t), 60_000);
-const rows = (p, name) => p.$$eval('[role="option"]', (l, n) => l.filter((x) => x.getAttribute("aria-label").includes(n)).length, name);
+const rows = (p, name) => p.$$eval('.content [role="option"]', (l, n) => l.filter((x) => x.getAttribute("aria-label").includes(n)).length, name);
 
 await steps("pending", {}, async (p) => {
   await signIn(p);
@@ -30,14 +30,13 @@ await steps("pending", {}, async (p) => {
   await see(p, "Save the recovery kit");
   await press(p, "Later");
   await see(p, "This folder is empty");
-  await until("the name of the vault", () => p.evaluate(() => document.querySelector(".nav.vault").textContent.includes("My files")));
+  await until("the name of the vault", () => p.evaluate(() => document.querySelector(".crumbs .here").textContent.includes("My files")));
   step("a new vault waited until it was stored, and kept its keys meanwhile");
 
   await newFolder(p, "One");
   await help("hold");
   await press(p, "New folder");
-  await field(p, "Name", "Two");
-  await press(p, "Create");
+  await call(p, "Two");
   await late(p, "The service has your last change and is still storing it.");
   if (!(await p.$(".saving"))) throw new Error("the folder shows as saved");
   // The page reads the vault again meanwhile, and knows the folder then.
@@ -47,8 +46,7 @@ await steps("pending", {}, async (p) => {
   await shot(p, "n2-storing");
   // Another change waits for the first one.
   await press(p, "New folder");
-  await field(p, "Name", "Three");
-  await press(p, "Create");
+  await call(p, "Three");
   await sleep(1000);
   await help("go");
   await until("both saved", async () => !(await p.$(".saving")) && (await rows(p, "Folder Three")) === 1 && (await rows(p, "Folder Two")) === 1);
@@ -92,7 +90,7 @@ await steps("pending", {}, async (p) => {
   });
   make("late.bin", pattern(50_000, MARK));
   await choose(p, ["late.bin"]);
-  await pick(p, "Folder One");
+  await mark(p, "Folder One");
   await p.keyboard.press("Delete");
   await go(p, "Transfers");
   await says(p, "late.bin", "Publishing");

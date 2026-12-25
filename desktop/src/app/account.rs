@@ -243,7 +243,7 @@ impl Drive {
 
     pub(super) fn own_dialog(&self, t: Theme, own: &Own, busy: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>, &'static str) {
         let p = |s: &str| div().child(s.to_string()).into_any_element();
-        let dim = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let dim = |s: &str| div().text_color(t.dim).child(s.to_string()).into_any_element();
         match own {
             Own::Storage { kind } => {
                 let mut body = vec![dim("An S3 bucket that belongs to you. It gets the encrypted files, and with your recovery kit you restore from it without this service. The service never deletes there: what you purge stays, encrypted, until you delete it.")];

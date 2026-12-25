@@ -27,8 +27,7 @@ await steps("slow", {}, async (p) => {
     return null;
   };
   await pick(p, "slow.bin");
-  await press(p, "Actions");
-  await (await p.waitForSelector('::-p-xpath(//*[@role="menuitem"][normalize-space()="Download"])', { visible: true })).click();
+  await press(p, "Download");
   // The parts of a download come from the page, so leaving it asks first.
   await go(p, "Transfers");
   await see(p, "In progress");

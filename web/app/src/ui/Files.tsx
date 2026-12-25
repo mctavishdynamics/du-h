@@ -1,176 +1,44 @@
-// The file browser: list or grid of one folder, selection, keyboard,
-// upload with preflight, and the preview panel.
+// The file browser: a preview with details above, and the folders from the
+// vault to the open one as columns below. The last column is the open folder.
+// It holds the selection and the keyboard, and takes uploads.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { ContentCoverage, Entry } from "../core/types";
 import { dropped, picked, settleMove } from "./intake";
-import { coarse, covering, evidence, Icon, IconButton, Menu, Name, State, roomy, Strip, worst, Dialog, narrow, type Choice } from "./parts";
-import { Panel, Versions } from "./Panel";
+import { coarse, evidence, Icon, IconButton, kindOf, Menu, Name, narrow, Picker, State, worst, type Choice } from "./parts";
+import { Details, FileStage, Versions } from "./Panel";
 import { STATES } from "./Pages";
 import { UploadingHere } from "./Uploading";
 import { Viewer } from "./Viewer";
-import { elsewhere, ToVault } from "./Shares";
+import { FolderPicker } from "./FolderPicker";
+import { Cells, Column, Halves, inOrder, NameField, Spread, TileFace, tiling, underOf, usePixel, type Sort } from "./Layout";
+import { rowHeight } from "./parts";
+import { Back, elsewhere, ToVault } from "./Shares";
+import { SHARED } from "../core/place";
 import {
-  arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, indexing, jobs, key, loadFolder,
-  loadingFolder, offline, onLock, openFolder, places, remade, say, setPreviewed, setSought, sought, title, vault, visits, wantFacts,
+  again, arriving, attempt, backToResults, cameFrom, change, core, downloadItems, edit, edited, endedSearch, epoch, facts, folder, folderError, folderId, go, indexing, jobs, key, known, loadFolder,
+  loadingFolder, look, offline, openFolder, places, say, setSought, sought, title, vault, visits, wantFacts,
 } from "./store";
-import { ago, plain, plural, size, time, unindexed } from "./format";
+import { plural, size, time, unindexed } from "./format";
 
-// -- thumbnails ------------------------------------------------------------------------
-
-const pictures = new Map<string, string>();
-onLock(() => {
-  for (const u of pictures.values()) URL.revokeObjectURL(u);
-  pictures.clear();
-});
-
-/** A preview picture, asked for while its item is in view only. */
-export function Picture(p: { entry: Entry; role: string; class?: string; again?: number; onState?: (s: string) => void }) {
-  // A picture that was made again has a name of its own.
-  const id = createMemo(() => `${p.entry.version}/${p.role}/${remade[p.entry.version ?? ""] ?? 0}`);
-  const [url, setUrl] = createSignal(pictures.get(id()) ?? "");
-  createEffect(
-    // A preview may be made after its file shows: a change asks again.
-    on([id, epoch, () => p.again], ([k], before) => {
-      const have = pictures.get(k);
-      // The earlier picture of the same version stays until the new one is here.
-      if (have || before?.[0].split("/")[0] !== k.split("/")[0]) setUrl(have ?? "");
-      if (have) return p.onState?.("ready");
-      if (!p.entry.media || !p.entry.version) return p.onState?.("none");
-      const c = new AbortController();
-      const timer = setTimeout(async () => {
-        try {
-          const r = await core.sidecar(p.entry.id, p.entry.version!, p.role, c.signal);
-          p.onState?.(r.ok.state);
-          if (r.ok.state !== "ready" || !/^image\/(jpeg|png|webp)$/.test(r.ok.contentType)) return;
-          const u = URL.createObjectURL(new Blob([r.data as BlobPart], { type: r.ok.contentType }));
-          pictures.set(k, u);
-          if (pictures.size > 600) {
-            const [old, address] = pictures.entries().next().value!;
-            pictures.delete(old);
-            URL.revokeObjectURL(address);
-          }
-          setPreviewed(p.entry.version!, true);
-          setUrl(u);
-        } catch {
-          if (!c.signal.aborted) p.onState?.("failed");
-        }
-      }, 60);
-      onCleanup(() => {
-        clearTimeout(timer);
-        c.abort();
-      });
-    }),
-  );
-  return (
-    <Show when={url()} fallback={<Icon name={p.entry.kind === "folder" ? "folder" : "file"} />}>
-      <img class={p.class} src={url()} alt="" draggable={false} />
-    </Show>
-  );
-}
-
-// -- dialogs -----------------------------------------------------------------------------
-
-function NameDialog(p: { title: string; value: string; button: string; onSave: (name: string) => Promise<unknown>; onClose: () => void }) {
-  const [name, setName] = createSignal(p.value);
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  let input!: HTMLInputElement;
-  onMount(() =>
-    requestAnimationFrame(() => {
-      input.focus();
-      const dot = p.value.lastIndexOf(".");
-      input.setSelectionRange(0, dot > 0 ? dot : p.value.length);
-    }),
-  );
-  const submit = async (e: Event) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await p.onSave(name());
-      p.onClose();
-    } catch (x) {
-      setError(plain(x));
-    }
-    setBusy(false);
-  };
-  return (
-    <Dialog title={p.title} onClose={p.onClose}>
-      <form class="section" onSubmit={submit}>
-        <label class="field">
-          <span class="sr">Name</span>
-          <input ref={input} class="input" value={name()} onInput={(e) => setName(e.currentTarget.value)} aria-invalid={!!error()} />
-        </label>
-        <Show when={error()}>
-          <p class="error" role="alert">{error()}</p>
-        </Show>
-        <footer>
-          <button type="button" class="btn" onClick={p.onClose}>Cancel</button>
-          <button class="btn primary" disabled={busy() || !name()}>{p.button}</button>
-        </footer>
-      </form>
-    </Dialog>
-  );
-}
-
-export function FolderPicker(p: { title: string; button: string; exclude: string[]; onPick: (id: string) => void; onClose: () => void }) {
-  const [list, setList] = createSignal<{ id: string; name: string; parent: string | null; depth: number }[]>([]);
-  const [chosen, setChosen] = createSignal("");
-  onMount(async () => {
-    const { folders } = await core.call("folders");
-    const out: any[] = [];
-    const inside = new Map<string | null, any[]>();
-    for (const f of folders) inside.set(f.parent, [...(inside.get(f.parent) ?? []), f]);
-    const add = (parent: string | null, depth: number) => {
-      for (const f of inside.get(parent) ?? []) {
-        if (p.exclude.includes(f.id)) continue;
-        out.push({ ...f, name: f.parent ? f.name : title(), depth });
-        add(f.id, depth + 1);
-      }
-    };
-    add(null, 0);
-    setList(out);
-  });
-  return (
-    <Dialog
-      title={p.title}
-      onClose={p.onClose}
-      footer={
-        <>
-          <button class="btn" onClick={p.onClose}>Cancel</button>
-          <button class="btn primary" disabled={!chosen()} onClick={() => p.onPick(chosen())}>{p.button}</button>
-        </>
-      }
-    >
-      <div class="tree" role="radiogroup" aria-label="Folder">
-        <For each={list()}>
-          {(f) => (
-            <button class="nav" role="radio" aria-checked={chosen() === f.id} aria-current={chosen() === f.id ? "page" : undefined} style={{ "--depth": String(f.depth) }} onClick={() => setChosen(f.id)}>
-              <Icon name="folder" />
-              <span class="cut">{f.name}</span>
-            </button>
-          )}
-        </For>
-      </div>
-    </Dialog>
-  );
-}
-
-/** What an earlier look at a folder left: where it was scrolled, and the item
- *  that had the focus. */
-type Sort = { by: "name" | "size" | "time"; down: boolean };
 function savedSort(): Sort {
   const [by, way] = (localStorage.getItem("sort") ?? "").split(" ");
   return by === "size" || by === "time" || by === "name" ? { by, down: way === "down" } : { by: "name", down: false };
 }
 
+interface Dir { id: string; name: string }
+
 /** Uploads that show in their folder at once; the others are counted. */
 const ARRIVING = 12;
 
-export function Files(p: { onMenu: () => void; recent?: boolean }) {
+export function Files(p: { recent?: boolean }) {
   const [selected, setSelected] = createSignal<Set<string>>(new Set<string>());
-  const [grid, setGrid] = createSignal(localStorage.getItem("view") === "grid");
-  const [panel, setPanel] = createSignal(false);
+  const [tiled, setTiled] = createSignal(localStorage.getItem("view") !== "list");
+  /** On a narrow window the selected file covers the list. */
+  const [cover, setCover] = createSignal(false);
+  /** While items are selected among the tiles, all of them stay in place. */
+  const [hold, setHold] = createSignal(false);
+  const [big, setBig] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [found, setFound] = createSignal<{ entries: Entry[]; total: number; coverage?: { indexed: number; total: number; content?: ContentCoverage } } | null>(null);
   const [inside, setInside] = createSignal(false);
@@ -182,11 +50,12 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const [searching, setSearching] = createSignal(false);
   const [sort, setSort] = createSignal<Sort>(savedSort());
   const [naming, setNaming] = createSignal<"folder" | Entry | null>(null);
-  const [moving, setMoving] = createSignal<string[] | null>(null);
+  const [moving, setMoving] = createSignal<Entry[] | null>(null);
   /** What goes to another vault. */
   const [leavingTo, setLeavingTo] = createSignal<string[] | null>(null);
   const [versions, setVersions] = createSignal<Entry | null>(null);
-  const [context, setContext] = createSignal<{ x: number; y: number } | null>(null);
+  /** `of` are the items that the menu keeps, and nothing for the selection. */
+  const [context, setContext] = createSignal<{ x: number; y: number; of?: Entry[] } | null>(null);
   /** The folder that a drag points at, by its id, or null without a drag. */
   const [dropping, setDropping] = createSignal<{ id: string; name: string; moves: boolean } | null>(null);
   const [top, setTop] = createSignal(0);
@@ -201,20 +70,13 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   let pickFolder!: HTMLInputElement;
 
   const spot = () => (p.recent ? "recent" : folderId());
-  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const sorted = createMemo(() => {
     const hits = found()?.entries;
     const base = hits ? edited(hits) : (folder()?.entries ?? []);
     const order = hits || p.recent ? foundSort() : sort();
     if (p.recent && !hits) return [];
     if (!order) return base;
-    const { by, down } = order;
-    const value = (e: Entry) => (by === "size" ? facts[key(e)]?.size : facts[key(e)]?.mtimeMs) ?? -1;
-    return [...base].sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
-      const o = by === "name" ? collator.compare(a.name, b.name) : value(a) - value(b);
-      return down ? -o : o;
-    });
+    return inOrder(base, order);
   });
   /** The pointer is over the list, and aims at a row. */
   const [pointing, setPointing] = createSignal(false);
@@ -286,20 +148,72 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const chosen = () => entries().filter((e) => selected().has(e.id));
   const one = () => (chosen().length === 1 ? chosen()[0] : null);
 
+  /** The folders from the vault to the open one. While that is read, the way
+   *  that is known already shows. */
+  const trail = createMemo((last: Dir[]): Dir[] => {
+    const root = { id: vault()?.root ?? "", name: title() };
+    const f = folder();
+    if (f?.id === folderId()) return [root, ...f.path];
+    const at = last.findIndex((d) => d.id === folderId());
+    if (at >= 0) return last.slice(0, at + 1);
+    const inside = known(last.at(-1)?.id ?? "")?.entries.find((e) => e.id === folderId());
+    if (inside) return [...last, { id: inside.id, name: inside.name }];
+    return folderId() === root.id ? [root] : last.length ? last : [root];
+  }, []);
+  const above1 = createMemo(() => (p.recent || found() ? [] : trail().slice(0, -1)));
+  /** The open folder as an item. The vault itself is none. */
+  const openDir = (): Entry | null => {
+    const l = trail();
+    const d = l.at(-1);
+    if (p.recent || l.length < 2 || !d) return null;
+    const parent = l.at(-2)!.id;
+    return known(parent)?.entries.find((e) => e.id === d.id) ? { ...known(parent)!.entries.find((e) => e.id === d.id)!, name: d.name, parent }
+      : { id: d.id, name: d.name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, conflict: false, media: null, parent };
+  };
+  const own = (e: Entry) => e.parent ?? folderId();
+
   // Opening the folder that is open already leaves the search, too.
-  createEffect(on([folderId, visits], () => {
+  let opened = "";
+  let settled = "";
+  createEffect(on([folderId, visits], ([id, n]) => {
     setSelected(new Set<string>());
     setPicking(false);
+    setHold(false);
+    setCover(false);
+    setNaming(null);
     setQuery("");
     setFound(null);
     setFocus(0);
     setAnchor(0);
     content?.scrollTo(0, places.get(spot())?.top ?? 0);
+    opened = `${id} ${n}`;
+    settle();
   }));
+  // Back to results: the same words, and the match that was opened.
+  let hit = "";
+  createEffect(on(again, (a) => {
+    if (a.query === query()) return;
+    hit = a.hit;
+    setSelected(new Set<string>());
+    setQuery(a.query);
+  }, { defer: !p.recent && !again().query }));
+  createEffect(on(found, (f) => {
+    const i = f && hit ? entries().findIndex((e) => e.id === hit) : -1;
+    if (f) hit = "";
+    if (i < 0) return;
+    setSelected(new Set([entries()[i].id]));
+    setFocus(i);
+    setAnchor(i);
+    requestAnimationFrame(() => (reveal(i), takeFocus()));
+  }));
+  // The open folder is in sight.
+  createEffect(on([folderId, () => trail().length], () => requestAnimationFrame(() => content?.parentElement && (content.parentElement.scrollLeft = content.parentElement.scrollWidth))));
   // Once the folder is read, the place of the last look, or the item that the
   // owner looks for.
-  let settled = "";
-  createEffect(on([folder, sought, entries], ([f, want]) => {
+  const settle = () => {
+    const [f, want] = [folder(), sought()];
+    // The selection of the place before it goes first.
+    if (opened !== `${folderId()} ${visits()}`) return;
     if (found() || p.recent || !f || f.id !== folderId() || !entries().length) return;
     if (want) {
       const i = entries().findIndex((e) => e.id === want);
@@ -309,6 +223,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       setSelected(new Set([want]));
       setFocus(i);
       setAnchor(i);
+      if (entries()[i].kind === "file" && narrow()) setCover(true);
       requestAnimationFrame(() => (reveal(i), takeFocus()));
       return;
     }
@@ -319,7 +234,8 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     const i = entries().findIndex((e) => e.id === at.item);
     if (i >= 0) (setFocus(i), setAnchor(i));
     requestAnimationFrame(() => content.scrollTo(0, at.top));
-  }));
+  };
+  createEffect(on([folder, sought, entries], settle));
   const remember = () => {
     if (!found() && folder()?.id === folderId()) places.set(spot(), { top: content.scrollTop, item: entries()[focus()]?.id });
   };
@@ -329,7 +245,10 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   // -- search: results update as the owner types -----------------------------
   let searchCount = 0;
   const indexShown = createMemo(() => indexing().shown);
-  createEffect(on(query, () => setFoundSort(null), { defer: true }));
+  createEffect(on(query, () => {
+    setFoundSort(null);
+    setHold(false);
+  }, { defer: true }));
   createEffect(on([query, folder, inside, epoch, () => p.recent, indexShown], ([q]) => {
     const mine = ++searchCount;
     if (!q.trim() && !p.recent) {
@@ -348,13 +267,13 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   }));
 
   // -- the window of rows ------------------------------------------------------
-  const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
-  const [unit, setUnit] = createSignal(13);
-  const row = () => Math.round(Math.max(roomy() ? 44 : 0, unit() * (32 / 13)));
-  /** Tiles follow the text size, as the theme gives them. */
-  const tile = createMemo(() => ({ w: Math.round((unit() * 176) / 13), h: Math.round((unit() * 184) / 13) }));
-  const across = () => (grid() ? Math.max(1, Math.floor((box().w - 16) / tile().w)) : 1);
-  const lineH = () => (grid() ? tile().h : row());
+  const [px, measure] = usePixel();
+  const row = () => rowHeight(px());
+  /** On a narrow window the open folder can show as tiles; else they are above. */
+  const grid = () => narrow() && tiled();
+  const tiles = () => tiling(box().w, px());
+  const across = () => (grid() ? tiles().n : 1);
+  const lineH = () => (grid() ? tiles().h + tiles().gap : row());
   /** What stands above the rows. */
   const lead = () => above(layout()) * row();
   const shown = createMemo(() => {
@@ -387,7 +306,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   onMount(() => {
     const o = new ResizeObserver(() => {
       setBox({ w: content.clientWidth, h: content.clientHeight });
-      setUnit(rem());
+      measure();
     });
     o.observe(content);
     onCleanup(() => o.disconnect());
@@ -396,6 +315,9 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
         e.preventDefault();
         search.focus();
         search.select();
+      } else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as Element).closest?.("input, textarea, select, [role=dialog], [role=menu]")) {
+        e.preventDefault();
+        search.focus();
       }
     };
     addEventListener("keydown", keys);
@@ -403,16 +325,16 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   });
   const reveal = (i: number) => {
     const y = Math.floor(i / across()) * lineH() + lead();
-    const pad = grid() ? 0 : row();
+    const pad = grid() ? tiles().edge : row();
     if (y < content.scrollTop) content.scrollTop = y;
     else if (y + lineH() + pad > content.scrollTop + content.clientHeight) content.scrollTop = y + lineH() + pad - content.clientHeight;
   };
 
   // -- actions ---------------------------------------------------------------------
   const writable = () => !!vault()?.contribute && !offline();
-  // Over the list, the preview is a place of its own: Back closes it.
-  createEffect(on(panel, (open) => {
-    if (open && covering()) history.pushState({ ...history.state, panel: true }, "");
+  // Over the list, the file is a place of its own: Back closes it.
+  createEffect(on(cover, (open) => {
+    if (open && narrow()) history.pushState({ ...history.state, panel: true }, "");
     else if (!open && history.state?.panel) history.back();
   }, { defer: true }));
   createEffect(on(picking, (on) => {
@@ -420,17 +342,22 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     else if (history.state?.picking) history.back();
   }, { defer: true }));
   const back = () => {
-    if (panel() && !history.state?.panel && covering()) setPanel(false);
+    if (cover() && !history.state?.panel) setCover(false);
     if (picking() && !history.state?.picking) setPicking(false);
     if (viewing() && !history.state?.viewing) setViewing(null);
   };
-  const pictures = () => entries().filter((e) => e.media === "image-previews" && !e.saving);
+  /** The files of the list, one after the other. */
+  const files = createMemo(() => entries().filter((e) => e.kind === "file" && !e.saving));
+  const select = (id: string) => {
+    setSelected(new Set([id]));
+    setHold(false);
+    const i = entries().findIndex((e) => e.id === id);
+    if (i >= 0) (setFocus(i), setAnchor(i), reveal(i));
+  };
   const view = (id: string) => {
     if (!viewing()) history.pushState({ ...history.state, viewing: true }, "");
     setViewing(id);
-    setSelected(new Set([id]));
-    const i = entries().findIndex((e) => e.id === id);
-    if (i >= 0) (setFocus(i), setAnchor(i), reveal(i));
+    select(id);
   };
   const endView = () => {
     setViewing(null);
@@ -439,12 +366,16 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   };
   addEventListener("popstate", back);
   onCleanup(() => removeEventListener("popstate", back));
-  const open = (e: Entry) => {
-    if (e.kind === "folder") void openFolder(e.id);
-    else {
-      setSelected(new Set([e.id]));
-      setPanel(true);
-    }
+  /** The second click of a double click lands on what the first one opened. */
+  let openedAt = 0;
+  const enter = (id: string, item = "", keep = false) => {
+    openedAt = performance.now();
+    return void openFolder(id, item, { keep, ...(found() && query().trim() ? { from: query(), hit: item || id } : {}) });
+  };
+  const open = (e: Entry) => (e.kind === "folder" ? enter(e.id) : view(e.id));
+  const up = () => {
+    const l = trail();
+    if (!found() && !p.recent && l.length > 1) enter(l.at(-2)!.id, l.at(-1)!.id, true);
   };
   /** What the device knows about a name before it is saved. */
   const free = async (parent: string, name: string, self?: string) => {
@@ -469,61 +400,117 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   };
   const rename = async (e: Entry, name: string) => {
     if (name === e.name) return;
-    await free(e.parent ?? folderId(), name, e.id);
-    void edit(
+    await free(own(e), name, e.id);
+    const [was, parent] = [e.name, own(e)];
+    const ok = await edit(
       (rows) => rows.map((r) => (r.id === e.id ? { ...r, name, saving: true } : r)),
       () => core.call("renameItem", { id: e.id, name }),
     );
+    if (ok && vault()) say(`${was} is now ${name}.`, async () => {
+      await still(parent, [{ id: e.id, name }]);
+      await free(parent, was, e.id);
+      await change("renameItem", { id: e.id, name: was });
+    });
+  };
+  /** A step is taken back only while its items are as it left them. */
+  const still = async (parent: string, items: { id: string; name?: string }[]) => {
+    const now = (await look(parent))?.entries ?? [];
+    for (const i of items) {
+      const e = now.find((x) => x.id === i.id);
+      if (!e || (i.name && e.name !== i.name)) throw new Error("it was changed or moved since");
+    }
+    return now;
   };
   const without = (ids: string[], to?: string) => (rows: Entry[], at?: string) =>
     to && (!at || at === to) ? rows : rows.filter((r) => !ids.includes(r.id));
   const trash = (list: Entry[]) => {
     const ids = list.map((e) => e.id);
+    const i = entries().findIndex((e) => ids.includes(e.id));
+    if (ids.includes(folderId())) up();
     const saved = edit(without(ids), () => core.call("trashItem", { ids }));
     setSelected(new Set<string>());
     setPicking(false);
+    setHold(false);
+    setCover(false);
+    // The keyboard goes on at the next item.
+    if (i >= 0) setFocus(Math.min(i, entries().length - 1));
     void saved.then((ok) => ok && vault() && say(
       list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`,
-      () => void attempt(() => change("untrashItem", { ids, keepBoth: true })),
+      () => change("untrashItem", { ids, keepBoth: true }),
     ));
   };
-  const move = async (ids: string[], to: string) => {
+  const move = async (list: Entry[], to: string) => {
     // A slip while clicking drags a folder onto itself.
-    if ((to === folderId() && !found()) || ids.includes(to)) return;
-    // Taken by their identifiers: the names that the list shows.
-    const items = entries().filter((e) => ids.includes(e.id));
+    const items = list.filter((e) => own(e) !== to && e.id !== to);
+    if (!items.length) return;
     await attempt(async () => {
-      const go = items.length === ids.length ? await settleMove(items, to) : { ids, keepBoth: [] };
+      const go = await settleMove(items, to);
       if (!go) return;
-      const skipped = ids.length - go.ids.length;
+      const skipped = items.length - go.ids.length;
       const left = skipped ? ` ${plural(skipped, "item")} stayed.` : "";
       if (!go.ids.length) return void say("Nothing was moved.");
       setSelected(new Set<string>());
       setPicking(false);
+      setHold(false);
+      setCover(false);
       const ok = await edit(without(go.ids, to), () => core.call("moveItem", { ...go, folder: to }));
-      if (ok) say(`Moved ${plural(go.ids.length, "item")}.${left}`);
+      if (!ok || !vault()) return;
+      const moved = items.filter((e) => go.ids.includes(e.id)).map((e) => ({ id: e.id, name: e.name, from: own(e) }));
+      say(`Moved ${plural(go.ids.length, "item")}.${left}`, async () => {
+        await still(to, moved.map((m) => ({ id: m.id })));
+        for (const from of new Set(moved.map((m) => m.from))) {
+          const mine = moved.filter((m) => m.from === from);
+          await change("moveItem", { ids: mine.map((m) => m.id), keepBoth: [], folder: from });
+          // One that got a number beside another has its own name again.
+          const now = (await look(from))?.entries ?? [];
+          for (const m of mine) if (now.some((e) => e.id === m.id && e.name !== m.name)) await change("renameItem", { id: m.id, name: m.name });
+        }
+      });
     });
   };
+  const newHere = () => {
+    if (query()) endSearch();
+    setCover(false);
+    setNaming("folder");
+    requestAnimationFrame(() => content.scrollTo(0, 0));
+  };
+  const nameIt = (e: Entry) => {
+    const i = entries().findIndex((x) => x.id === e.id);
+    if (i >= 0) reveal(i);
+    setNaming(e);
+  };
+  const named = () => (setNaming(null), requestAnimationFrame(takeFocus));
+  /** The name of an item as a field, where the item stands. */
+  const Field = (f: { entry: Entry }) => {
+    // The item for as long as the field stands; the last key ends both.
+    const e = f.entry;
+    return <NameField value={e.name} file={e.kind === "file"} check={(n) => free(own(e), n, e.id)} onSave={(n) => void attempt(() => rename(e, n))} onEnd={named} />;
+  };
+  const namingId = () => (typeof naming() === "object" ? (naming() as Entry | null)?.id : undefined);
 
   const fromInput = (list: FileList | null) => void picked(list, folderId());
 
   // -- selection and keyboard ----------------------------------------------------------
   const range = (a: number, b: number) => new Set(entries().slice(Math.min(a, b), Math.max(a, b) + 1).map((e) => e.id));
-  const click = (e: MouseEvent, i: number) => {
-    const id = entries()[i].id;
+  const flip = (id: string) => setSelected((s) => {
+    const n = new Set(s);
+    if (!n.delete(id)) n.add(id);
+    return n;
+  });
+  /** A click on an item of the open list, in its column or among the tiles. */
+  const click = (e: MouseEvent, item: Entry, tile = false) => {
+    const i = entries().findIndex((x) => x.id === item.id);
+    // The second click of a double click is no click on what is there now.
+    if (e.detail > 1 && performance.now() - openedAt < 600) return;
+    if (i < 0) return;
+    const several = e.shiftKey || e.ctrlKey || e.metaKey || picking();
     if (e.shiftKey) setSelected(range(anchor(), i));
-    else if (e.ctrlKey || e.metaKey) {
-      setSelected((s) => {
-        const n = new Set(s);
-        if (!n.delete(id)) n.add(id);
-        return n;
-      });
-      setAnchor(i);
-    } else {
-      setSelected(new Set([id]));
-      setAnchor(i);
-    }
+    else if (several) (flip(item.id), setAnchor(i));
+    else if (item.kind === "folder") return enter(item.id);
+    else (setSelected(new Set([item.id])), setAnchor(i), narrow() && setCover(true));
+    setHold(several && (tile || picking()));
     setFocus(i);
+    if (tile) reveal(i);
   };
   const keydown = (e: KeyboardEvent) => {
     if (e.target !== content && e.target !== list) return;
@@ -543,6 +530,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       if (!n) return;
       to = Math.min(n - 1, Math.max(0, to));
       setFocus(to);
+      setHold(false);
       if (e.shiftKey) setSelected(range(anchor(), to));
       else if (!(e.ctrlKey || e.metaKey)) {
         setSelected(new Set([entries()[to].id]));
@@ -552,52 +540,58 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       return;
     }
     const at = entries()[focus()];
-    const some = chosen().length ? chosen() : at ? [at] : [];
     if (e.key === "Enter" && at) open(at);
-    else if (e.key === " " && at) {
-      setSelected(new Set([at.id]));
-      // Once more shows a picture over the whole window.
-      if (panel() && at.media === "image-previews") view(at.id);
-      else setPanel((x) => !x);
-    } else if (e.key === "F2" && some.length === 1 && writable()) setNaming(some[0]);
-    else if (e.key === "Delete" && some.length && writable()) trash(some);
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") setSelected(new Set(entries().map((x) => x.id)));
-    else if (e.key === "Escape") {
-      if (panel()) setPanel(false);
-      else if (query()) setQuery("");
-      else setSelected(new Set<string>());
-    } else if (e.key === "Backspace" && !p.recent) {
-      const path = folder()?.path ?? [];
-      if (path.length) void openFolder(path.at(-2)?.id ?? vault()!.root);
-    } else return;
+    else if (e.key === " " && at) at.kind === "file" ? view(at.id) : undefined;
+    else if (e.key === "ArrowRight" && at?.kind === "folder") enter(at.id);
+    else if (e.key === "ArrowLeft" || e.key === "Backspace") up();
+    else if (!shared(e)) return;
     e.preventDefault();
   };
+  /** Ended by hand, so that Back does not bring it here. */
+  const endSearch = () => (setQuery(""), endedSearch());
+  /** The keys that mean the same in the column and among the tiles. */
+  const shared = (e: KeyboardEvent) => {
+    const at = entries()[focus()];
+    const some = chosen().length ? chosen() : at ? [at] : [];
+    if (e.key === "F2" && some.length === 1 && writable()) nameIt(some[0]);
+    else if (e.key === "Delete" && some.length && writable()) trash(some);
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") (setSelected(new Set(entries().map((x) => x.id))), setHold(true));
+    else if (e.key === "Escape") {
+      if (picking()) (setPicking(false), setSelected(new Set<string>()));
+      else if (selected().size) (setSelected(new Set<string>()), setHold(false));
+      else if (query()) endSearch();
+    } else return false;
+    return true;
+  };
 
-  const act = (id: string) => {
-    const list = chosen();
+  const act = (id: string, list = chosen()) => {
     const e = list[0];
     if (!e) return;
     if (id === "open") open(e);
     else if (id === "download") void downloadItems(list);
     else if (id === "pick") setPicking(true);
-    else if (id === "rename") setNaming(e);
-    else if (id === "move") setMoving(list.map((x) => x.id));
+    else if (id === "rename") nameIt(e);
+    else if (id === "move") setMoving(list);
     else if (id === "vault") setLeavingTo(list.map((x) => x.id));
     else if (id === "versions") setVersions(e);
     else if (id === "trash") trash(list);
-    else if (id === "reveal") void openFolder(e.parent!, e.id);
+    else if (id === "reveal") enter(e.parent!, e.id);
   };
-  const choices = (): Choice[] => {
-    const list = chosen();
+  const choices = (list = chosen(), menu = true): Choice[] => {
     const out: Choice[] = [];
-    if (list.length === 1) out.push({ id: "open", label: list[0].kind === "folder" ? "Open" : "Preview" });
-    if (found() && list.length === 1) out.push({ id: "reveal", label: "Show in folder" });
-    if (coarse() && !picking()) out.push({ id: "pick", label: "Select" });
-    if (list.length) out.push({ id: "download", label: "Download", icon: "download" });
-    if (list.length === 1 && list[0].kind === "file") out.push({ id: "versions", label: "Version history" });
+    if (!list.length) return out;
+    const one = list.length === 1;
+    const isOpen = one && list[0].id === folderId();
+    if (one && menu && !isOpen) out.push({ id: "open", label: list[0].kind === "folder" ? "Open" : "Full screen", icon: list[0].kind === "folder" ? "folder" : "file", key: list[0].kind === "file" ? "Space" : "" });
+    if (menu && coarse() && !picking() && !isOpen) out.push({ id: "pick", label: "Select", icon: "check" });
+    out.push({ id: "download", label: "Download", icon: "download" });
+    if ((found() || p.recent) && one) out.push({ id: "reveal", label: "Show in folder", icon: "folder" });
+    if (one && list[0].kind === "file") out.push({ id: "versions", label: "Version history", icon: "recent" });
     if (writable()) {
-      if (list.length === 1) out.push({ id: "rename", label: "Rename", rule: true });
-      out.push({ id: "move", label: "Move to a folder" }, ...(elsewhere() ? [{ id: "vault", label: "Move to another vault" }] : []), { id: "trash", label: "Move to trash", icon: "trash", danger: true });
+      if (one) out.push({ id: "rename", label: "Rename", icon: "pen", key: "F2" });
+      out.push({ id: "move", label: "Move to…", icon: "move" });
+      if (elsewhere()) out.push({ id: "vault", label: menu ? "Move to another vault" : "Another vault…", icon: "vault" });
+      out.push({ id: "trash", label: "Move to trash", icon: "trash", danger: true, rule: true, key: "Del" });
     }
     return out;
   };
@@ -606,25 +600,44 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const ITEMS = "application/x-drive-items";
   /** What a drag in this page moves; a page may not read it from the event
    *  before the drop. */
-  let dragged: string[] = [];
-  const over = (e: DragEvent, row?: Entry) => {
+  let dragged: Entry[] = [];
+  /** The folders from the vault to one of the columns. */
+  const wayTo = (id: string) => {
+    const i = trail().findIndex((d) => d.id === id);
+    return i < 0 ? [] : trail().slice(0, i + 1).map((d) => d.id);
+  };
+  const over = (e: DragEvent, row?: Dir, inside = "") => {
     const types = e.dataTransfer?.types ?? [];
     const moves = types.includes(ITEMS);
     // The nearest place that takes the drop says so; a file never does.
-    if (e.defaultPrevented || !(moves ? row : types.includes("Files")) || !writable()) return;
-    if (moves && dragged.includes(row!.id)) return void setDropping(null);
+    if (e.defaultPrevented || !(moves || types.includes("Files")) || !writable()) return;
+    const to = row ?? { id: folderId(), name: trail().at(-1)?.name ?? title() };
+    if (moves) {
+      // Not where they are, and no folder into itself.
+      const way = [...wayTo(inside || to.id), to.id];
+      if ((!row && (found() || p.recent)) || dragged.every((d) => own(d) === to.id) || dragged.some((d) => way.includes(d.id))) {
+        if (row && !inside) e.stopPropagation();
+        return void setDropping(null);
+      }
+    }
     e.preventDefault();
     e.dataTransfer!.dropEffect = moves ? "move" : "copy";
-    const to = row ?? { id: folderId(), name: folder()?.path.at(-1)?.name ?? title() };
     if (dropping()?.id !== to.id) setDropping({ id: to.id, name: to.name, moves });
   };
+  // A folder opens when a drag rests on it.
+  createEffect(on(() => dropping()?.id, (id) => {
+    if (!id || id === folderId() || narrow()) return;
+    const t = setTimeout(() => dropping()?.id === id && enter(id, "", true), 700);
+    onCleanup(() => clearTimeout(t));
+  }));
   const drop = (e: DragEvent, into?: string) => {
     if (e.defaultPrevented) return;
     e.preventDefault();
     setDropping(null);
     const inner = e.dataTransfer?.getData(ITEMS);
     if (inner) {
-      if (into) void move(JSON.parse(inner), into);
+      // What a drag of another tab holds is not known here.
+      if (dragged.length) void move(dragged, into ?? folderId());
       return;
     }
     const items = [...(e.dataTransfer?.items ?? [])];
@@ -638,48 +651,51 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     if (e.kind === "folder") return `Folder ${e.name}${e.saving ? ", saving" : ""}`;
     return `${worst(evidence(e))}. ${e.name}, ${size(f?.size)}, ${time(f?.mtimeMs)}${e.similar ? ", similar names in this folder" : ""}${e.conflict ? ", conflict: another device changed the same file" : ""}`;
   };
-  const common = (e: Entry, i: number) => ({
-    id: `row-${i}`,
-    role: "option" as const,
+  const menuAt = (x: number, y: number, of?: Entry[]) => {
+    setContext(null);
+    queueMicrotask(() => setContext({ x, y, of }));
+  };
+  const drags = (e: Entry) => ({
+    draggable: writable(),
+    onDragStart: (x: DragEvent) => {
+      dragged = selected().has(e.id) ? chosen() : [e];
+      x.dataTransfer!.setData(ITEMS, JSON.stringify(dragged.map((d) => d.id)));
+      x.dataTransfer!.effectAllowed = "move";
+    },
+    onDragOver: (x: DragEvent) => {
+      if (e.kind === "folder") over(x, e, own(e));
+    },
+    onDrop: (x: DragEvent) => {
+      if (e.kind === "folder" && dropping()?.id === e.id) drop(x, e.id);
+    },
+  });
+  /** What an item of the open list does, in its column and among the tiles. */
+  const item = (e: Entry, i: number, tile = false) => ({
     "aria-selected": selected().has(e.id),
     "aria-label": label(e),
     "aria-posinset": i + 1,
-    "aria-setsize": entries().length,
-    draggable: writable(),
-    onClick: (x: MouseEvent) => {
-      if (picking()) {
-        setSelected((s) => {
-          const n = new Set(s);
-          if (!n.delete(e.id)) n.add(e.id);
-          return n;
-        });
-        setFocus(i);
-        return;
-      }
-      click(x, i);
-      if (coarse()) open(e);
-    },
-    onDblClick: () => !picking() && open(e),
+    ...drags(e),
+    onClick: (x: MouseEvent) => click(x, e, tile),
+    onDblClick: () => e.kind === "file" && !picking() && !narrow() && view(e.id),
     onContextMenu: (x: MouseEvent) => {
       x.preventDefault();
       if (!selected().has(e.id)) {
         setSelected(new Set([e.id]));
-        setAnchor(i);
+        setHold(tile || e.kind === "folder");
+        setAnchor(entries().findIndex((y) => y.id === e.id));
       }
-      setFocus(i);
-      setContext(null);
-      queueMicrotask(() => setContext({ x: x.clientX, y: x.clientY }));
+      setFocus(entries().findIndex((y) => y.id === e.id));
+      menuAt(x.clientX, x.clientY);
     },
-    onDragStart: (x: DragEvent) => {
-      const ids = (dragged = selected().has(e.id) ? [...selected()] : [e.id]);
-      x.dataTransfer!.setData("application/x-drive-items", JSON.stringify(ids));
-      x.dataTransfer!.effectAllowed = "move";
-    },
-    onDragOver: (x: DragEvent) => {
-      if (e.kind === "folder") over(x, e);
-    },
-    onDrop: (x: DragEvent) => {
-      if (e.kind === "folder") drop(x, e.id);
+  });
+  const common = (e: Entry, i: number) => ({ id: `row-${i}`, role: "option" as const, "aria-setsize": entries().length, ...item(e, i) });
+  /** The same for a folder on the way to the open one, or a tile in it. */
+  const beside = (e: Entry) => ({
+    ...drags(e),
+    onClick: () => (e.kind === "folder" ? enter(e.id, "", true) : enter(own(e), e.id, true)),
+    onContextMenu: (x: MouseEvent) => {
+      x.preventDefault();
+      menuAt(x.clientX, x.clientY, [e]);
     },
   });
 
@@ -688,16 +704,14 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     <Show when={coarse() && !picking()}>
       <button class="btn quiet icon more" aria-label={`Actions for ${m.entry.name}`}
         style={grid()
-          ? { transform: `translate(${8 + ((m.index % across()) + 1) * tile().w - 56}px, ${8 + (Math.floor(m.index / across()) + 1) * tile().h - 56}px)` }
-          : { transform: `translateY(${m.index * row()}px)`, height: `${row()}px`, right: "calc(var(--edge) - 12px)" }}
+          ? { right: "auto", left: `${tiles().edge + (m.index % across()) * (tiles().w + tiles().gap) + tiles().w - 46}px`, top: `${tiles().edge + Math.floor(m.index / across()) * lineH() + tiles().h - 46}px`, height: "44px" }
+          : { top: `${m.index * row()}px`, height: `${row()}px`, right: "2px" }}
         onClick={(x) => {
           x.stopPropagation();
-          setSelected(new Set([m.entry.id]));
-          setAnchor(m.index);
           setFocus(m.index);
           setContext(null);
           // After this tap has ended, or it would count as one outside.
-          setTimeout(() => setContext({ x: x.clientX, y: x.clientY }));
+          setTimeout(() => setContext({ x: x.clientX, y: x.clientY, of: [m.entry] }));
         }}>
         <Icon name="more" />
       </button>
@@ -742,13 +756,164 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     );
   };
 
-  const path = () => folder()?.path ?? [];
+  // -- what shows ---------------------------------------------------------------------
+  const path = () => trail().slice(1);
+  const results = () => !!query().trim() && !!found();
   const between = (): Choice[] => {
-    const l = !path().length ? [] : narrow() ? [{ id: vault()!.root, name: title() }, ...path().slice(0, -1)] : path().slice(0, -2);
+    const l = narrow() ? trail().slice(0, -1) : trail().slice(1, -2);
     return l.map((c) => ({ id: c.id, label: c.name, icon: c.id === vault()!.root ? "vault" : "folder" }));
   };
   const Crumb = (c: { id: string; name: string; here?: boolean }) => (
-    <button class="cut" classList={{ here: c.here }} title={c.name} aria-current={c.here ? "page" : undefined} onClick={() => void openFolder(c.id)}>{c.name}</button>
+    <button class="cut" classList={{ here: c.here, target: dropping()?.id === c.id && !c.here }} title={c.name} aria-current={c.here ? "page" : undefined} onClick={() => enter(c.id, "", !c.here)}
+      onDragOver={(e) => over(e, c)} onDrop={(e) => dropping()?.id === c.id && drop(e, c.id)}>{c.name}</button>
+  );
+  const Way = () => (
+    <nav class="crumbs" aria-label="Folder path">
+      <Show when={cameFrom()}>
+        <button class="cut" title={`Back to the results for ${cameFrom()}`} onClick={backToResults}>Results for “{cameFrom()}”</button>
+        <Icon name="right" />
+      </Show>
+      <Show when={!path().length || !narrow()}>
+        <Crumb id={vault()!.root} name={title()} here={!path().length} />
+      </Show>
+      <Show when={between().length}>
+        <Show when={!narrow()}><Icon name="right" /></Show>
+        <Menu label="Folders above" items={between()} onSelect={(id) => enter(id, "", true)} trigger={(t) => (
+          <button {...t} class="above" aria-label="Folders above" title="Folders above">…</button>
+        )} />
+      </Show>
+      <For each={path().slice(narrow() ? -1 : -2)}>
+        {(c) => (
+          <>
+            <Icon name="right" />
+            <Crumb id={c.id} name={c.name} here={c.id === path().at(-1)!.id} />
+          </>
+        )}
+      </For>
+    </nav>
+  );
+  const pickView = (g: boolean) => (setTiled(g), localStorage.setItem("view", g ? "grid" : "list"));
+  const Found = () => (
+    <>
+      <span class="grow" role="status">
+        {found()!.total > found()!.entries.length
+          ? `The first ${found()!.entries.length} of ${found()!.total} matches; type more of the name`
+          : `${plural(found()!.total, "match", "matches")} on this device`}
+        {found()!.coverage && found()!.coverage!.indexed < found()!.coverage!.total ? `; ${found()!.coverage!.total - found()!.coverage!.indexed} items are not indexed yet` : ""}
+        {unindexed(found()!.coverage?.content)}
+      </span>
+      <Show when={path().length && !p.recent}>
+        <label class="check"><input type="checkbox" checked={inside()} onChange={(e) => setInside(e.currentTarget.checked)} /><span>Only in this folder</span></label>
+      </Show>
+    </>
+  );
+  /** Nothing to list, and what to do about it. */
+  const Blank = () => (
+    <State>
+      <Show when={!found()} fallback={
+        <Show when={query().trim()} fallback={<><h2>No files yet</h2><p>The files that arrived last show here, from every device.</p></>}>
+          <h2>Nothing matches</h2>
+          <p>The search looks at names, at the text of documents and at the tags of pictures, songs and videos {inside() && path().length ? "in this folder and below it" : "in the whole vault"}{unindexed(found()?.coverage?.content)}.</p>
+          <button class="btn" onClick={endSearch}>Clear the search</button>
+        </Show>
+      }>
+        <h2>This folder is empty</h2>
+        <p>{!writable() ? "Files that are added to it show here." : coarse() ? "Files are encrypted on this device before they are sent." : "Drop files anywhere here. They are encrypted on this device before they are sent."}</p>
+        <Show when={writable()}>
+          <div class="actions">
+            <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
+            <button class="btn" onClick={newHere}>New folder</button>
+          </div>
+        </Show>
+      </Show>
+    </State>
+  );
+  const ready = () => !!(p.recent ? found() : folder()?.id === folderId() || (folder() && entries().length));
+  /** The one file above, unless the tiles stay for a selection. */
+  const file = () => (!hold() && one()?.kind === "file" ? one() : null);
+  /** The one folder that is selected and not open: a look into it. */
+  const glance = () => (!hold() && one()?.kind === "folder" ? one() : null);
+  const [glanced, setGlanced] = createSignal<{ id: string; entries: Entry[] } | null>(null);
+  createEffect(on([() => glance()?.id, epoch], ([id]) => {
+    if (!id) return void setGlanced(null);
+    if (known(id)) setGlanced({ id, entries: known(id)!.entries });
+    // Going through folders by key reads the one where it rests.
+    const t = setTimeout(async () => {
+      const f = await look(id);
+      if (f && glance()?.id === id) setGlanced(f);
+    }, 120);
+    onCleanup(() => clearTimeout(t));
+  }));
+  const peeked = createMemo(() => (glance() && glanced()?.id === glance()!.id ? inOrder(glanced()!.entries, sort()).map((e) => ({ ...e, parent: glance()!.id })) : []));
+  const far = () => !!found() || !!p.recent;
+  const place1 = () => (results() ? "Results" : p.recent ? "Recent" : (trail().at(-1)?.name ?? title()));
+  const listed = () => (glance() ? peeked() : !hold() && chosen().length > 1 ? chosen() : entries());
+  const listName = () => (glance() ? glance()!.name : !hold() && chosen().length > 1 ? "Selection" : place1());
+  const about = () => one() ?? (chosen().length || far() ? null : openDir());
+  const acted = () => (chosen().length ? chosen() : about() ? [about()!] : []);
+
+  const Upper = () => (
+    <>
+      <Show when={file()?.id} fallback={
+        <div class="stage">
+          <header class="top">
+            <b class="cut">{listName()}</b>
+            <span class="pos">{hold() && chosen().length ? `${chosen().length} of ` : ""}{ready() ? plural(listed().length, "item") : ""}</span>
+            <Show when={coarse() && !glance() && entries().length}>
+              <button class="btn" onClick={() => (picking() ? (setPicking(false), setSelected(new Set<string>()), setHold(false)) : (setPicking(true), setHold(true)))}>{picking() ? "Done" : "Select"}</button>
+            </Show>
+            <Show when={listed().length}><Picker grid={tiled()} onPick={pickView} /></Show>
+          </header>
+          <Show when={ready() && !folderError()}>
+            <Show when={listed().length} fallback={<Show when={!glance()} fallback={<State><p>{glanced() ? "This folder is empty." : ""}</p></State>}><Show when={!above(layout())} fallback={<State><p>The first files are on their way.</p></State>}><Blank /></Show></Show>}>
+              <Spread items={listed()} label="Files in the preview" grid={tiled()} far={far() && !glance()} place={`${spot()} ${glance()?.id ?? ""} ${query()}`}
+                attrs={(e, i) => (glance() ? { "aria-label": label(e), "aria-selected": false, "aria-posinset": i + 1, ...beside(e) } : item(e, i, true))}
+                classes={(e) => ({ target: dropping()?.id === e.id })}
+                onOpen={(e) => (glance() ? beside(e).onClick() : e.kind === "folder" ? enter(e.id) : select(e.id))}
+                onToggle={(e) => !glance() && (flip(e.id), setHold(true), setFocus(entries().findIndex((x) => x.id === e.id)))}
+                onKey={(x) => shared(x) && x.preventDefault()} />
+            </Show>
+          </Show>
+        </div>
+      }>
+        {(id) => (
+          <Show when={!viewing()} fallback={<div class="stage" />}>
+            <FileStage list={files()} at={id()} big={big()} onBig={setBig} onGo={select} onView={() => view(id())}
+              before={<Show when={narrow()}><IconButton icon="left" label="Close the preview" onClick={() => setCover(false)} /></Show>}
+              field={narrow() && namingId() === id() ? <Field entry={one()!} /> : undefined} />
+          </Show>
+        )}
+      </Show>
+      <Details entry={about()} many={chosen().length > 1 ? chosen() : []} name={place1()} place={p.recent} holds={ready() ? listed().length : undefined}
+        search={results() && !chosen().length ? <Found /> : undefined} actions={choices(acted(), false)} onAct={(a) => act(a, acted())} />
+    </>
+  );
+  /** The heading of the open folder on a narrow window. */
+  const FolderBar = () => (
+    <Show when={!picking()} fallback={
+      <div class="bar picking" role="group" aria-label="Selection">
+        <b class="grow" role="status">{plural(chosen().length, "item")} selected</b>
+        <Menu label="Actions for the selection" items={choices().filter((c) => c.id !== "open")} onSelect={(a) => act(a)} trigger={(t) => (
+          <button {...t} class="btn" disabled={!chosen().length}>Actions</button>
+        )} />
+        <button class="btn" onClick={() => (setPicking(false), setSelected(new Set<string>()))}>Done</button>
+      </div>
+    }>
+      <div class="bar folder-bar">
+        <div class="what">
+          <Show when={namingId() && namingId() === openDir()?.id} fallback={<b class="cut">{place1()}</b>}><Field entry={openDir()!} /></Show>
+          <span>{ready() ? plural(entries().length, "item") : ""}</span>
+        </div>
+        <Show when={entries().length}><button class="btn" onClick={() => setPicking(true)}>Select</button></Show>
+        <Show when={!found() && openDir()}>
+          <Menu label="Actions for this folder" items={choices([openDir()!])} onSelect={(a) => act(a, [openDir()!])} trigger={(t) => (
+            <button {...t} class="btn icon" aria-label="Actions for this folder"><Icon name="more" /></button>
+          )} />
+        </Show>
+        <Show when={entries().length}><Picker grid={tiled()} onPick={pickView} /></Show>
+      </div>
+      <Show when={results()}><div class="bar"><Found /></div></Show>
+    </Show>
   );
 
   return (
@@ -757,94 +922,60 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       onDragOver={(e) => over(e)}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropping(null)}
       onDragEnd={() => setDropping(null)}
+      // The row that a drag began on may be gone, and then nothing ends it.
+      onPointerMove={() => dropping() && setDropping(null)}
       onDrop={(e) => drop(e)}
     >
       <h1 class="sr">{p.recent ? "Recent" : (path().at(-1)?.name ?? title())}</h1>
       <div class="bar tools">
-        <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
-        <Show when={!p.recent} fallback={<h2 class="crumbs plain">Recent</h2>}>
-          <nav class="crumbs" aria-label="Folder path">
-            <Show when={!path().length || !narrow()}>
-              <Crumb id={vault()!.root} name={title()} here={!path().length} />
-            </Show>
-            <Show when={between().length}>
-              <Show when={!narrow()}><span aria-hidden="true">/</span></Show>
-              <Menu label="Folders above" items={between()} onSelect={(id) => void openFolder(id)} trigger={(t) => (
-                <button {...t} class="above" aria-label="Folders above" title="Folders above">…</button>
-              )} />
-            </Show>
-            <For each={path().slice(narrow() ? -1 : -2)}>
-              {(c) => (
-                <>
-                  <span aria-hidden="true">/</span>
-                  <Crumb id={c.id} name={c.name} here={c.id === path().at(-1)!.id} />
-                </>
-              )}
-            </For>
-          </nav>
+        <Show when={SHARED} fallback={<span class="app">Drive</span>}><Back /></Show>
+        <Show when={!results()} fallback={<div class="crumbs"><b class="cut">Results for “{query().trim()}”</b></div>}>
+          <Show when={!p.recent} fallback={<div class="crumbs"><b>Recent</b></div>}><Way /></Show>
         </Show>
-        <Show when={chosen().length && !picking()}>
-          <Menu label="Actions for the selection" items={choices()} onSelect={act} trigger={(t) => (
-            <button {...t} class="btn">{chosen().length === 1 ? "Actions" : `${chosen().length} selected`}</button>
-          )} />
-        </Show>
-        <Show when={!p.recent}>
+        <div class="find">
+          <Icon name="search" />
+          <input ref={search} class="input search" type="search" placeholder="Search" aria-label="Search names and content in this vault" value={query()} onInput={(e) => (setQuery(e.currentTarget.value), !e.currentTarget.value && endedSearch())}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") (endSearch(), takeFocus());
+              if (e.key === "ArrowDown" || e.key === "Enter") (e.preventDefault(), takeFocus());
+            }} />
+          <Show when={query()} fallback={<kbd aria-hidden="true">/</kbd>}><IconButton icon="close" label="Clear search" onClick={() => (endSearch(), search.focus())} /></Show>
+        </div>
+        <button class="btn" aria-label="New folder" disabled={!writable() || p.recent} title={p.recent ? "Open a folder first" : undefined} onClick={newHere}>
+          <Icon name="newfolder" />
+          <span class="label-wide">New folder</span>
+        </button>
         <Menu
           label="Upload"
           items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }]}
           onSelect={(id) => (id === "files" ? pick : pickFolder).click()}
           trigger={(t) => (
-            <button {...t} class="btn" classList={{ primary: !bare() }} aria-label="Upload" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
+            <button {...t} class="btn" classList={{ primary: !bare() }} aria-label="Upload" disabled={!writable() || p.recent} title={p.recent ? "Open a folder first" : writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
               <Icon name="upload" />
               <span class="label-wide">Upload</span>
             </button>
           )}
         />
-        <button class="btn" aria-label="New folder" disabled={!writable()} onClick={() => setNaming("folder")}>
-          <Icon name="plus" />
-          <span class="label-wide">New folder</span>
-        </button>
-        </Show>
-        <input ref={search} class="input search" type="search" placeholder="Search this vault" aria-label="Search names and content in this vault" value={query()} onInput={(e) => setQuery(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") (setQuery(""), takeFocus());
-            if (e.key === "ArrowDown" || e.key === "Enter") (e.preventDefault(), takeFocus());
-          }} />
-        <IconButton icon={grid() ? "list" : "grid"} label={grid() ? "Show as list" : "Show as grid"} onClick={() => (setGrid(!grid()), localStorage.setItem("view", grid() ? "grid" : "list"))} />
         <input ref={pick} type="file" multiple hidden onChange={(e) => (fromInput(e.currentTarget.files), (e.currentTarget.value = ""))} />
         <input ref={pickFolder} type="file" hidden {...{ webkitdirectory: true }} onChange={(e) => (fromInput(e.currentTarget.files), (e.currentTarget.value = ""))} />
       </div>
-      <Show when={picking()}>
-        <div class="bar picking" role="group" aria-label="Selection">
-          <span class="grow" role="status">{plural(chosen().length, "item")} selected</span>
-          <Menu label="Actions for the selection" items={choices().filter((c) => c.id !== "open")} onSelect={act} trigger={(t) => (
-            <button {...t} class="btn" disabled={!chosen().length}>Actions</button>
-          )} />
-          <button class="btn" onClick={() => (setPicking(false), setSelected(new Set<string>()))}>Done</button>
-        </div>
-      </Show>
-      <Show when={query().trim() && found()?.coverage}>
-        <div class="bar">
-          <span class="grow dim" role="status">
-            {found()!.total > found()!.entries.length
-              ? `The first ${found()!.entries.length} of ${found()!.total} matches; type more of the name`
-              : `${plural(found()!.total, "match", "matches")} on this device`}
-            {found()!.coverage!.indexed < found()!.coverage!.total ? `; ${found()!.coverage!.total - found()!.coverage!.indexed} items are not indexed yet` : ""}
-            {unindexed(found()!.coverage!.content)}
-          </span>
-          <Show when={path().length && !p.recent}>
-            <label class="check"><input type="checkbox" checked={inside()} onChange={(e) => setInside(e.currentTarget.checked)} /><span>Only in this folder</span></label>
-          </Show>
-          <button class="btn" onClick={() => setQuery("")}>Clear search</button>
-        </div>
-      </Show>
-      <div class="body">
-        <Show when={dropping()}>
-          {(to) => <div class="drop-hint"><span class="cut">{to().moves ? "Move" : "Drop to upload"} into {to().name}</span></div>}
+      <Halves cover={cover() && !!file()} taps={picking()} upper={<Upper />} bar={<FolderBar />}>
+        <Show when={!narrow()}>
+          <For each={above1().map((d) => d.id)}>
+            {(id, i) => {
+              const dir = () => trail().find((d) => d.id === id) ?? { id, name: "" };
+              return (
+                <Column id={id} name={dir().name} way={trail()[i() + 1]?.id} order={sort()} attrs={beside} classes={(e) => ({ target: dropping()?.id === e.id, asked: context()?.of?.[0].id === e.id })}
+                  naming={namingId()} field={(e) => <><Icon name={kindOf(e)} /><Field entry={e} /></>} target={dropping()?.id === id}
+                  onDragOver={(e) => over(e, dir())} onDrop={(e) => dropping()?.id === id && drop(e, id)} />
+              );
+            }}
+          </For>
         </Show>
         <div
           ref={content}
           class="content"
+          classList={{ far: far(), finger: coarse() && !picking(), target: dropping()?.id === folderId() && dropping()!.moves }}
           tabindex="-1"
           aria-busy={loadingFolder() || searching()}
           onPointerEnter={(e) => e.pointerType !== "touch" && setPointing(true)}
@@ -855,7 +986,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
           onPointerCancel={(e) => e.pointerType === "touch" && lift()}
           onScroll={() => (setTop(content.scrollTop), remember())}
           onKeyDown={keydown}
-          onClick={(e) => (e.target === content || e.target === list) && !picking() && setSelected(new Set<string>())}
+          onClick={(e) => (e.target === content || e.target === list) && !picking() && (setSelected(new Set<string>()), setHold(false))}
         >
           <Show when={!folderError()} fallback={
             <State>
@@ -866,13 +997,18 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
             <Show when={p.recent ? found() : folder()} fallback={
               <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
+              <div class="head cols">
+                <Header by="name" label="Name" />
+                <Show when={far()}><span class="folder">Folder</span><span class="ago">{p.recent && !results() ? "Arrived" : "Modified"}</span></Show>
+                <span class="marks">Evidence</span>
+                <Header by="size" label="Size" class="right size" />
+                <Show when={!far()}><Header by="time" label="Modified" class="right when" /></Show>
+              </div>
               <Show when={!p.recent && !found()}><UploadingHere /></Show>
-              <Show when={(entries().length || above(layout())) && !grid()}>
-                <div class="head cols">
-                  <Header by="name" label="Name" />
-                  <span class="marks">Evidence</span>
-                  <Header by="size" label="Size" class="right size" />
-                  <Header by="time" label="Modified" class="right when" />
+              <Show when={naming() === "folder"}>
+                <div class="rename in-flow" style={{ height: `${row()}px` }}>
+                  <Icon name="folder" />
+                  <NameField value="" check={(n) => free(folderId(), n)} onSave={(n) => void attempt(() => newFolder(n))} onEnd={named} />
                 </div>
               </Show>
               <Show when={above(layout())}>
@@ -887,28 +1023,9 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                 </ul>
               </Show>
               <Show when={entries().length} fallback={
-                <Show when={!above(layout())}>
-                <State>
-                  <Show when={!found()} fallback={
-                    <Show when={query().trim()} fallback={<><h2>No files yet</h2><p>The files that arrived last show here, from every device.</p></>}>
-                      <h2>Nothing matches</h2>
-                      <p>The search looks at names, at the text of documents and at the tags of pictures, songs and videos {inside() && path().length ? "in this folder and below it" : "in the whole vault"}{unindexed(found()?.coverage?.content)}.</p>
-                      <button class="btn" onClick={() => setQuery("")}>Clear the search</button>
-                    </Show>
-                  }>
-                    <h2>This folder is empty</h2>
-                    <p>{!writable() ? "Files that are added to it show here." : coarse() ? "Files are encrypted on this device before they are sent." : "Drop files anywhere here. They are encrypted on this device before they are sent."}</p>
-                    <Show when={writable()}>
-                      <div class="actions">
-                        <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
-                        <button class="btn" onClick={() => setNaming("folder")}>New folder</button>
-                      </div>
-                    </Show>
-                  </Show>
-                </State>
-                </Show>
+                <Show when={!above(layout())}><Show when={narrow()} fallback={<p class="none">{found() ? "Nothing to show" : "Nothing in here"}</p>}><Blank /></Show></Show>
               }>
-                <div class="rows" style={{ height: grid() ? `${Math.ceil(entries().length / across()) * tile().h + 16}px` : `${entries().length * row()}px`, opacity: searching() && query() ? 0.6 : 1 }}>
+                <div class="rows" style={{ height: grid() ? `${Math.ceil(entries().length / across()) * lineH() - tiles().gap + 2 * tiles().edge}px` : `${entries().length * row()}px`, opacity: searching() && query() ? 0.6 : 1 }}>
                   <div
                     ref={list}
                     class="list"
@@ -929,47 +1046,32 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                     <For each={ids()}>
                       {(id) => {
                         const s = rowOf(id);
-                        const f = () => facts[key(s.entry)];
-                        const classes = () => ({ focus: focus() === s.index, saving: s.entry.saving, target: dropping()?.id === s.entry.id });
+                        const classes = () => ({
+                          focus: focus() === s.index, saving: s.entry.saving, target: dropping()?.id === s.entry.id, asked: context()?.of?.[0].id === id,
+                          odd: s.index % 2 === 0, joins: s.index > 0 && selected().has(id) && selected().has(entries()[s.index - 1]?.id),
+                        });
+                        const spotOf = () => (grid()
+                          ? { width: `${tiles().w}px`, height: `${tiles().h}px`, transform: `translate(${tiles().edge + (s.index % across()) * (tiles().w + tiles().gap)}px, ${tiles().edge + Math.floor(s.index / across()) * lineH()}px)` }
+                          : { top: `${s.index * row()}px`, height: `${row()}px` });
                         return (
-                          <Show when={!grid()} fallback={
-                            <div {...common(s.entry, s.index)} class="tile" classList={classes()}
-                              style={{ transform: `translate(${8 + (s.index % across()) * tile().w}px, ${8 + Math.floor(s.index / across()) * tile().h}px)` }}>
-                              <Show when={picking() && selected().has(s.entry.id)}><span class="picked"><Icon name="check" /></span></Show>
-                              <div class="pic"><Picture entry={s.entry} role="thumbnail" /></div>
-                              <div class="name"><Name text={s.entry.name} /></div>
-                              <Show when={s.entry.kind === "file"}><div class="under"><Strip flags={evidence(s.entry)} /><Show when={s.entry.conflict}><span class="mark conflict">conflict</span></Show></div></Show>
-                            </div>
-                          }>
-                            <div {...common(s.entry, s.index)} class="item cols" classList={classes()}
-                              style={{ transform: `translateY(${s.index * row()}px)`, height: `${row()}px` }}>
-                              <div class="name">
-                                <Show when={!(picking() && selected().has(s.entry.id))} fallback={<span class="picked"><Icon name="check" /></span>}>
-                                  <Show when={s.entry.media} fallback={<Icon name={s.entry.kind} />}>
-                                    <Picture entry={s.entry} role="thumbnail" class="thumb" />
-                                  </Show>
-                                </Show>
-                                <Name text={s.entry.name} />
-                                <Show when={found()}>
-                                  <span class="cut dim small where">
-                                    {s.entry.at && s.entry.path === `/${s.entry.name}` ? "" : `${s.entry.path!.slice(0, -s.entry.name.length)} `}{s.entry.at ? `${s.entry.device ? `from ${s.entry.device}, ` : ""}${ago(s.entry.at * 1000)}` : ""}
-                                  </span>
-                                </Show>
-                                <Show when={s.entry.within}><span class="small dim">in its {s.entry.within}</span></Show>
-                                <Show when={s.entry.similar}><span class="mark similar" title="Another name here differs only in case or accents">similar names</span></Show>
-                                <Show when={s.entry.conflict && s.entry.kind === "file"}><span class="mark conflict" title="Another device changed the same file. Compare the two, then rename or delete this one">conflict</span></Show>
-                                <Show when={s.entry.saving}><span class="small dim">Saving</span></Show>
-                              </div>
-                              <span class="marks"><Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show></span>
-                              <span class="right dim size">{s.entry.kind === "file" ? (f()?.error ? "unreadable" : size(f()?.size)) : ""}</span>
-                              <span class="right dim when">{time(f()?.mtimeMs)}</span>
-                            </div>
-                          </Show>
+                          <div {...common(s.entry, s.index)} class={grid() ? "tile" : "item cols"} classList={classes()} style={spotOf()}>
+                            <Show when={!grid()} fallback={<TileFace entry={s.entry} under={underOf(s.entry, far())} />}><Cells entry={s.entry} far={far()} /></Show>
+                          </div>
                         );
                       }}
                     </For>
                   </div>
                   {/* Beside the list, which may hold nothing but its options. */}
+                  <Show when={namingId() && !(narrow() && cover()) ? live().get(namingId()!) : undefined}>
+                    {(s) => (
+                      <div class="rename" style={grid()
+                        ? { left: `${tiles().edge + (s().index % across()) * (tiles().w + tiles().gap)}px`, right: "auto", width: `${tiles().w}px`, height: `${row()}px`, top: `${tiles().edge + Math.floor(s().index / across()) * lineH() + tiles().h - row()}px` }
+                        : { top: `${s().index * row()}px`, height: `${row()}px` }}>
+                        <Icon name={kindOf(s().entry)} />
+                        <Field entry={naming() as Entry} />
+                      </div>
+                    )}
+                  </Show>
                   <Show when={coarse() && !picking()}>
                     <For each={ids()}>
                       {(id) => {
@@ -983,30 +1085,20 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
             </Show>
           </Show>
         </div>
-        <Show when={panel()}>
-          <Panel entry={one()} count={chosen().length} onClose={() => (setPanel(false), takeFocus())} onView={() => view(one()!.id)} onVersions={() => setVersions(one())}
-            onRename={() => setNaming(one())} onMove={() => setMoving([one()!.id])} onTrash={() => trash([one()!])} writable={writable()} />
+        <Show when={dropping()}>
+          {(to) => <div class="drop-hint"><span class="cut">{to().moves ? "Move" : "Drop to upload"} into {to().name}</span></div>}
         </Show>
-      </div>
+      </Halves>
       <Show when={context()} keyed>
-        {(at) => <Menu label="Actions" at={at} items={choices()} onSelect={act} onClose={() => setContext(null)} />}
+        {(at) => <Menu label="Actions" at={at} items={choices(at.of ?? chosen())} onSelect={(a) => (a === "pick" && at.of && setSelected(new Set(at.of.map((e) => e.id))), act(a, at.of ?? chosen()))} onClose={() => (setContext(null), setTimeout(() => document.activeElement === document.body && !naming() && takeFocus()))} />}
       </Show>
-      <Show when={naming()} keyed>
-        {(n) =>
-          n === "folder" ? (
-            <NameDialog title="New folder" value="" button="Create" onClose={() => (setNaming(null), takeFocus())} onSave={newFolder} />
-          ) : (
-            <NameDialog title="Rename" value={n.name} button="Rename" onClose={() => (setNaming(null), takeFocus())} onSave={(name) => rename(n, name)} />
-          )
-        }
-      </Show>
-      <Show when={moving()}>
-        <FolderPicker title={`Move ${plural(moving()!.length, "item")}`} button="Move here" exclude={moving()!} onClose={() => setMoving(null)}
-          onPick={(to) => { const ids = moving()!; setMoving(null); void move(ids, to); }} />
+      <Show when={moving()} keyed>
+        {(l) => <FolderPicker title={`Move ${l.length === 1 ? l[0].name : plural(l.length, "item")} to`} button="Move here" exclude={l.map((e) => e.id)} here={l.every((e) => own(e) === own(l[0])) ? own(l[0]) : undefined}
+          onClose={() => (setMoving(null), takeFocus())} onPick={(to) => (setMoving(null), void move(l, to))} />}
       </Show>
       <Show when={leavingTo()} keyed>{(ids) => <ToVault ids={ids} onClose={() => (setLeavingTo(null), takeFocus())} />}</Show>
       <Show when={viewing()}>
-        <Viewer list={pictures()} at={viewing()!} onGo={view} onClose={endView} />
+        <Viewer list={files()} at={viewing()!} big={big()} onBig={setBig} onGo={view} onClose={endView} />
       </Show>
       <Show when={versions()} keyed>{(e) => <Versions entry={e} onClose={() => setVersions(null)} />}</Show>
     </div>

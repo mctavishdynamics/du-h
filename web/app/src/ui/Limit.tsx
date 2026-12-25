@@ -102,7 +102,7 @@ function SetLimit(p: { now: Limit; look?: boolean; onClose: () => void }) {
       // The service stored a part of it late; the rest has the rule's new mark.
       const rest = await core.call<Limit>("versionLimit");
       if (!rest.waits && rest.versions) gone += (await change("confirmVersionLimit", { id: rest.rule.id }))?.purged ?? 0;
-      say(seen.versions ? `The limit is set, and ${plural(Math.max(gone, seen.versions), "earlier version")} ${Math.max(gone, seen.versions) === 1 ? "is" : "are"} deleted for good. A cleanup frees the storage.` : "The limit is set.");
+      say(seen.versions ? `The limit is set, and ${plural(Math.max(gone, seen.versions), "earlier version")} ${Math.max(gone, seen.versions) === 1 ? "is" : "are"} deleted forever. A cleanup frees the storage.` : "The limit is set.");
       p.onClose();
     });
   return (
@@ -133,7 +133,7 @@ function SetLimit(p: { now: Limit; look?: boolean; onClose: () => void }) {
       </Dialog>
     }>
       {(l) => (
-        <Dialog title={l().versions ? `Delete ${plural(l().versions, "earlier version")} for good?` : "Nothing goes now"} alert wide onClose={p.onClose} footer={
+        <Dialog title={l().versions ? `Delete ${plural(l().versions, "earlier version")} forever?` : "Nothing goes now"} alert wide onClose={p.onClose} footer={
           <>
             <button class="btn" onClick={p.onClose}>Not now</button>
             <button class="btn" classList={{ danger: !!l().versions, primary: !l().versions }} disabled={busy()} onClick={() => void confirm()}>

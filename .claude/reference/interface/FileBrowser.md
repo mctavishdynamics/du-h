@@ -2,7 +2,7 @@
 
 ## Description
 
-The main view: folders and files of a vault in grid or list, with selection, transfers in place and the preview panel.
+The main view: the folders and files of a vault in columns, with a large preview and the details of what is selected above them.
 
 ## Entry
 
@@ -14,43 +14,73 @@ An unlocked vault is open.
 
 ## Layout
 
-- A sidebar with vaults, the folder tree, recent files, transfers and trash at the top, and storage, devices, settings and lock at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
-- The folder tree keeps its height while the pointer is on an entry below it, so that a change of the folders moves no entry away under a click.
-- Back and Forward lead through folders, searches and surfaces to the row that was selected, with buttons before the path, Alt with an arrow key and the side buttons of the mouse. A lock clears the way.
-- The path always shows the vault and the open folder; what is between them folds into a menu when it is long.
-- A top bar with breadcrumbs, then upload, new folder and search. The view toggle, used less often, sits at its right end as a quieter icon button with a label for assistive technology and a tooltip.
-- The content area in grid or list; the [PreviewPanel](./PreviewPanel.md#preview-panel) opens at the side.
-- The columns of the list sort by name, size and modified time, up or down. Folders come first. The client remembers the order, and while the vault is open the scroll position and the focused item of each folder. A small picture takes the same place as an icon, so that names start on one line.
-- The list shows name, evidence strip, size, modified time and transfer state. The grid shows thumbnails with the name below, and the compact evidence strip on a line of its own under the name.
-- A long name is cut in its middle, so that its end and its extension show; its whole text is in a tooltip and in the preview panel.
-- The open folder has its whole name in the breadcrumbs, then its parent. The folders between the top and the parent are in a menu; a narrow window shows the menu and the open folder only.
-- Widths follow the text size. When a name would have less than 12 times the text size, the modified time leaves the list.
+### Frame
+
+- A bar at the top with the path, then search, new folder and upload. A bar at the foot with the places as tabs at its left, and transfers, used space, settings and lock at its right.
+- Between them two halves. The upper one holds the preview and, at its right, the details. The lower one is always columns. A divider between them moves by pointer and arrow keys, and the client remembers it. In a low window both halves keep a useful height.
+- The tabs are Files, Recent, Shared and Trash. Resting on a tab that is not open shows a small look into it above the tab, with its first four items, which can be opened from there.
+- What needs the owner and has no other place stands before the transfers, with a lamp and as a button that leads to it, such as a recovery kit that was not tested, a second device that is missing or space that runs out. The most urgent one shows, and the others are in its menu.
+- Transfers say what moves and how far it is, or how many need the owner. The used space leads to the storage and its copies.
+
+### Path
+
+- The path always shows the vault and the open folder; what is between them folds into a menu when it is long. The open folder has its whole name.
+- Back and Forward lead through folders, searches and surfaces to the row that was selected: the buttons of the browser, on the desktop two buttons before the path, Alt with an arrow key and the side buttons of the mouse. A lock clears the way.
+
+### Columns
+
+- One column for each folder from the vault to the open one. The last one is the open folder and takes the width that is left. They scroll sideways to the last one when they do not fit.
+- A click on a folder opens its column. A click on a file selects it and shows it above.
+- A row of the open folder shows icon, name, transfer state, evidence strip and size. Its heading sorts by name, size and modified time, up or down, and shows the modified time when the column is wide enough. The columns before it show icon and name. Folders come first. The client remembers the order, and while the vault is open the scroll position and the focused item of each folder.
+- Recent and search results have one column, with the folder and the time of each file.
+
+### Preview
+
+- With one file selected, its large preview, with Enlarge, the previous and the next file, and Full screen. Enlarge always shows it larger and shows only where there is a preview. Full screen covers the whole window; its Close is at the right end, as Full screen is.
+- With a folder open, with several items selected or with search results, their thumbnails as tiles or as a list. The choice between both is in the heading of this half and only there while it lists items.
+- A tile has a thumbnail, the name and the evidence strip, and in Recent and in search results the folder and the time. A click opens it. For everything else it is the same item as its row: menu, Control and Shift selection, dragging and dropping. While some tiles are selected all stay in place.
+
+### Details
+
+The [PreviewPanel](./PreviewPanel.md#preview-panel): what is selected, its properties, and its actions below them. When the panel is too low for both, the actions stay in sight and the properties scroll.
+
+### Names
+
+A long name is cut in its middle, so that its end and its extension show; its whole text is in a tooltip and in the details.
+
+### Widths
+
+Widths and heights follow the text size. When a name would have less than 12 times the text size, the modified time leaves the column.
+
+### Narrow
+
+- Below 760 pixels there is one column. It lists the open folder, as rows or tiles, and a selected file covers it with its preview, actions and details, and a way back.
+- The heading of the folder has Select, a menu with the actions of the folder and the choice of rows or tiles.
+- The tabs stand at the foot with an icon each, and a fifth one, More, holds transfers, settings, what needs the owner and lock.
+- Transfers that move have a line above the tabs. It covers nothing.
 
 ## Behaviour
 
 - A folder of the vault is read whole from the verified catalog. Only the visible window plus a modest overscan of rows is drawn and decoded; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
 - Dropping files or folders from the system starts an upload with preflight that lists unsupported names, inaccessible entries, links, quota, duplicate selections and collisions before anything is sent; relative paths and empty folders are kept. The files go to the folder that was open, or under the pointer, when they were dropped. While a file is dragged, a hint that stays in view names that folder, and a folder row under the pointer is marked. Until the first file is queued, a tray says what is being prepared, with a way to stop.
-- While search results show, nothing can be added, and the results say
-- so: they are not one folder.
+- While search results show, nothing can be added, and the results say that they are not one folder.
 - An action reaches only selected items that are in view. Another query or folder clears the selection.
-- A moved item goes back with Undo in the message when all came from one folder. Ctrl+Z does the same while the message shows.
 - The menu key and Shift+F10 open the menu of the row that the keyboard is on.
 - The folders of a drop are made in one signed revision.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
 - No row moves away under the pointer because an upload ends. While the pointer is over the list, a file that arrived takes the place that got free among the files on their way, or follows the last row. When the pointer has left, all are in their order. A finger counts as the pointer while it touches the list and a moment longer.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.
-- Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope asks for confirmation. A folder in the list, in the tree and in the path takes them. Only a folder that can take them is marked, and a folded one in the tree unfolds when the pointer rests on it.
-- The tree is one stop of the keyboard: up and down move, right unfolds, left folds or goes to the folder above, and Enter opens.
-- A move through the dialog names its folder first: a click or an arrow key chooses, and one button that names the folder moves. The folder that already holds the items cannot be chosen for them.
-- Enter or a double click opens a folder. On the desktop it opens a file as a read-only copy in the program that the system has for it; in a browser it shows the preview. Space shows the preview in both. Nothing that is changed in the copy comes back to the vault.
-- The order can be chosen in the grid as in the list, and is kept.
+- Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope asks for confirmation. A folder in a column, a tile and the path take them. Only a folder that can take them is marked, and one opens when the pointer rests on it.
+- Move to opens a dialog with the folders of the vault in columns, as the view has them, at the folder that holds the items, which is marked and cannot be chosen for them. A folder cannot go into itself. The path above the columns leads back up to the vault. The arrow keys go through the columns, and Enter or one button moves.
+- The columns are one stop of the keyboard, and so are the tiles.
+- Enter or a double click opens a folder. On the desktop it opens a file as a read-only copy in the program that the system has for it; in a browser it shows the preview over the whole window. Space does that in both. Nothing that is changed in the copy comes back to the vault.
+- Tiles have the order of the column below them.
 - Letters typed in the list go to the next name that starts with them.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
-- Rename opens a dialog with the name; invalid and taken names explain the rule.
+- Rename and New folder take the name in the row, and on a narrow window in the heading of the open file or folder. Enter keeps it, Escape leaves everything as it was, and a new folder is made only with its name. Invalid and taken names explain the rule beside the field. A name typed without its extension keeps the extension.
 - On the desktop a download asks for a destination folder and never replaces a file there. In a browser it goes to the download list of the browser, as [DownloadContract](../transfer/DownloadContract.md#download-contract) describes.
 - On the desktop the row and the tile of a file say the state of its latest transfer, with the reason when it is stalled. One that ended well or was canceled says nothing, and a later transfer of the same file replaces an earlier failure.
 - Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, with words for a screen reader, and the preview says what to do.
-- The layout adapts down to a single column. Below 900 pixels, and on the desktop below 920, the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
 
 ## States

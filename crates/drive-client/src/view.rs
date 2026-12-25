@@ -296,6 +296,9 @@ impl Views {
                     "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
                     "from": s.catalog.display_path(t.original_parent), "at": at,
                     "trashed": t.revision,
+                    // For its preview, which the vault still has.
+                    "version": n.current_version().map(|v| v.version_id.hex()),
+                    "media": n.current_version().and_then(|_| recipe_for(&n.name, "")).map(|r| r.id),
                     "daysLeft": (TRASH_DAYS * 86400).saturating_sub(now.saturating_sub(at)).div_ceil(86400),
                     // What the storage holds for it, every version together.
                     "size": sizes.get(&n.id).copied().unwrap_or(0),

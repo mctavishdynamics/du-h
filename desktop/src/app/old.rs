@@ -501,9 +501,7 @@ impl Drive {
             "needsPassphrase" | "needsKeys" | "blocked" | "checked" => (true, "The import of the old vault waits for you.".into()),
             _ => return None,
         };
-        let color = if asks { t.pending } else { t.text_2 };
-        Some(map::spot(div().id("import-bar"), "import-bar", words.clone()).role(Role::Status).aria_label(words.clone()).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(if asks { t.pending.opacity(0.12) } else { t.surface }).border_b_1().border_color(t.border)
-            .child(icon(if asks { "warn" } else { "vault" }, color)).child(div().flex_1().min_w(em(0.)).child(words))
+        Some(banner_line(t, "import-bar", asks.then_some(t.pending), words)
             .child(button(t, "see-import", "Look at it", Kind::Plain, true, cx.listener(|this, _, w, cx| {
                 this.go(View::Settings, cx);
                 this.open_old(w, cx);
@@ -534,13 +532,13 @@ impl Drive {
         };
         if !self.old.error.is_empty() {
             let why = self.old.error.clone();
-            body.push(map::spot(div().id("old-error"), "old-error", why.clone()).role(Role::Alert).aria_label(why.clone()).text_color(t.failure).child(why).into_any_element());
+            body.push(map::spot(div().id("old-error"), "old-error", why.clone()).role(Role::Alert).aria_label(why.clone()).child(trouble(t.failure, why)).into_any_element());
         }
         body
     }
 
     fn dim(&self, t: Theme, s: impl Into<String>) -> El {
-        div().text_color(t.text_2).child(s.into()).into_any_element()
+        div().text_color(t.dim).child(s.into()).into_any_element()
     }
 
     /// A field with a button that fills it from a file dialog.
@@ -647,8 +645,8 @@ impl Drive {
         };
         map::spot(div().id("old-progress"), "old-progress", words.clone()).role(Role::ProgressIndicator).aria_label(words.clone()).aria_numeric_value((part * 100.).round()).aria_min_numeric_value(0.).aria_max_numeric_value(100.)
             .flex().flex_col().gap(em(6.))
-            .child(div().w_full().h(em(6.)).rounded(em(3.)).bg(t.press()).child(div().h_full().rounded(em(3.)).bg(t.accent).w(gpui::relative(part as f32))))
-            .child(div().text_color(t.text_2).child(words)).into_any_element()
+            .child(ui::meter(t, part as f32, None).w_full())
+            .child(div().text_color(t.dim).child(words)).into_any_element()
     }
 
     /// What is asked for when the daemon was started anew or locked.
@@ -726,7 +724,7 @@ impl Drive {
             }
             "blocked" => vec![
                 heading("The restore stopped", 15.).into_any_element(),
-                div().text_color(t.failure).child(ui::sentence(text(v, "reason"))).into_any_element(),
+                trouble(t.failure, ui::sentence(text(v, "reason"))).into_any_element(),
                 row().when(!to.is_empty(), |d| d.child(simple("old-resume", "Try again", Kind::Primary, "restore-resume", cx)))
                     .child(self.old_cancel(t, "old-change", "Change what you gave", "restore-cancel", true, cx)).into_any_element(),
             ],
@@ -763,7 +761,7 @@ impl Drive {
         let tight = free.is_some_and(|f| f < need);
         if let Some(f) = free {
             let words = format!("The files need {}; {} are free there.{}", ui::size(need), ui::size(f), if tight { " Choose another disk." } else { "" });
-            body.push(map::spot(div().id("old-free"), "old-free", words.clone()).role(Role::Label).aria_label(words.clone()).text_color(if tight { t.failure } else { t.text_2 }).child(words).into_any_element());
+            body.push(map::spot(div().id("old-free"), "old-free", words.clone()).role(Role::Label).aria_label(words.clone()).child(said(t, tight.then_some(t.failure), words)).into_any_element());
         }
         let mut buttons = row().child(button(t, "restore-here", if known { "Restore here" } else { "Look at this folder" }, Kind::Primary, !busy && !tight, cx.listener(|this, _, _, cx| this.restore_here(false, cx))));
         if tight {
@@ -787,7 +785,7 @@ impl Drive {
         let files = count(v, "filesDone");
         let title = match (whole, files) { (true, _) => "Everything is restored", (_, 0) => "Nothing was restored", _ => "Not everything was restored" };
         let mut body = vec![
-            div().when(!whole, |d| d.text_color(t.failure)).child(heading(title, 15.)).into_any_element(),
+            div().flex().items_center().gap(em(8.)).when(!whole, |d| d.child(ui::lamp(t.failure))).child(heading(title, 15.)).into_any_element(),
             div().child(format!("{} with {} are in {to}.", ui::plural(files, "file"), ui::size(bytes(v, "bytesDone")))).into_any_element(),
         ];
         if v["currentOnly"] != true && count(&v["holds"], "versions") > count(&v["holds"], "files") {
@@ -880,7 +878,7 @@ impl Drive {
             }
             "blocked" => vec![
                 heading("The import stopped", 15.).into_any_element(),
-                div().text_color(t.failure).child(ui::sentence(text(v, "reason"))).into_any_element(),
+                trouble(t.failure, ui::sentence(text(v, "reason"))).into_any_element(),
                 row().child(simple("old-resume", "Try again", Kind::Primary, "import-resume", cx))
                     .child(self.old_cancel(t, "old-change", "Change what you gave", "import-cancel", true, cx)).into_any_element(),
             ],

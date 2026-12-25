@@ -59,18 +59,33 @@ function Page(p: { pdf: Pdf; n: number; root: HTMLElement }) {
   const [error, setError] = createSignal("");
   onMount(() => {
     let stop = () => {};
+    let near = false;
+    let drawn = 0;
+    const draw = () => {
+      stop();
+      drawn = place.clientWidth;
+      stop = p.pdf.draw(p.n, place, (m) => setError(m));
+    };
     const seen = new IntersectionObserver(([e]) => {
+      near = e.isIntersecting;
+      if (near) return draw();
       stop();
       stop = () => {};
       // A page that left the view gives its memory back.
-      if (!e.isIntersecting) return void place.querySelector("canvas")?.remove();
-      stop = p.pdf.draw(p.n, place, (m) => setError(m));
+      place.querySelector("canvas")?.remove();
     }, { root: p.root, rootMargin: "100% 0px" });
     seen.observe(place);
-    onCleanup(() => (seen.disconnect(), stop()));
+    // A page that shows in another size is drawn again, or it would blur.
+    let timer = 0;
+    const sized = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => near && Math.abs(place.clientWidth - drawn) > 0.05 * drawn && draw(), 150);
+    });
+    sized.observe(place);
+    onCleanup(() => (seen.disconnect(), sized.disconnect(), clearTimeout(timer), stop()));
   });
   return (
-    <div class="sheet" ref={place} role="img" aria-label={`Page ${p.n}`} style={{ "aspect-ratio": String(p.pdf.ratio) }}>
+    <div class="sheet" ref={place} role="img" aria-label={`Page ${p.n}`} style={{ "aspect-ratio": String(p.pdf.ratio), "--ratio": String(p.pdf.ratio) }}>
       <Show when={error()}><p class="dim">{error()}</p></Show>
     </div>
   );

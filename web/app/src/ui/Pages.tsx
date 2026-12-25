@@ -6,12 +6,12 @@ import type { Entry, Job, Usage } from "../core/types";
 import { Confirm } from "./Decide";
 import { Approve, AskOwner, can, OnlyOwner } from "./Owner";
 import { Recovery } from "./Recovery";
-import { FolderPicker } from "./Files";
+import { FolderPicker } from "./FolderPicker";
 import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, publishing, Secret, Setting, Skeleton, Standing, State, Strip, type Flag } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
-  type Ask, type Head, type Interrupted, type DatabaseBackup, type Placement, type Target,
+  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt, view,
+  type Ask, type View, type Head, type Interrupted, type DatabaseBackup, type Placement, type Target,
 } from "./store";
 import { DeploymentSetting } from "./Deployment";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
@@ -20,17 +20,38 @@ import { left, plain, plural, size, when } from "./format";
 import { AccountSetting, readAccount } from "./Account";
 import { called, flags, holding, provider, rooms, standing } from "./copies";
 import { SHARED } from "../core/place";
+import { Back } from "./Shares";
 
-export function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
+/** A page of its own. The settings and what belongs to them have their list
+ *  at the left; the others are led to from the bar at the foot. */
+export function Page(p: ParentProps<{ title: string; alone?: boolean; actions?: any }>) {
+  const Place = (i: { view: View; icon: string; label: string; count?: string }) => (
+    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => go(i.view)}>
+      <Icon name={i.icon} />
+      {i.label}
+      <Show when={i.count}><span class="count">{i.count}</span></Show>
+    </button>
+  );
   return (
     <>
       <div class="bar">
-        <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
+        <Show when={SHARED} fallback={<span class="app">Drive</span>}><Back /></Show>
         <h1 class="grow">{p.title}</h1>
         {p.actions}
       </div>
-      <div class="content">
-        <div class="page">{p.children}</div>
+      <div class="pages">
+        <Show when={!p.alone}>
+          <nav class="places" aria-label="Settings and more">
+            <Place view="settings" icon="settings" label="Settings" />
+            <Place view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
+            <Show when={vault()?.owner}><Place view="storage" icon="storage" label="Storage and copies" /></Show>
+            <Show when={SHARED}><Place view="people" icon="people" label="People" /></Show>
+            <a class="nav" href="/help.html" target="_blank" rel="noopener"><Icon name="help" />Help</a>
+          </nav>
+        </Show>
+        <div class="content">
+          <div class="page">{p.children}</div>
+        </div>
       </div>
     </>
   );
@@ -174,7 +195,7 @@ function InterruptedList() {
   );
 }
 
-export function Transfers(p: { onMenu: () => void }) {
+export function Transfers() {
   const [more, setMore] = createSignal<Record<string, number>>({});
   /** The identifiers by group. A message about progress changes a job and no
    *  group, so it draws one row and not the list. */
@@ -194,7 +215,7 @@ export function Transfers(p: { onMenu: () => void }) {
     return g;
   }, undefined, { equals: (a, b) => Object.keys(b).every((k) => a[k].length === b[k].length && a[k].every((x, i) => x === b[k][i])) });
   /** The versions that the vault still has. A mark never speaks for one that
-   *  was deleted for good since. */
+   *  was deleted forever since. */
   const [held] = createResource(
     () => `${epoch()} ${Object.values(jobs).map((j) => (j.state === "complete" && j.direction === "upload" && j.version) || "").filter(Boolean).join(" ")}`,
     async (key): Promise<Record<string, Entry>> => {
@@ -210,7 +231,7 @@ export function Transfers(p: { onMenu: () => void }) {
     for (const j of active()) if (j.direction === "upload") core.post({ t, job: j.id });
   };
   return (
-    <Page title="Transfers" onMenu={p.onMenu} actions={
+    <Page title="Transfers" alone actions={
       <>
         <Show when={active().some((j) => j.state !== "paused" && j.direction === "upload")}><button class="btn" onClick={() => all("pause")}>Pause all</button></Show>
         <Show when={active().some((j) => j.state === "paused")}><button class="btn" onClick={() => all("resume")}>Resume all</button></Show>
@@ -236,7 +257,7 @@ export function Transfers(p: { onMenu: () => void }) {
             const show = () => (more()[name] ?? 1) * LISTED;
             const rest = () => (groups()[name]?.length ?? 0) - show();
             return (
-              <section class="section">
+              <section class="section" classList={{ going: name !== "Finished" }}>
                 <h2>{name}</h2>
                 <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} held={held.latest ?? {}} /></Show>}</For></ul>
                 <Show when={rest() > 0}>
@@ -256,165 +277,11 @@ export function Transfers(p: { onMenu: () => void }) {
   );
 }
 
-// -- trash -----------------------------------------------------------------------------------
-
-interface Trashed { id: string; name: string; kind: string; from: string; at: number; daysLeft: number; trashed: number; size: number }
-
-export function Trash(p: { onMenu: () => void }) {
-  const [read, { refetch }] = createResource(epoch, () => core.call("trashList") as Promise<{ items: Trashed[]; size: number }>);
-  const items = () => read.latest?.items ?? [];
-  const [picked, setPicked] = createSignal<Set<string>>(new Set<string>());
-  const chosen = createMemo(() => items().filter((t) => picked().has(t.id)));
-  /** What the question is about: some items, or the whole trash. */
-  const [purge, setPurge] = createSignal<{ list: Trashed[]; all?: boolean; size: number } | null>(null);
-  const [busy, setBusy] = createSignal(false);
-  const [more, setMore] = createSignal(1);
-  const copies = () => coverage()?.targets.filter((t) => t.role !== "primary").length ?? 0;
-  const what = (l: Trashed[]) => (l.length === 1 ? l[0].name : plural(l.length, "item"));
-  /** A restore that waits for an answer: a folder is gone, or a name is taken. */
-  interface Choice { list: Trashed[]; gone: boolean; params: { folder?: string; onlyGone?: boolean; keepBoth?: boolean } }
-  const [choice, setChoice] = createSignal<Choice | null>(null);
-  const [placing, setPlacing] = createSignal<Choice | null>(null);
-  const restore = (l: Trashed[], params: Choice["params"] = {}) =>
-    attempt(async () => {
-      setBusy(true);
-      try {
-        await change("untrashItem", { ids: l.map((t) => t.id), ...params });
-      } catch (e) {
-        const m = (e as Error).message ?? "";
-        const gone = /^folder gone:/.test(m);
-        if (!gone && (params.keepBoth || !/name collision|sibling named/i.test(m))) throw e;
-        return void setChoice({ list: l, gone, params });
-      } finally {
-        setBusy(false);
-      }
-      setChoice(null);
-      setPicked(new Set<string>());
-      say(`${what(l)} ${l.length === 1 ? "is" : "are"} back.`);
-    });
-  /** Into another folder goes only what has none of its own any more. */
-  const place = (c: Choice, folder: string) => {
-    setPlacing(null);
-    setChoice(null);
-    void restore(c.list, { ...c.params, folder, onlyGone: true });
-  };
-  const flip = (id: string) => setPicked((s) => {
-    const n = new Set(s);
-    if (!n.delete(id)) n.add(id);
-    return n;
-  });
-  return (
-    <Page title="Trash" onMenu={p.onMenu} actions={
-      <Show when={vault()?.owner && items().length}>
-        <button class="btn danger" disabled={offline() || busy()} onClick={() => setPurge({ list: items(), all: true, size: read.latest!.size })}>Empty trash</button>
-      </Show>
-    }>
-      <Loaded of={read} retry={() => void refetch()}>
-        <Show when={items().length} fallback={<State><h2>The trash is empty</h2><p>What you move to the trash stays here for 30 days and can be restored.</p></State>}>
-          <section class="section">
-            <Show when={vault()?.contribute}>
-              <div class="line over">
-                <label class="check grow">
-                  <input type="checkbox" checked={chosen().length === items().length} onChange={(e) => setPicked(new Set(e.currentTarget.checked ? items().map((t) => t.id) : []))} />
-                  <span>{chosen().length ? `${chosen().length} selected` : `${plural(items().length, "item")}, ${size(read.latest!.size)}`}</span>
-                </label>
-                <Show when={chosen().length}>
-                  <button class="btn" disabled={offline() || busy()} onClick={() => void restore(chosen())}>Restore</button>
-                  <Show when={vault()?.owner}>
-                    <button class="btn danger" disabled={offline() || busy()} onClick={() => setPurge({ list: chosen(), size: chosen().reduce((n, t) => n + t.size, 0) })}>Delete for good</button>
-                  </Show>
-                </Show>
-              </div>
-            </Show>
-            <ul class="table">
-              <For each={items().slice(0, more() * LISTED)}>
-                {(t) => (
-                  <li class="line">
-                    <Show when={vault()?.contribute}><label class="check"><input type="checkbox" aria-label={`Select ${t.name}`} checked={picked().has(t.id)} onChange={() => flip(t.id)} /></label></Show>
-                    <Icon name={t.kind} />
-                    <span class="grow cut">
-                      <span class="lead" title={t.name}>{t.name}</span><br />
-                      <span class="small dim">From {t.from === "/" ? "the top of the vault" : t.from}, {when(t.at * 1000)}; {t.daysLeft ? `${plural(t.daysLeft, "day")} left` : "past its 30 days, goes with the next cleanup"}</span>
-                    </span>
-                    <span class="dim right">{size(t.size)}</span>
-                    <Show when={vault()?.contribute && !chosen().length}>
-                      <button class="btn" aria-label={`Restore ${t.name}`} disabled={offline() || busy()} onClick={() => void restore([t])}>Restore</button>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
-            <Show when={items().length > more() * LISTED}>
-              <div><button class="btn" onClick={() => setMore((n) => n + 1)}>Show {Math.min(LISTED, items().length - more() * LISTED)} more of {items().length}</button></div>
-            </Show>
-          </section>
-        </Show>
-      </Loaded>
-      <Show when={choice()}>
-        {(c) => (
-          <Show when={c().gone} fallback={
-            <Dialog title="This name is taken" onClose={() => setChoice(null)} footer={
-              <>
-                <button class="btn" onClick={() => setChoice(null)}>Leave in the trash</button>
-                <button class="btn primary" disabled={busy()} onClick={() => void restore(c().list, { ...c().params, keepBoth: true })}>Keep both</button>
-              </>
-            }>
-              <p>Another item is now where {what(c().list)} {c().list.length === 1 ? "goes, with the same name" : "go, with the name of one of them"}. Keep both adds a number to the name of what comes back.</p>
-            </Dialog>
-          }>
-            <Dialog title="Its folder is gone" onClose={() => setChoice(null)} footer={
-              <>
-                <button class="btn" onClick={() => setChoice(null)}>Leave in the trash</button>
-                <button class="btn" disabled={busy()} onClick={() => { setPlacing(c()); setChoice(null); }}>Choose a folder</button>
-                <button class="btn primary" disabled={busy()} onClick={() => place(c(), vault()!.root)}>Restore to the top of the vault</button>
-              </>
-            }>
-              <p>{c().list.length === 1 ? `The folder that held ${what(c().list)} is no longer in the vault.` : `For some of the ${what(c().list)}, the folder that held them is no longer in the vault. The others go back to theirs.`}</p>
-            </Dialog>
-          </Show>
-        )}
-      </Show>
-      <Show when={placing()}>
-        {(c) => <FolderPicker title={`Where to restore ${what(c().list)}?`} button="Restore here" exclude={[]} onClose={() => setPlacing(null)} onPick={(id) => place(c(), id)} />}
-      </Show>
-      <Show when={purge()}>
-        {(q) => (
-          <Dialog title={q().all ? "Empty the trash?" : `Delete ${what(q().list)} for good?`} alert onClose={() => setPurge(null)} footer={
-            <>
-              <button class="btn" onClick={() => setPurge(null)}>{q().all || q().list.length > 1 ? "Keep them" : "Keep it"}</button>
-              <button class="btn danger" disabled={busy()} onClick={async () => {
-                setBusy(true);
-                const { list, all } = q();
-                await attempt(async () => {
-                  await change("purgeItem", { ids: list.map((t) => t.id), trashed: list.map((t) => t.trashed) });
-                  setPicked(new Set<string>());
-                  say(all ? "The trash is empty." : `${what(list)} ${list.length === 1 ? "was" : "were"} deleted for good.`);
-                });
-                setBusy(false);
-                setPurge(null);
-              }}>{busy() ? "Deleting…" : q().all ? "Empty trash" : "Delete for good"}</button>
-            </>
-          }>
-            <p>
-              This removes {q().list.length > 1 ? `${plural(q().list.length, "item")}, everything in them` : q().list[0].kind === "folder" ? "the folder, everything in it" : "the file"} and
-              every version, {size(q().size)} together. It cannot be undone.
-            </p>
-            <p class="dim">
-              The storage is freed later, by a cleanup and after a waiting period{copies() ? ", at the other places too" : ""}. Independent backups keep
-              their copies until their own time ends, and copies that someone already downloaded stay.
-            </p>
-          </Dialog>
-        )}
-      </Show>
-    </Page>
-  );
-}
-
 // -- devices -----------------------------------------------------------------------------------
 
 interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean; worker?: WorkerState | null }
 
-export function Devices(p: { onMenu: () => void }) {
+export function Devices() {
   const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
   void loadAsks();
   const timer = setInterval(() => void loadAsks(), 4000);
@@ -432,7 +299,7 @@ export function Devices(p: { onMenu: () => void }) {
   const current = () => rows.latest?.filter((d) => d.state === "current" && (vault()?.owner || d.thisDevice)) ?? [];
   const gone = () => (vault()?.owner && !rows.error ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
   return (
-    <Page title="Devices" onMenu={p.onMenu}>
+    <Page title="Devices">
       <Show when={!SHARED}><OnlyOwner asks={asks().some((a) => !a.outdated)} others={current().some((d) => !d.thisDevice && !isWorker(d.capabilities))} /></Show>
       <Show when={asks().length}>
         <section class="section">
@@ -580,7 +447,7 @@ function Space(p: { usage: Usage }) {
 /** What a cleanup would delete now. */
 interface Outlook { expired: number; versions: number; objects: number; bytes: number }
 
-export function Storage(p: { onMenu: () => void }) {
+export function Storage() {
   const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
   const open = (): any[] => (plans.error ? [] : (plans.latest?.plans ?? []).filter((x: any) => ["pending", "executing", "stale"].includes(x.state)));
   const [outlook, { refetch: again }] = createResource(
@@ -599,7 +466,7 @@ export function Storage(p: { onMenu: () => void }) {
   const [account] = createResource(epoch, () => readAccount().catch(() => null));
   const now = (c: { targets: Target[]; placement?: Placement }) => standing(c.targets, c.placement, !!account.latest?.hosted && !SHARED);
   return (
-    <Page title="Storage and copies" onMenu={p.onMenu}>
+    <Page title="Storage and copies">
       <DeploymentSetting waiting />
       <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
@@ -666,7 +533,7 @@ export function Storage(p: { onMenu: () => void }) {
                 <span class="small dim">
                   {due()
                     ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}${outlook.latest!.versions ? `, with ${plural(outlook.latest!.versions, "earlier version")} beyond the limit` : ""}, at every place.`
-                    : "What you delete for good leaves the storage with a cleanup. This browser also looks once a day."}
+                    : "What you delete forever leaves the storage with a cleanup. This browser also looks once a day."}
                 </span>
               </span>
               <Show when={due()}><button class="btn" disabled={offline()} onClick={() => setAsking({ ...outlook.latest! })}>Clean up</button></Show>
@@ -717,8 +584,8 @@ export function Storage(p: { onMenu: () => void }) {
         }>
           <p>
             The service deletes {plural(q().objects, "stored part")} that only deleted files use, at every place, after a waiting period.
-            <Show when={q().expired}> {plural(q().expired, "item")} past 30 days in the trash {q().expired === 1 ? "goes" : "go"} for good now.</Show>
-            <Show when={q().versions}> {plural(q().versions, "earlier version")} beyond your limit {q().versions === 1 ? "goes" : "go"} for good now.</Show>
+            <Show when={q().expired}> {plural(q().expired, "item")} past 30 days in the trash {q().expired === 1 ? "goes" : "go"} forever now.</Show>
+            <Show when={q().versions}> {plural(q().versions, "earlier version")} beyond your limit {q().versions === 1 ? "goes" : "go"} forever now.</Show>
           </p>
           <p class="dim">Until the waiting period ends you can cancel the plan here. Files that you still have are not touched.</p>
         </Dialog>
@@ -855,7 +722,7 @@ function Warned(p: { onClose: () => void }) {
   );
 }
 
-export function Settings(p: { onMenu: () => void }) {
+export function Settings() {
   const [name, setName] = createSignal(vault()?.name ?? "");
   const [changing, setChanging] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
@@ -883,7 +750,7 @@ export function Settings(p: { onMenu: () => void }) {
     return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there && service.latest !== "unknown" ? ". Reload the page to get the present one." : "");
   };
   return (
-    <Page title="Settings" onMenu={p.onMenu}>
+    <Page title="Settings">
       <Show when={vault()?.owner} fallback={<p class="dim">{SHARED ? "The owner names this folder and keeps its recovery key." : "A device with full access keeps the recovery kit and the name of this vault."}</p>}>
         <Show when={!SHARED}><Recovery /></Show>
         <section class="section">

@@ -2,7 +2,7 @@
 //
 //   node test/touch.mjs <service url> <work folder>
 
-import { choice, drop, make, newVault, offered, press, row, see, shot, sleep, step, steps, until } from "./lib.mjs";
+import { choice, drop, newVault, offered, press, row, see, shot, sleep, step, steps, until } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 await steps("touch", { "ui.primaryPointerCapabilities": 1, "ui.allPointerCapabilities": 1 }, async (p) => {
@@ -34,7 +34,11 @@ await steps("touch", { "ui.primaryPointerCapabilities": 1, "ui.allPointerCapabil
   await see(p, "1 item selected");
   await p.evaluate(() => history.back());
   await until("Back ends the selection", async () => !(await p.$(".picking")));
+  await press(p, "Show as list");
+  await p.waitForSelector(".content .item");
+  await shot(p, "81-touch-list");
   await press(p, "Show as grid");
+  await p.waitForSelector(".content .tile");
   await sleep(300);
   await shot(p, "81-touch-grid");
   if (await p.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("wider than the phone");

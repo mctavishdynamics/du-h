@@ -7,10 +7,7 @@
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import {
-  choose, downloads, field, go, gone, home, job, make, menu, newVault, PASS, pattern, pick, png, press, relay, row, says, see, shot, signIn,
-  step, steps, browser, unlock, until, url,
-} from "./lib.mjs";
+import { browser, call, choose, downloads, field, go, gone, home, job, make, mark, newVault, PASS, pattern, pick, png, press, relay, row, says, see, shot, signIn, step, steps, unlock, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
@@ -113,9 +110,8 @@ await steps("kit", {}, async (p) => {
   // The folder of an upload goes to the trash while the file is on its way.
   await home(p);
   await press(p, "New folder");
-  await field(p, "Name", "Holiday");
-  await press(p, "Create");
-  await pick(p, "Folder Holiday", { count: 2 });
+  await call(p, "Holiday");
+  await pick(p, "Folder Holiday");
   await see(p, "This folder is empty");
   let held = true;
   rules.of = (r) => (r.method === "PUT" && held ? { hang: true } : null);
@@ -129,18 +125,21 @@ await steps("kit", {}, async (p) => {
   if (!(await p.$eval(".dialog", (e) => e.innerText.includes("late.bin")))) throw new Error("the lock does not name the transfer");
   await press(p, "Keep working");
   await home(p);
-  await pick(p, "Folder Holiday");
+  await mark(p, "Folder Holiday");
   await p.keyboard.press("Delete");
-  await until("the folder in the trash", async () => !(await p.$('[role="option"][aria-label*="Folder Holiday"]')));
+  await until("the folder in the trash", async () => !(await p.$('.content [role="option"][aria-label*="Folder Holiday"]')));
   // The list shows the change before it is saved.
   await go(p, "Trash");
   await see(p, "Holiday");
+  // The button stays the same one while what it says changes, so no press is lost.
+  const moving = await p.waitForSelector('nav[aria-label="Vault"] button[aria-label="Transfers, 1 active"]');
   held = false;
+  await p.waitForSelector('nav[aria-label="Vault"] button[aria-label="Transfers, 1 needs you"]');
+  if (!(await moving.evaluate((e) => e.isConnected && e.getAttribute("aria-label") === "Transfers, 1 needs you"))) throw new Error("the button for the transfers was replaced");
   await go(p, "Transfers");
   await says(p, "late.bin", "Needs you: Its folder is no longer there");
   await shot(p, "k6-no-folder");
   await press(p, "Choose a folder");
-  await (await p.waitForSelector('.dialog [role="radio"]')).click();
   await press(p, "Upload here");
   await says(p, "late.bin", "Complete");
   await home(p);
@@ -150,7 +149,7 @@ await steps("kit", {}, async (p) => {
   // The previews that this browser keeps are cleared by hand.
   make("photo.png", png(400, 300, [30, 120, 200]));
   await choose(p, ["photo.png"]);
-  await p.waitForSelector('[role="option"] img.thumb');
+  await p.waitForSelector('.tile .pic img');
   const kept = () => p.evaluate(async () => ((await caches.has("sealed-previews")) ? (await (await caches.open("sealed-previews")).keys()).length : 0));
   await until("a kept preview", kept);
   await go(p, "Settings");

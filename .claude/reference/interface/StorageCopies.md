@@ -6,7 +6,7 @@ The view of the desktop of where the vault is stored, what the service keeps the
 
 ## Entry
 
-Opened from the sidebar.
+Opened from the used space in the bar at the foot, or from the list beside the settings.
 
 ## Rules
 

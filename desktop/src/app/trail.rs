@@ -46,6 +46,11 @@ impl Trail {
         Some(place)
     }
 
+    /// The search that one came from.
+    pub fn searched(&self) -> Option<&str> {
+        self.back.last().filter(|p| p.view == View::Files && !p.query.is_empty()).map(|p| p.query.as_str())
+    }
+
     pub fn leads(&self, back: bool) -> bool {
         !if back { &self.back } else { &self.forward }.is_empty()
     }

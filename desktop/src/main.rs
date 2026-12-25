@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod contrast;
 mod input;
 mod keys;
 mod map;
@@ -22,11 +23,11 @@ struct Icons;
 impl gpui::AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         Ok(ui::icon_path(path).map(|d| {
-            format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="{d}" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-            )
-            .into_bytes()
-            .into()
+            let (d, look) = match d.strip_prefix('#') {
+                Some(d) => (d, r#"fill="black""#),
+                None => (d, r#"fill="none" stroke="black" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round""#),
+            };
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="{d}" {look}/></svg>"#).into_bytes().into()
         }))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<gpui::SharedString>> {
@@ -83,6 +84,14 @@ fn main() {
                     }
                 };
                 let _ = window.update(cx, |drive, _, cx| drive.open_page(&page, cx));
+                let mut contrast = contrast::watch();
+                cx.spawn(async move |cx| {
+                    while let Ok(more) = contrast.recv().await {
+                        if theme::set_contrast(more) {
+                            let _ = window.update(cx, |_, _, cx| cx.notify());
+                        }
+                    }
+                }).detach();
                 while let Ok(page) = asked.recv().await {
                     let _ = window.update(cx, |drive, window, cx| {
                         window.activate_window();

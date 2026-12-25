@@ -6,7 +6,7 @@ Settings of a device and a vault: recovery, unlock, transfers, cached previews a
 
 ## Entry
 
-Opened from the sidebar.
+Opened from the bar at the foot. A list at its left leads to settings, devices, storage and copies, on a shared folder its people, and help. On a narrow window the list is a row above the page.
 
 ## Rules
 

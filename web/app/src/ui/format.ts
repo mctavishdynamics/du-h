@@ -68,7 +68,7 @@ export function plain(e: unknown): string {
   const m = (e as Error)?.message ?? String(e);
   const known = worded(codeOf(e));
   if (known) return known;
-  return m.replace(/^the service(?: refused)?: (?:\w+: )?/, "").replace(/^\w/, (c) => c.toUpperCase());
+  return m.replace(/^the service(?: refused)?: (?:\w+: )?/, "").replace(/\.$/, "").replace(/^\w/, (c) => c.toUpperCase());
 }
 
 /** Gives a text to the browser as a download. */

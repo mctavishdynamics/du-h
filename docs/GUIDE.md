@@ -15,7 +15,7 @@ Words that this guide uses:
 | --- | --- |
 | Vault | All your files and folders, with their earlier versions |
 | Recovery kit | One text file that opens the vault when all devices are gone |
-| Full access | What your own devices have: they can also add and remove devices and delete for good |
+| Full access | What your own devices have: they can also add and remove devices and delete forever |
 | Limited access | For a device that others use too: it can read, add and change files |
 | Unlock passphrase | Opens the vault on one device. The server never gets it |
 | Account password | Signs you in at the sign-in page. It opens no file |
@@ -192,7 +192,7 @@ place holds everything, and what to do when it does not.
   computer a read path to each: `drive access check` then also says whether together they have
   everything.
 
-A copy is not a backup against your own mistakes: a file that you delete for good goes from every
+A copy is not a backup against your own mistakes: a file that you delete forever goes from every
 place. Deleted files stay in the trash for 30 days first.
 
 ## An account at the service of somebody else
@@ -326,7 +326,7 @@ in it can open that folder and nothing else of yours.
    | --- | --- |
    | `read` | Open and download the files |
    | `contribute` | Also add, change, rename, move and trash files |
-   | `manage` | Act for you: also invite and remove people, and delete for good |
+   | `manage` | Act for you: also invite and remove people, and delete forever |
 
 3. Give the code to the person yourself, in a message or on paper. It works once, for seven days.
    Alone it opens nothing.
@@ -364,10 +364,10 @@ Each belongs to the vault that you named, so later commands about it need the sa
 role `read` the mounted folder takes no changes, and there is no synchronization. When you are removed
 from the shared folder, both end; the files of a synchronized folder stay on your computer.
 
-In a browser and in the desktop app the same steps are buttons. The shared folders stand in the
-sidebar under your own files: **New shared folder**, **Join a shared folder**, and in each folder
-the page **People**. To move files between your vault and a shared folder, choose **Move to another
-vault** in the menu of the files. It names who gains access before anything moves. A browser that
+In a browser and in the desktop app the same steps are buttons. The shared folders have
+the tab **Shared** at the foot: **New shared folder**, **Join a shared folder**, and in each folder
+the page **People** beside its settings. To move files between your vault and a shared folder, choose
+**Move to another vault** in the menu of the files. It names who gains access before anything moves. A browser that
 keeps nothing opens no shared folders.
 
 What you should know:

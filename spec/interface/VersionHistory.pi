@@ -19,11 +19,11 @@ export anchor VersionHistory extends Surface:
             says that history is kept.
         - Download a version to a chosen destination, also the current one. The
             file of an earlier version has the revision in its name.
-        - Delete one old version for good, on an owner device, with the size
+        - Delete one old version forever, on an owner device, with the size
             that it frees and the words of a purge. The current version cannot
             go.
     states:
         empty: Only the current version exists.
-        partial: Older versions purged show as deleted for good.
+        partial: Older versions purged show as deleted forever.
         offline: Cached list; restore disabled.
         failed: The error with retry.

@@ -3,7 +3,7 @@
 
 import { createResource, createSignal, For, Show } from "solid-js";
 import { change, core, coverage, epoch, loadCoverage, offline, say } from "./store";
-import { Dialog } from "./parts";
+import { Dialog, Part } from "./parts";
 import { goesTo, takesNew } from "./copies";
 import { plain } from "./format";
 
@@ -23,14 +23,13 @@ export function FolderStorage(p: { folder: string }) {
   return (
     <Show when={shown()}>
       {(r) => (
-        <section class="section">
-          <h3>Storage for new files</h3>
+        <Part title="Storage for new files">
           <p class="dim">{goesTo(r(), !!coverage()?.placement?.spread)}</p>
           <Show when={r().mayChange}>
             <div class="actions"><button class="btn" disabled={offline()} onClick={() => setOpen(true)}>Choose the storage</button></div>
           </Show>
           <Show when={open()}><Choose now={r()} onClose={() => setOpen(false)} /></Show>
-        </section>
+        </Part>
       )}
     </Show>
   );

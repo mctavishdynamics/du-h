@@ -13,50 +13,61 @@ import { Card, guess, Holding } from "./Launch";
 import { Dialog, Icon, Loaded, Secret, Setting, Standing } from "./parts";
 import { plain, plural, size, when } from "./format";
 
-const ROLE: Record<string, string> = { read: "Can look", contribute: "Can add and change files", manage: "Can manage people and delete for good", owner: "Yours" };
+const ROLE: Record<string, string> = { read: "Can look", contribute: "Can add and change files", manage: "Can manage people and delete forever", owner: "Yours" };
 
 // -- the list ------------------------------------------------------------------------
 
-/** The shared folders in the sidebar, in the page and in each frame. */
-export function SharedList(p: { onGo: () => void }) {
+/** The shared folders: a place of its own beside the files. */
+export function SharedList() {
   const [making, setMaking] = createSignal<"new" | "join" | null>(null);
   const [found, { refetch }] = createResource(() => !SHARED && !temporary() && !offline() && (rows().length, true), () => offers().catch(() => []));
   // An invitation, or a folder made on another device, shows without a reload.
   const timer = setInterval(() => !SHARED && document.visibilityState === "visible" && void refetch(), 60_000);
   onCleanup(() => clearInterval(timer));
-  const to = (id: string | null) => (p.onGo(), show(id));
   return (
-    <div class="shared">
-      <h2 class="small dim">Shared folders</h2>
-      <For each={rows()}>
-        {(r) => (
-          <button class="nav" aria-label={`Shared folder ${r.name}${r.needs ? `, ${r.needs}` : ""}`} aria-current={SHARED === r.vaultId ? "true" : undefined} onClick={() => to(r.vaultId)}>
-            <Icon name="people" />
-            <span class="cut">{r.name}</span>
-            <Show when={r.needs}><span class="count">{r.needs}</span></Show>
-          </button>
-        )}
-      </For>
-      <Show when={!SHARED}>
-        <Show when={found.latest?.length}>
-          <button class="nav" onClick={() => setMaking("join")}><Icon name="plus" />{plural(found.latest!.length, "folder")} to join</button>
-        </Show>
-        <Show when={!temporary()} fallback={<p class="small dim">This browser keeps nothing, so it opens no shared folders.</p>}>
-          <Show when={vault()?.contribute}><button class="nav" disabled={offline()} onClick={() => setMaking("new")}><Icon name="plus" />New shared folder</button></Show>
-          <button class="nav" disabled={offline()} onClick={() => setMaking("join")}><Icon name="plus" />Join a shared folder</button>
-        </Show>
-        <Show when={making() === "new"}><NewShare onClose={() => setMaking(null)} /></Show>
-        <Show when={making() === "join"}><JoinShare onClose={() => (setMaking(null), void refetch())} /></Show>
+    <div class="section shared">
+      <Show when={!SHARED && !temporary()}>
+        <div class="actions">
+          <Show when={vault()?.contribute}><button class="btn" disabled={offline()} onClick={() => setMaking("new")}><Icon name="plus" />New shared folder</button></Show>
+          <button class="btn" disabled={offline()} onClick={() => setMaking("join")}><Icon name="people" />Join a shared folder</button>
+        </div>
       </Show>
+      <Show when={!SHARED && found.latest?.length}>
+        <div class="standing">
+          <span class="grow">{plural(found.latest!.length, "folder")} to join</span>
+          <button class="btn primary" onClick={() => setMaking("join")}>Join</button>
+        </div>
+      </Show>
+      <Show when={SHARED || !temporary()} fallback={<p class="dim">This browser keeps nothing, so it opens no shared folders.</p>}>
+        <Show when={rows().length} fallback={<p class="dim">No shared folders yet. A shared folder has its own keys, and each person in it uses their own devices.</p>}>
+          <ul class="table">
+            <For each={rows()}>
+              {(r) => (
+                <li>
+                  <button class="nav" aria-label={`Shared folder ${r.name}${r.needs ? `, ${r.needs}` : ""}`} aria-current={SHARED === r.vaultId ? "true" : undefined}
+                    onClick={() => (SHARED === r.vaultId ? go("files") : show(r.vaultId))}>
+                    <Icon name="folder" />
+                    <span class="cut grow">{r.name}</span>
+                    <Show when={r.needs}><span class="mark">{r.needs}</span></Show>
+                    <Icon name="right" />
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Show>
+      <Show when={making() === "new"}><NewShare onClose={() => setMaking(null)} /></Show>
+      <Show when={making() === "join"}><JoinShare onClose={() => (setMaking(null), void refetch())} /></Show>
     </div>
   );
 }
 
-/** The first line of the sidebar of a frame: the way back. */
+/** The first key of the bar in a frame: the way back. */
 export const Back = () => (
-  <button class="nav" onClick={() => show(null)}>
+  <button class="btn" onClick={() => show(null)}>
     <Icon name="left" />
-    <span class="cut">{own() ? `Back to ${own()}` : "All shared folders"}</span>
+    <span class="cut back-name">{own() ? `Back to ${own()}` : "All shared folders"}</span>
   </button>
 );
 
@@ -397,7 +408,7 @@ export function People() {
 const ROLES: [string, string, string][] = [
   ["read", "Can look", "Opens and downloads files."],
   ["contribute", "Can add and change files", "Also adds, renames, moves and trashes."],
-  ["manage", "Can manage", "Also invites and removes people, and deletes for good. Only for somebody who may act for you here."],
+  ["manage", "Can manage", "Also invites and removes people, and deletes forever. Only for somebody who may act for you here."],
 ];
 
 function Invite(p: { onClose: () => void }) {
@@ -464,7 +475,7 @@ export function Telling() {
             <button class="btn primary" onClick={() => answer(true)}>I understand</button>
           </>
         }>
-          <p>What you add to {title()} belongs to the owner's vault. The owner's offline recovery kit opens it, also after you leave, and the owner can delete it for good.</p>
+          <p>What you add to {title()} belongs to the owner's vault. The owner's offline recovery kit opens it, also after you leave, and the owner can delete it forever.</p>
           <p class="dim">This is asked once in this browser.</p>
         </Dialog>
       )}

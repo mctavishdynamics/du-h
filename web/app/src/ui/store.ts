@@ -15,7 +15,7 @@ import { plain, plural, size } from "./format";
 import { above, offer } from "./port";
 
 export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open" | "shares" | "shut";
-export type View = "files" | "recent" | "transfers" | "trash" | "devices" | "people" | "storage" | "settings";
+export type View = "files" | "recent" | "shared" | "transfers" | "trash" | "devices" | "people" | "storage" | "settings";
 
 export interface Target {
   targetId: string;
@@ -102,7 +102,8 @@ export const [previewed, setPreviewed] = createStore<Record<string, boolean>>({}
 export interface Message {
   id: number;
   text: string;
-  undo?: () => void;
+  /** Takes the change back. */
+  undo?: () => Promise<unknown>;
   error?: boolean;
 }
 export const [messages, setMessages] = createSignal<Message[]>([]);
@@ -171,7 +172,27 @@ function tell(m: Omit<Message, "id">) {
     return next;
   });
 }
-export const say = (text: string, undo?: () => void) => tell({ text, undo });
+/** What can be taken back, from the first change to the last. */
+let steps: { id: number; back: () => Promise<unknown> }[] = [];
+export function say(text: string, undo?: () => Promise<unknown>) {
+  tell({ text, undo });
+  if (undo) steps.push({ id: said, back: undo });
+}
+/** Takes back the change of a message, or the last one. A step that cannot
+ *  be taken back any more says why, and is gone. */
+export async function takeBack(id = steps.at(-1)?.id) {
+  const step = steps.find((s) => s.id === id);
+  if (!step) return;
+  steps = steps.filter((s) => s !== step);
+  unsay(step.id);
+  try {
+    await step.back();
+  } catch (e) {
+    if (!vault()) return;
+    note(e);
+    fail(`This cannot be taken back: ${plain(e)}`);
+  }
+}
 export const fail = (text: string) => tell({ text, error: true });
 export const unsay = (id: number) => setMessages((l) => l.filter((m) => m.id !== id));
 
@@ -799,6 +820,8 @@ export async function lock() {
   places.clear();
   setSought("");
   batch(() => {
+    searchAgain("");
+    setCameFrom("");
     setVault(null);
     setRead(null);
     setEdits([]);
@@ -919,6 +942,13 @@ export const places = new Map<string, { top: number; item?: string }>();
 export const [sought, setSought] = createSignal("");
 /** Folders as last read, shown at once while they are read again. */
 const seen = new Map<string, Folder>();
+export const known = (id: string) => seen.get(id);
+/** Reads a folder that shows beside the open one. */
+export async function look(id: string): Promise<Folder | undefined> {
+  const f = (await core.call("folder", { id }).catch(() => undefined)) as Folder | undefined;
+  if (f && vault()) seen.set(id, f);
+  return f;
+}
 let loadCount = 0;
 let lastLoad: Promise<void> = Promise.resolve();
 export function loadFolder(id = folderId()) {
@@ -956,32 +986,68 @@ async function readFolder(id: string) {
 interface Place {
   view: View;
   folder: string;
+  /** Results of a search that an item was opened from, by their number. */
+  search?: number;
+}
+/** The words of those searches. They stay in the memory of this page. */
+let searches: { query: string; hit: string }[] = [];
+/** A search to show again, counted so that the same one counts twice. */
+export const [again, setAgain] = createSignal({ query: "", hit: "", n: 0 });
+export const searchAgain = (query: string, hit = "") => setAgain((a) => ({ query, hit, n: a.n + 1 }));
+/** The search whose match was opened: the path leads back to it. */
+export const [cameFrom, setCameFrom] = createSignal("");
+/** The search was ended by hand, so Back does not bring it here. */
+export function endedSearch() {
+  if (history.state?.search !== undefined) history.replaceState({ ...history.state, search: undefined }, "");
 }
 const here = (): Place => ({ view: view(), folder: folderId() });
 const same = (s: Place | null) => s?.view === view() && s.folder === folderId();
 function went() {
-  if (!same(history.state)) history.pushState(here(), "");
+  if (!same(history.state) || history.state.search !== undefined) history.pushState(here(), "");
 }
 addEventListener("popstate", (e: PopStateEvent) => {
   const to = e.state as Place | null;
-  if (phase() !== "open" || !to?.view || same(to)) return;
+  if (phase() !== "open" || !to?.view || (same(to) && to.search === undefined)) return;
   if (to.folder !== folderId()) void showFolder(to.folder);
   setView(to.view);
+  setCameFrom("");
+  const was = to.search === undefined ? undefined : searches[to.search];
+  searchAgain(was?.query ?? "", was?.hit);
   // Back in a frame that was put away brings it to the front.
   onBack();
 });
 let onBack: () => void = () => above?.show(SHARED);
 export const setOnBack = (f: () => void) => void (onBack = f);
 
+/** A search that begins on another surface goes on in the files. */
+export function searchFrom(query: string) {
+  setCameFrom("");
+  setView("files");
+  went();
+  searchAgain(query);
+}
+
 export function go(to: View) {
+  setCameFrom("");
+  searchAgain("");
   setView(to);
   went();
 }
 
-export function openFolder(id: string, item = "") {
+/** From an item that was opened out of the results, with that one selected. */
+export const backToResults = () => searchAgain(cameFrom(), searches.findLast((x) => x.query === cameFrom())?.hit ?? "");
+
+/** `keep` leaves the folder scrolled as it was, and `from` is the search
+ *  that found it. */
+export function openFolder(id: string, item = "", how: { keep?: boolean; from?: string; hit?: string } = {}) {
   setSought(item);
+  if (how.from) {
+    history.replaceState({ ...history.state, search: searches.push({ query: how.from, hit: how.hit ?? item }) - 1 }, "");
+    setCameFrom(how.from);
+  } else if (id === vault()?.root) setCameFrom("");
+  searchAgain("");
   // Going there anew begins at the top; Back returns to the place.
-  places.delete(id);
+  if (!how.keep) places.delete(id);
   setVisits((n) => n + 1);
   const done = showFolder(id);
   went();
@@ -1247,6 +1313,8 @@ function showJob(job: Job) {
 function wire(c: Core) {
   core = c;
   landed = [];
+  steps = [];
+  searches = [];
   c.listen((m) => {
     if (m.t === "job") {
       // Complete means that this browser would also notice if it got lost.

@@ -79,6 +79,7 @@ export async function open(plan: { size: number; segments: number[] }, part: (i:
             canvas.width = Math.floor(viewport.width);
             canvas.height = Math.floor(viewport.height);
             into.style.aspectRatio = String(one.width / one.height);
+            into.style.setProperty("--ratio", String(one.width / one.height));
             // Annotations are not drawn: a form or a link shows nothing here.
             task = page.render({ canvas, viewport, annotationMode: 0 });
             await task.promise;

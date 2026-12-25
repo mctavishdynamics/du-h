@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { choose, downloads, drop, go, make, menu, newVault, pattern, pick, press, problems, row, says, shot, step, steps, unlock, until, url, work } from "./lib.mjs";
+import { choose, downloads, drop, go, make, mark, newVault, pattern, pick, press, problems, row, says, shot, step, steps, unlock, until, url, work } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 await steps("take", {}, async (p) => {
@@ -24,11 +24,9 @@ await steps("take", {}, async (p) => {
   await row(p, "big.bin");
 
   // A folder and a file together are one archive.
-  await pick(p, "Folder Holiday");
-  await p.keyboard.down("Control");
-  await pick(p, "big.bin");
-  await p.keyboard.up("Control");
-  await menu(p, "2 selected", "Download");
+  await mark(p, "Folder Holiday");
+  await mark(p, "big.bin");
+  await press(p, "Download");
   await go(p, "Transfers");
   await says(p, "Holiday and 1 more.zip", "Complete");
   const zip = join(downloads, "Holiday and 1 more.zip");
@@ -74,7 +72,7 @@ z.extractall(sys.argv[2])`;
       return click.call(this);
     };
   });
-  await pick(p, "big.bin", { count: 2 });
+  await pick(p, "big.bin");
   await press(p, "Download");
   await go(p, "Transfers");
   await says(p, "big.bin", "Complete");
@@ -99,11 +97,9 @@ z.extractall(sys.argv[2])`;
   if (!damaged) throw new Error("no stored object was found");
   await p.goto(url);
   await unlock(p);
-  await pick(p, "Folder Holiday");
-  await p.keyboard.down("Control");
-  await pick(p, "big.bin");
-  await p.keyboard.up("Control");
-  await menu(p, "2 selected", "Download");
+  await mark(p, "Folder Holiday");
+  await mark(p, "big.bin");
+  await press(p, "Download");
   await go(p, "Transfers");
   await says(p, "Holiday and 1 more.zip", "Failed");
   await shot(p, "85-damaged-archive");

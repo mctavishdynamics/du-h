@@ -1,150 +1,220 @@
-// The frame: sidebar, banners, the surfaces and the shared dialogs.
+// The frame: the bar at the foot with the places, banners, the surfaces and the shared dialogs.
 
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createSignal, ErrorBoundary, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import type { Entry } from "../core/types";
 import { Files } from "./Files";
 import { Console, CONSOLE } from "./Console";
 import { Launch } from "./Launch";
-import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
+import { Devices, Page, Settings, Storage, Transfers } from "./Pages";
+import { Trash } from "./Trash";
 import { Asks } from "./intake";
-import { Icon, IconButton } from "./parts";
+import { inOrder } from "./Layout";
+import { Picture } from "./Picture";
+import { coarse, Icon, IconButton, Menu, Name, narrow, type Choice } from "./parts";
 import {
-  active, announced, asks, attempt, close, core, coverage, decide, epoch, expired, firstSight, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
-  refreshedAt, security, setFirstSight, signInAgain, slow, start, storing, temporary, title, unsay, vault, view, type Message, type View,
+  active, announced, asks, attempt, close, core, coverage, decide, expired, firstSight, folderId, gathering, go, interrupted, jobs, leave, limit, lock, look, messages, offline, openFolder, phase, refresh,
+  refreshedAt, security, setFirstSight, signInAgain, slow, start, storing, takeBack, temporary, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 import { SHARED } from "../core/place";
-import { Back, Frames, Moves, People, SharedList, Telling, Told } from "./Shares";
-import { shown } from "./shares";
-import { Page } from "./Pages";
+import { Frames, Moves, People, SharedList, Telling, Told } from "./Shares";
+import { rows, show, shown } from "./shares";
 
-interface Dir {
-  id: string;
-  name: string;
-  parent: string | null;
+/** What needs the owner and has no other place, the most urgent one first. */
+interface Need { id: View; label: string }
+const needs = (): Need[] => {
+  const v = vault();
+  if (!v) return [];
+  const u = coverage()?.usage;
+  const filled = u && u.quotaBytes ? (u.usedBytes + u.reservedBytes) / u.quotaBytes : 0;
+  const tested = v.recovery === "recovery-ready";
+  return [
+    ...(asks().length ? [{ id: "devices" as View, label: asks().length === 1 ? "A device asks to join" : `${asks().length} devices ask to join` }] : []),
+    ...(!SHARED && v.owner && !tested ? [{ id: "settings" as View, label: "Recovery kit not tested" }] : []),
+    ...(filled >= 0.8 ? [{ id: "storage" as View, label: `${Math.floor(filled * 100)}% of the space used` }] : []),
+    ...(!SHARED && v.ownerDevices === 1 && (!v.owner || tested) ? [{ id: "devices" as View, label: "One device with full access" }] : []),
+  ];
+};
+const shut = () => (temporary() ? close() : leave(lock));
+
+const TABS: { view: View; icon: string; label: string }[] = [
+  { view: "files", icon: "folder", label: "Files" },
+  { view: "recent", icon: "recent", label: "Recent" },
+  { view: "shared", icon: "people", label: "Shared" },
+  { view: "trash", icon: "trash", label: "Trash" },
+];
+
+/** The first items of a place that is not open, over its tab. */
+interface Peek { view: View; left: number; items: Entry[]; count: number; open: (e: Entry) => void }
+const bareEntry = (e: { id: string; name: string; kind: "folder" | "file"; version?: string | null; media?: string | null }): Entry =>
+  ({ version: null, media: null, revision: 0, versions: 1, similar: false, conflict: false, ...e });
+async function lookInto(to: View): Promise<Omit<Peek, "left" | "view"> | null> {
+  if (to === "shared") {
+    const l = rows().map((r) => bareEntry({ id: r.vaultId, name: r.name, kind: "folder" }));
+    return { items: l.slice(0, 4), count: l.length, open: (e) => (SHARED === e.id ? go("files") : show(e.id)) };
+  }
+  if (to === "files") {
+    const l = inOrder((await look(vault()!.root))?.entries ?? [], { by: "name", down: false });
+    return { items: l.slice(0, 4), count: l.length, open: (e) => void (e.kind === "folder" ? openFolder(e.id) : openFolder(vault()!.root, e.id)) };
+  }
+  if (to === "recent") {
+    const { entries } = (await core.call("recent")) as { entries: Entry[] };
+    return { items: entries.slice(0, 4), count: entries.length, open: (e) => void openFolder(e.parent!, e.id) };
+  }
+  const { items } = (await core.call("trashList")) as { items: Entry[] };
+  return { items: items.slice(0, 4).map(bareEntry), count: items.length, open: () => go("trash") };
 }
 
-function Tree(p: { onGo: () => void }) {
-  const [dirs] = createResource(
-    () => vault() !== null && epoch() + 1,
-    async () => ((await core.call("folders").catch(() => ({ folders: [] }))) as { folders: Dir[] }).folders,
-  );
-  const [open, setOpen] = createSignal<Set<string>>(new Set());
-  const kids = createMemo(() => {
-    const m = new Map<string, Dir[]>();
-    for (const d of dirs.latest ?? []) if (d.parent) m.set(d.parent, [...(m.get(d.parent) ?? []), d]);
-    return m;
-  });
-  const flip = (id: string) =>
-    setOpen((s) => {
-      const n = new Set(s);
-      if (!n.delete(id)) n.add(id);
-      return n;
+function Tabs() {
+  const [peek, setPeek] = createSignal<Peek | null>(null);
+  let timer = 0;
+  let turn = 0;
+  const later = (ms: number, f: () => void) => (clearTimeout(timer), (timer = window.setTimeout(f, ms)));
+  const away = () => (turn++, later(140, () => setPeek(null)));
+  const near = (to: View, tab: HTMLElement) => {
+    if (coarse() || narrow() || view() === to) return away();
+    later(peek() ? 60 : 280, async () => {
+      const mine = ++turn;
+      const l = await lookInto(to).catch(() => null);
+      if (mine === turn && l && vault()) setPeek({ view: to, left: Math.max(12, tab.getBoundingClientRect().left), ...l });
     });
-  const Branch = (b: { parent: string; depth: number }) => (
-    <For each={kids().get(b.parent)}>
-      {(d) => (
-        <li>
-          <div class="nav" style={{ "--depth": String(b.depth) }} aria-current={view() === "files" && folderId() === d.id ? "page" : undefined}>
-            <Show when={kids().has(d.id)} fallback={<span class="twist" />}>
-              <button class="twist" aria-expanded={open().has(d.id)} aria-label={`Folders in ${d.name}`} onClick={() => flip(d.id)}>
-                <Icon name="right" />
-              </button>
-            </Show>
-            <button class="nav grow cut" title={d.name} onClick={() => (void openFolder(d.id), p.onGo())}>
-              <Icon name="folder" />
-              <span class="cut">{d.name}</span>
+  };
+  const gone = () => (clearTimeout(timer), turn++, setPeek(null));
+  createEffect(on([view, folderId], gone));
+  const esc = (e: KeyboardEvent) => e.key === "Escape" && gone();
+  addEventListener("keydown", esc);
+  onCleanup(() => (removeEventListener("keydown", esc), clearTimeout(timer)));
+  return (
+    <>
+      <div class="tabs">
+        <For each={TABS}>
+          {(t) => (
+            <button class="tab" classList={{ peeking: peek()?.view === t.view }} aria-current={view() === t.view ? "page" : undefined}
+              onClick={() => (gone(), t.view === "files" && view() === "files" ? void openFolder(vault()!.root) : go(t.view))}
+              onPointerEnter={(e) => near(t.view, e.currentTarget)} onPointerLeave={away}>
+              <i class="bg" /><i class="lamp" /><Icon name={t.icon} /><span class="word" data-word={t.label}>{t.label}</span>
             </button>
+          )}
+        </For>
+        <Show when={narrow()}>
+          <Menu label="More" items={more()} onSelect={(id) => (id === "lock" ? shut() : id === "help" ? void open("/help.html", "_blank", "noopener") : go(id.replace(/^need-/, "") as View))} trigger={(t) => (
+            <button {...t} class="tab" aria-current={!TABS.some((x) => x.view === view()) ? "page" : undefined}>
+              <Icon name="more" /><span class="word" data-word="More">More</span>
+              <Show when={needs().length || troubled()}><i class="lamp-of asks" role="img" aria-label="Something needs you" /></Show>
+            </button>
+          )} />
+        </Show>
+      </div>
+      <Show when={peek()}>
+        {(k) => (
+          <div class="look-into" style={{ left: `${k().left}px` }} onPointerEnter={() => clearTimeout(timer)} onPointerLeave={away}>
+            <div>
+              <header><b>{TABS.find((t) => t.view === k().view)!.label}</b><span>{plural(k().count, "item")}</span></header>
+              <Show when={k().items.length} fallback={<p>Nothing here.</p>}>
+                <ul>
+                  <For each={k().items}>
+                    {(e) => <li><button class="tile" title={e.name} onClick={() => (k().open(e), gone())}><div class="pic"><Picture entry={e} role="thumbnail" /></div><div class="name"><Name text={e.name} /></div></button></li>}
+                  </For>
+                </ul>
+              </Show>
+            </div>
           </div>
-          <Show when={open().has(d.id)}>
-            <ul>
-              <Branch parent={d.id} depth={b.depth + 1} />
-            </ul>
-          </Show>
-        </li>
-      )}
-    </For>
+        )}
+      </Show>
+    </>
+  );
+}
+const troubled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
+const more = (): Choice[] => [
+  ...needs().map((n) => ({ id: `need-${n.id}`, label: n.label, icon: "warn" })),
+  { id: "transfers", label: troubled() ? `Transfers, ${troubled()} need you` : "Transfers", icon: "transfers", rule: needs().length > 0 },
+  { id: "settings", label: "Settings", icon: "settings" },
+  { id: "devices", label: "Devices", icon: "devices" },
+  ...(vault()?.owner ? [{ id: "storage", label: "Storage and copies", icon: "storage" }] : []),
+  ...(SHARED ? [{ id: "people", label: "People", icon: "people" }] : []),
+  { id: "help", label: "Help", icon: "help" },
+  { id: "lock", label: temporary() ? "Close the vault" : "Lock", icon: "lock", rule: true },
+];
+
+/** What moves, in the bar at the foot from the first moment of it. */
+function Moving() {
+  const list = () => active().filter((j) => j.state !== "blocked");
+  const total = () => list().reduce((n, j) => n + j.size, 0);
+  const done = () => list().reduce((n, j) => n + j.done, 0);
+  const share = () => (total() ? Math.min(1, done() / total()) : 0);
+  const first = () => gathering()[0];
+  const word = () => (troubled() ? `${troubled()} ${troubled() === 1 ? "needs" : "need"} you` : interrupted().length ? `${interrupted().length} to resume` : "Transfers");
+  /** What was chosen or dropped and is still read. */
+  const reads = () => {
+    const g = first()!;
+    return g.files || g.folders ? `Preparing ${plural(g.files, "file")}${g.folders ? ` in ${plural(g.folders, "folder")}, ${g.made} ready` : ""}` : "Reading what you chose";
+  };
+  const moves = () => list().length > 0;
+  const label = () => (troubled() || interrupted().length ? `Transfers, ${word()}` : "Transfers");
+  const Said = () => (
+    <>
+      <Show when={troubled() || interrupted().length} fallback={<Icon name="transfers" />}><i class="lamp" /></Show>
+      {word()}
+    </>
   );
   return (
-    <ul>
-      <Branch parent={vault()!.root} depth={0} />
-    </ul>
+    <>
+      <Show when={troubled() && (first() || list().length)}>
+        <button class="flat fixed" aria-label={label()} onClick={() => go("transfers")}><Said /></button>
+      </Show>
+      {/* One button for as long as nothing is read: a press counts also while what it says changes. */}
+      <Show when={first()} fallback={
+        <button class="flat" classList={{ tray: moves(), fixed: !moves(), "quiet-lamp": !moves() && !troubled() }} title={moves() && limit() ? `Limited to ${size(limit())}/s` : undefined}
+          aria-label={moves() ? `Transfers, ${list().length} active` : label()} aria-current={view() === "transfers" ? "page" : undefined} onClick={() => go("transfers")}>
+          <Show when={moves()} fallback={<Said />}>
+            <span class="cut">{list().length === 1 ? list()[0].name : plural(list().length, "transfer")}</span>
+            <span class="small">{size(done())} of {size(total())}</span>
+            <span class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(100 * share())} aria-label="Transfers"><i style={{ transform: `scaleX(${share()})` }} /></span>
+          </Show>
+        </button>
+      }>
+        <section class="flat tray" aria-label="Preparing">
+          <span class="cut" role="status">
+            <button class="name-link cut" aria-label={`Transfers. ${reads()}`} onClick={() => go("transfers")}>{reads()}</button>
+          </span>
+          <button class="btn" onClick={() => first()!.stop()}>Stop</button>
+        </section>
+      </Show>
+    </>
   );
 }
 
-function Sidebar(p: { open: boolean; onGo: () => void }) {
-  const to = (v: View) => (go(v), p.onGo());
-  /** How much of the quota is taken, from 0 to 1. */
-  const filled = () => {
-    const u = coverage()?.usage;
-    return u && u.quotaBytes ? (u.usedBytes + u.reservedBytes) / u.quotaBytes : undefined;
-  };
-  const stalled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
-  const Item = (i: { view: View; icon: string; label: string; count?: string }) => (
-    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => to(i.view)}>
-      <Icon name={i.icon} />
-      {i.label}
-      <Show when={i.count}>
-        <span class="count">{i.count}</span>
+function Foot() {
+  const usage = () => coverage()?.usage;
+  const taken = () => (usage() ? usage()!.usedBytes + usage()!.reservedBytes : 0);
+  const Room = () => (
+    <>
+      <Show when={usage()!.quotaBytes}>
+        <span class="progress gauge" classList={{ tight: taken() / usage()!.quotaBytes >= 0.8 }} aria-hidden="true"><i style={{ transform: `scaleX(${Math.min(1, taken() / usage()!.quotaBytes)})` }} /></span>
       </Show>
-    </button>
+      {size(taken())}{usage()!.quotaBytes ? ` of ${size(usage()!.quotaBytes)}` : ""} used
+    </>
   );
-  let tree: HTMLDivElement | undefined;
-  /** The folders change on their own. While the pointer is on the entries below
-   *  them, the tree keeps its height, so that no entry moves under a click. */
-  const [held, setHeld] = createSignal<number>();
   return (
-    <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
-      <Show when={SHARED}><Back /></Show>
-      <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
-        <Icon name="vault" />
-        <span class="cut" title={title()}>{title()}</span>
-      </button>
-      <Show when={!SHARED && vault()!.owner && vault()!.recovery !== "recovery-ready"}>
-        <button class="nav stalled" onClick={() => to("settings")}>
-          <Icon name="warn" />
-          Recovery kit not tested
-        </button>
-      </Show>
-      <Show when={!SHARED && vault()!.ownerDevices === 1 && (!vault()!.owner || vault()!.recovery === "recovery-ready")}>
-        <button class="nav" classList={{ stalled: vault()!.owner }} onClick={() => to("devices")}>
-          <Icon name="warn" />
-          One device with full access
-        </button>
-      </Show>
-      <div class="tree" ref={tree} style={held() === undefined ? {} : { flex: `0 0 ${held()}px` }}>
-        <Tree onGo={p.onGo} />
-      </div>
-      <div class="below" onPointerEnter={() => setHeld(tree!.getBoundingClientRect().height)} onPointerLeave={() => setHeld(undefined)}>
-        <Item view="recent" icon="recent" label="Recent" />
-        <Item
-          view="transfers"
-          icon="transfers"
-          label="Transfers"
-          count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
-        />
-        <Item view="trash" icon="trash" label="Trash" />
-        <SharedList onGo={p.onGo} />
-        <div class="foot" />
-        <Show when={(filled() ?? 0) >= 0.8}>
-          <button class="nav stalled" onClick={() => to("storage")}>
-            <Icon name="warn" />
-            {Math.floor(filled()! * 100)}% of the space used
-          </button>
+    <nav class="foot" aria-label="Vault">
+      <Tabs />
+      <div class="stat">
+        <Show when={needs().length === 1}>
+          <button class="flat" onClick={() => go(needs()[0].id)}><i class="lamp" /><span class="cut">{needs()[0].label}</span></button>
         </Show>
-        <Show when={vault()!.owner}>
-          <Item view="storage" icon="storage" label="Storage and copies" />
+        <Show when={needs().length > 1}>
+          <Menu label="What needs you" items={needs().map((n, i) => ({ id: `${n.id} ${i}`, label: n.label, icon: "warn" }))} onSelect={(id) => go(id.split(" ")[0] as View)} trigger={(t) => (
+            <button {...t} class="flat"><i class="lamp" /><span class="cut">{needs()[0].label}</span><span>+{needs().length - 1}</span></button>
+          )} />
         </Show>
-        <Show when={SHARED}><Item view="people" icon="people" label="People" /></Show>
-        <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
-        <Item view="settings" icon="settings" label="Settings" />
-        <a class="nav" href="/help.html" target="_blank" rel="noopener">
-          <Icon name="help" />
-          Help
-        </a>
-        <button class="nav" onClick={() => (temporary() ? close() : leave(lock))}>
-          <Icon name="lock" />
-          {temporary() ? "Close the vault" : "Lock"}
-        </button>
+        <Moving />
+        <Show when={usage()}>
+          <Show when={vault()!.owner} fallback={<span class="flat fixed room"><Room /></span>}>
+            <button class="flat fixed room" title="Storage and copies" aria-current={view() === "storage" ? "page" : undefined} onClick={() => go("storage")}><Room /></button>
+          </Show>
+        </Show>
+        <button class="flat fixed" aria-current={["settings", "devices", "people"].includes(view()) ? "page" : undefined} onClick={() => go("settings")}><Icon name="settings" />Settings</button>
+        <button class="flat fixed" onClick={shut}><Icon name="lock" />{temporary() ? "Close the vault" : "Lock"}</button>
       </div>
     </nav>
   );
@@ -222,75 +292,18 @@ function Banners() {
   );
 }
 
-/** The quiet lines above the files: what a browser that joined says once, and
- *  that nobody else could administer the vault. */
+/** What a browser that joined says once. */
 function Lines() {
-  const at = () => `one-owner-${vault()!.vaultId}`;
-  const [away, setAway] = createSignal(!!localStorage.getItem(at()));
-  // Should the vault come back to one owner device, that is news again.
-  createEffect(() => vault() && vault()!.ownerDevices > 1 && (localStorage.removeItem(at()), setAway(false)));
   return (
-    <>
-      <Show when={firstSight()}>
-        {(f) => (
-          <div class="banner quiet" role="status">
-            <Icon name="devices" />
-            <span class="grow">{f().text} That state is revision {f().head}. To compare it, look at the verified history in the settings of another device.</span>
-            <button class="btn" onClick={() => setFirstSight(null)}>OK</button>
-          </div>
-        )}
-      </Show>
-      <Show when={!SHARED && vault()!.owner && vault()!.ownerDevices === 1 && !away()}>
-        <div class="banner quiet">
+    <Show when={firstSight()}>
+      {(f) => (
+        <div class="banner quiet" role="status">
           <Icon name="devices" />
-          <span class="grow">Only this browser can add or remove devices, and a browser can lose its keys. <button class="name-link" onClick={() => go("devices")}>Give another device full access</button></span>
-          <IconButton icon="close" label="Put this line away" onClick={() => (localStorage.setItem(at(), "1"), setAway(true))} />
+          <span class="grow">{f().text} That state is revision {f().head}. To compare it, look at the verified history in the settings of another device.</span>
+          <button class="btn" onClick={() => setFirstSight(null)}>OK</button>
         </div>
-      </Show>
-    </>
-  );
-}
-
-/** The compact tray while something moves. */
-function Tray() {
-  const list = active;
-  const total = () => list().reduce((n, j) => n + j.size, 0);
-  const done = () => list().reduce((n, j) => n + j.done, 0);
-  const first = () => gathering()[0];
-  return (
-    <>
-    <Show when={first()}>
-      <section class="tray" aria-label="Preparing">
-        <div class="line">
-          <span class="grow" role="status">
-            {first()!.files || first()!.folders
-              ? `Preparing ${plural(first()!.files, "file")}${first()!.folders ? ` in ${plural(first()!.folders, "folder")}` : ""}`
-              : "Reading what you chose"}
-          </span>
-          <button class="btn quiet" onClick={() => first()!.stop()}>Stop</button>
-        </div>
-        <Show when={first()!.folders}>
-          <span class="small dim">{first()!.made} of {plural(first()!.folders, "folder")} ready</span>
-        </Show>
-      </section>
+      )}
     </Show>
-    <Show when={!first() && list().length && view() !== "transfers"}>
-      <section class="tray" aria-label="Transfers">
-        <div class="line">
-          <span class="grow cut">{list().length === 1 ? list()[0].name : plural(list().length, "transfer")}</span>
-          <button class="btn quiet" onClick={() => go("transfers")}>
-            Show
-          </button>
-        </div>
-        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={total() ? Math.round((100 * done()) / total()) : 0} aria-label="Transfers">
-          <i style={{ transform: `scaleX(${total() ? done() / total() : 0})` }} />
-        </div>
-        <span class="small dim">
-          {size(done())} of {size(total())}{limit() ? `, limited to ${size(limit())}/s` : ""}
-        </span>
-      </section>
-    </Show>
-    </>
   );
 }
 
@@ -304,56 +317,31 @@ function refuseDrops(e: DragEvent) {
 for (const t of ["dragover", "drop"] as const) addEventListener(t, refuseDrops);
 
 function Frame() {
-  const [open, setOpen] = createSignal(false);
   const key = (e: KeyboardEvent) => {
-    if (e.key === "Escape") setOpen(false);
-    // Undo while its message shows; in a field the browser has its own.
+    // In a field the browser has its own.
     if (e.key.toLowerCase() !== "z" || !(e.ctrlKey || e.metaKey) || e.shiftKey || (e.target as Element).closest?.("input, textarea, [role=dialog]")) return;
-    const last = messages().filter((m) => m.undo).at(-1);
-    if (!last) return;
     e.preventDefault();
-    unsay(last.id);
-    last.undo!();
+    void takeBack();
   };
   addEventListener("keydown", key);
   onCleanup(() => removeEventListener("keydown", key));
   return (
     <div class="frame">
-      <Show when={open()}>
-        <div class="shade" onClick={() => setOpen(false)} />
-      </Show>
-      <Sidebar open={open()} onGo={() => setOpen(false)} />
       <main class="main">
         <Banners />
         <Switch>
-          <Match when={view() === "files"}>
-            <Lines />
-            <Files onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "recent"}>
-            <Files recent onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "transfers"}>
-            <Transfers onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "trash"}>
-            <Trash onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "devices"}>
-            <Devices onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "people"}>
-            <Page title="People" onMenu={() => setOpen((o) => !o)}><People /></Page>
-          </Match>
-          <Match when={view() === "storage"}>
-            <Storage onMenu={() => setOpen((o) => !o)} />
-          </Match>
-          <Match when={view() === "settings"}>
-            <Settings onMenu={() => setOpen((o) => !o)} />
-          </Match>
+          <Match when={view() === "files"}><Lines /><Files /></Match>
+          <Match when={view() === "recent"}><Files recent /></Match>
+          <Match when={view() === "shared"}><Page title="Shared" alone><SharedList /></Page></Match>
+          <Match when={view() === "transfers"}><Transfers /></Match>
+          <Match when={view() === "trash"}><Trash /></Match>
+          <Match when={view() === "devices"}><Devices /></Match>
+          <Match when={view() === "people"}><Page title="People"><People /></Page></Match>
+          <Match when={view() === "storage"}><Storage /></Match>
+          <Match when={view() === "settings"}><Settings /></Match>
         </Switch>
       </main>
-      <Tray />
+      <Foot />
       <Asks />
       <Telling />
       <Show when={SHARED}><Told /></Show>
@@ -394,7 +382,7 @@ function Note(p: { m: Message }) {
     <div class="toast" classList={{ bad: p.m.error }} onPointerEnter={hold} onPointerLeave={run} onFocusIn={hold} onFocusOut={run}>
       <span class="grow">{p.m.text}</span>
       <Show when={p.m.undo}>
-        <button class="btn" onClick={() => (unsay(p.m.id), p.m.undo!())}>Undo</button>
+        <button class="btn" onClick={() => void takeBack(p.m.id)}>Undo</button>
       </Show>
       <Show when={p.m.error}>
         <IconButton icon="close" label="Close the message" onClick={() => unsay(p.m.id)} />
@@ -410,13 +398,13 @@ function Messages() {
     <>
       <div class="sr" role="status">{last(false)}</div>
       <div class="sr" role="alert">{last(true)}</div>
-      <div class="toasts"><For each={messages()}>{(m) => <Note m={m} />}</For></div>
+      <div class="toasts" role="region" aria-label="Messages"><For each={messages()}>{(m) => <Note m={m} />}</For></div>
     </>
   );
 }
 
 const TITLES: Record<View, string> = {
-  files: "Files", recent: "Recent", transfers: "Transfers", trash: "Trash", devices: "Devices", people: "People", storage: "Storage and copies", settings: "Settings",
+  files: "Files", recent: "Recent", shared: "Shared", transfers: "Transfers", trash: "Trash", devices: "Devices", people: "People", storage: "Storage and copies", settings: "Settings",
 };
 
 export function App() {

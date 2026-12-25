@@ -6,13 +6,17 @@ export anchor TrashView extends Surface:
     description:
         The trash of a vault, with the remaining days of each item and the
         actions of @{Trash}.
-    entry: Opened from the sidebar.
+    entry: Opened from its tab.
     shows:
         - Each trashed item with its original location, trash date and days
             left, and whether independent backups still hold it.
         - The size of each item and of the whole trash.
+        - It is laid out as the file browser, with one column, the preview above
+            it where the client still holds one, and the details with the
+            actions. Nothing can be added while it is open.
     actions:
-        - Restore, and delete for good, which purges, with explicit
+        - Put back, which returns an item to the folder that held it and names
+            that folder, and Delete forever, which purges, with explicit
             confirmation. A purge takes the item only as the confirmation showed
             it. When it was restored meanwhile, also on another device, nothing
             is purged and the view says so.

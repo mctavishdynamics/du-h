@@ -24,12 +24,24 @@ export const coarse = media("(pointer: coarse)");
 export const roomy = media("(max-width: 760px), (pointer: coarse)");
 /** Where the theme has one column. */
 export const narrow = media("(max-width: 760px)");
-/** Where the preview covers the list; the same query as in the theme. */
-export const covering = media("(max-width: 1000px)");
+/** One pixel of the theme, which follows the text size of the owner. */
+export const pixel = () => parseFloat(getComputedStyle(document.documentElement).fontSize) / (narrow() ? 15 : 13);
+/** The height of a row in every list, as whole pixels. */
+export const rowHeight = (px: number) => Math.round(narrow() ? 48 * px : coarse() ? Math.max(44, 24 * px) : 24 * px);
 
 const PATHS: Record<string, string> = {
-  folder: "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
-  file: "M4 1.8h5l3.4 3.4v8c0 .6-.4 1-1 1H4.600c-.6 0-1-.4-1-1V2.800zM9 1.800v3.400h3.400",
+  folder: "M1.500 4v8.500a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1H8L6.500 3H2.500a1 1 0 0 0-1 1z",
+  file: "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3",
+  text: "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5M5.500 10h3",
+  pdf: "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5M5.500 9.500h5M5.500 11.500h3",
+  sheet: "M3.500 1.500h6l3 3v10h-9zM9.500 1.500v3h3M5.500 7.500h5v4.500h-5zM5.500 9.750h5M8 7.500v4.500",
+  image: "M2.500 2.500h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM2 11.500 5.500 8l2.800 2.800 2-2 3.700 3.200M10.500 4.700a1 1 0 1 0 0 2 1 1 0 0 0 0-2",
+  video: "M2.500 2.500h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6.500 5.500l4 2.500-4 2.500z",
+  audio: "M2.500 7v2M5.250 4.500v7M8 2.500v11M10.750 5v6M13.500 7v2",
+  archive: "M1.500 3h13v3h-13zM2.500 6v7.500h11V6M6.500 8.500h3",
+  move: "M6.500 12.500h-5v-9H6l1.500 1.500h7v2.500M9 11h5.500M12.300 8.700l2.300 2.300-2.300 2.300",
+  pen: "M2.500 13.500l.7-3.200 7.600-7.600 2.500 2.500-7.600 7.600z",
+  newfolder: "M1.500 4v8.500a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1H8L6.500 3H2.500a1 1 0 0 0-1 1zM8 7v4M6 9h4",
   upload: "M8 10.500V2.500M4.800 5.500 8 2.300l3.200 3.200M2.500 10.500v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
   download: "M8 2.500v8M4.800 7.500 8 10.700l3.200-3.200M2.500 10.500v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
   plus: "M8 3v10M3 8h10",
@@ -71,9 +83,24 @@ export function Name(p: { text: string }) {
   );
 }
 
+const KINDS: [string, RegExp][] = [
+  ["image", /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp|svg|raw|cr2|cr3|nef|arw|dng|orf|rw2)$/i],
+  ["video", /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp)$/i],
+  ["audio", /\.(mp3|m4a|flac|ogg|opus|wav|aiff?|aac)$/i],
+  ["sheet", /\.(xlsx?|ods|csv|tsv|numbers)$/i],
+  ["archive", /\.(zip|tar|gz|tgz|bz2|xz|zst|7z|rar|iso|dmg)$/i],
+  ["pdf", /\.pdf$/i],
+  ["text", /\.(docx?|odt|rtf|pages)$/i],
+];
+/** The kind of an item by its name, which is also the name of its icon. */
+export const kindOf = (e: { kind: string; name: string }) =>
+  e.kind === "folder" ? "folder" : (KINDS.find(([, r]) => r.test(e.name))?.[0] ?? (isText(e.name) ? "text" : "file"));
+const WORDS: Record<string, string> = { folder: "Folder", image: "Picture", video: "Video", audio: "Sound", sheet: "Table", archive: "Archive", pdf: "PDF document", text: "Text", file: "File" };
+export const kindWord = (e: { kind: string; name: string }) => WORDS[kindOf(e)];
+
 export function Icon(p: { name: string; class?: string }) {
   return (
-    <svg class={`i ${p.class ?? ""}`} viewBox="0 0 16 16" aria-hidden="true">
+    <svg class={`i ${p.name === "folder" ? "dir" : p.name === "more" ? "dots" : ""} ${p.class ?? ""}`} viewBox="0 0 16 16" aria-hidden="true">
       <path d={PATHS[p.name]} />
     </svg>
   );
@@ -199,6 +226,8 @@ export function Dialog(
     onClose: () => void;
     alert?: boolean;
     wide?: boolean;
+    /** Holds the folders of the vault in columns. */
+    browses?: boolean;
     footer?: JSX.Element;
   }>,
 ) {
@@ -214,9 +243,9 @@ export function Dialog(
     <Portal>
       <div {...api().getBackdropProps()} class="backdrop" />
       <div {...api().getPositionerProps()} class="positioner">
-        <div {...api().getContentProps()} class={`dialog ${p.wide ? "wide" : ""}`}>
+        <div {...api().getContentProps()} class="dialog" classList={{ wide: p.wide, browses: p.browses }}>
           <h2 {...api().getTitleProps()}>{p.title}</h2>
-          {p.children}
+          <div class="inside">{p.children}</div>
           <Show when={p.footer}>
             <footer>{p.footer}</footer>
           </Show>
@@ -232,6 +261,8 @@ export interface Choice {
   icon?: string;
   danger?: boolean;
   rule?: boolean;
+  /** The key that does the same. */
+  key?: string;
 }
 
 /** A menu behind a labelled button, or at a point for a context menu. */
@@ -271,11 +302,12 @@ export function Menu(p: {
                   <Show when={i.rule}>
                     <hr />
                   </Show>
-                  <div {...api().getItemProps({ value: i.id })} classList={{ error: i.danger }}>
+                  <div {...api().getItemProps({ value: i.id })}>
                     <Show when={i.icon}>
                       <Icon name={i.icon!} />
                     </Show>
                     {i.label}
+                    <Show when={i.key && !coarse()}><kbd aria-hidden="true">{i.key}</kbd></Show>
                   </div>
                 </>
               )}
@@ -414,6 +446,28 @@ export function Strip(p: { flags: Flag[]; full?: boolean }) {
     >
       <For each={p.flags}>{(f) => <Glyph flag={f} />}</For>
     </span>
+  );
+}
+
+/** Only what is wrong with a file, where it has no room for every mark. */
+export function Problems(p: { flags: Flag[] }) {
+  const bad = () => p.flags.filter((f) => f.mark === "failed" || f.mark === "pending");
+  return <Show when={bad().length}><Strip flags={bad()} /></Show>;
+}
+
+/** The side of a surface that says how it is: a small heading and what is
+ *  below it. */
+export function Part(p: ParentProps<{ title: string; class?: string; body?: string }>) {
+  return <section class={p.class}><h2>{p.title}</h2><div class={p.body}>{p.children}</div></section>;
+}
+
+/** Which way a list of items shows in the upper half. */
+export function Picker(p: { grid: boolean; onPick: (grid: boolean) => void }) {
+  return (
+    <div class="seg" role="group" aria-label="Show as">
+      <button type="button" aria-label="Show as grid" title="Tiles" aria-pressed={p.grid} onClick={() => p.onPick(true)}><Icon name="grid" /></button>
+      <button type="button" aria-label="Show as list" title="List" aria-pressed={!p.grid} onClick={() => p.onPick(false)}><Icon name="list" /></button>
+    </div>
   );
 }
 

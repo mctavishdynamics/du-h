@@ -6,7 +6,7 @@ The behaviour that both clients share: the deliberate restraint of the interface
 
 ## Objective
 
-For now the interface of both clients is deliberately clean and simple. This restraint is the chosen scope of the v1 phase of [Phases](../conventions/Conventions.md#phases), not a lasting style, and it never makes a screen less clear about whether files are safe.
+The clients are a file manager and look like one: simple, calm and without surprises. The interface is deliberately clean and simple. This restraint is the chosen scope of the v1 phase of [Phases](../conventions/Conventions.md#phases), not a lasting style, and it never makes a screen less clear about whether files are safe.
 
 ## Scope
 
@@ -31,9 +31,9 @@ Simple means fewer decisions and less duplication on each screen. It does not me
 
 ## Evidence Strip
 
-- Every file row, tile and preview header shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
-- The preview header shows the full strip, where each mark has its own evidence colour of [Theme](./Theme.md#theme).
-- Rows and tiles show the compact strip. It keeps the six marks in the same order and shapes, but draws filled and hollow marks in the secondary text colour, and only pending marks in the pending colour and failed or cleared marks in the failure colour. A healthy row is quiet, and the worst state of the item is visible at a glance.
+- Every file in the open folder, every tile and the details show an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
+- The details of the selected file show the full strip, larger, with each flag in words.
+- Rows and tiles show the compact strip. It keeps the six marks in the same order and shapes in the quiet text colour, with only pending marks in the pending colour and failed or cleared marks in the failure colour. A healthy row is quiet, and the worst state of the item is visible at a glance. In the columns before the open folder a file shows a mark only for a problem.
 - The accessible name of a row starts with its worst evidence state, and screen readers read the flags as text.
 - A mark never shows a success that is stale. Offline, the strip shows as cached with the time of the last refresh. A flag that waits, as in a paused transfer or a paused check, shows pending. A failed check shows the mark failed until a later check passes.
 - Hovering or focusing a mark shows its time, replica and covered revision. The PreviewPanel names each flag in words with what was checked and when, so no label exists only in a tooltip.
@@ -47,25 +47,26 @@ A file with an active or stalled transfer shows its state of [TransferStates](..
 ## Changes
 
 - A new folder, a rename, a move and a move to trash show at once, while the signed change is saved behind them. Until it is saved the item shows as being saved, and nothing says that it is committed.
-- What the device can check by itself, such as a taken name, is checked before the dialog closes.
+- What the device can check by itself, such as a taken name, is checked before it is saved, and said where it was typed.
 - A change that fails is taken back in view, with the reason. A window does not close silently while a change is being saved.
 - A change that succeeded shows a short message. Where the change can be taken back, the message carries Undo, as a move to trash can.
+- Control or Command Z takes back renames, moves and moves to trash one after the other, from the last one to the first since the vault was opened. A step that cannot be taken back any more, because the item changed since or was deleted for good, says so and is left out.
+- Nothing replaces an item in silence. A taken name is refused while it is typed in, with the reason beside the field.
 - A list keeps its rows while it is read again.
 
 ## Context Menu
 
-The secondary mouse button opens the actions of the selection where the pointer is. The same actions are behind one visible control, so nothing is only in the context menu.
+The secondary mouse button opens the actions of the item under the pointer, or of the selection when the item is part of it. The menu takes the keyboard, keeps the items that it was opened for, and closes on any other action. The same actions stand in the details panel, so nothing is only in the context menu.
 
 ## Touch
 
 - In a browser, on a narrow window or a coarse pointer, every control is at least 44 pixels high. The desktop window keeps its row heights.
 - One tap opens an item. Each row has a visible control for its actions, because a finger has no secondary button and no hover.
-- Select in the actions of an item starts a selection. Then a tap adds or removes an item, a check mark shows on each selected one, and a bar shows the count, the actions and Done. Back ends it.
-- The sidebar over the content closes on a tap beside it, on Escape and after a choice.
+- A Select button starts a selection. Then a tap adds or removes an item, a lamp before each shows whether it is selected, and a bar shows the count, the actions and Done. Back ends it.
 
 ## Standing
 
-- A surface about safety opens with the one fact that it is about, such as whether the recovery kit was tested or how many places hold the vault. The fact is a short sentence beside the mark of its flag, larger than the text around it, with what it rests on below and the action that improves it at its side.
+- A surface about safety opens with the one fact that it is about, such as whether the recovery kit was tested or how many places hold the vault. The fact is a short sentence beside the mark of its flag, in the title size, with what it rests on below and the action that improves it at its side.
 - A fact that needs the owner has the pending or the failure colour, and its action is the primary one of the surface. A fact in order stays quiet. It states one flag only and never sums up several.
 
 ## Action Weight
@@ -100,11 +101,11 @@ failed: The error in plain words, its code in the details, and a retry where ret
 
 ## Keyboard
 
-- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog. Home and End move to the first and last item of a list, PageUp and PageDown move by a page, Control or Command A selects every item, and Backspace moves to the folder above.
+- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space shows the preview over the whole window, F2 renames, Delete moves to trash, slash and Control or Command F search, and Escape closes the innermost panel or dialog. In the columns right goes into a folder and left to the one above. On a button the keys belong to the button. Home and End move to the first and last item of a list, PageUp and PageDown move by a page, Control or Command A selects every item, and Backspace moves to the folder above.
 - Enter in a field of a dialog goes to the next field that still needs something, and in the last one presses the main button. A dialog that deletes or removes waits for its button.
 - The desktop also closes with Control Q or W, locks with Control L, reads again with F5, makes a folder with Control Shift N, uploads with Control U and lists every key with Control Slash. A menu shows the key of each action beside it.
 - Text fields move and delete by word and by line as the platform does. A hidden field has no words, so that its dots reveal none.
-- Focus is visible, follows a logical order, and returns to the control that opened a dialog when it closes.
+- Focus is visible, follows a logical order, and returns to the control that opened a dialog when it closes. A new reading of the list does not take it away. After a deletion it is on the next item.
 
 ## Accessibility
 

@@ -1,15 +1,16 @@
-// The preview panel and the version history of one file.
+// The upper half for a file: its preview or player, the details with evidence
+// and actions, and the version history.
 
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import type { Entry } from "../core/types";
 import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
-import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./parts";
-import { Picture } from "./Files";
+import { Dialog, evidence, Glyph, Icon, IconButton, kindOf, kindWord, Loaded, Part, Strip, type Choice } from "./parts";
+import { Picture } from "./Picture";
 import { FolderStorage } from "./FolderStorage";
 import { isPdf, isText, PdfView, TextView } from "./Read";
-import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
-import { clock, plain, size, when, written } from "./format";
+import { attempt, change, checked, core, download, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
+import { clock, plain, plural, size, when, written } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
 
@@ -160,27 +161,24 @@ function Player(p: { entry: Entry }) {
   );
 }
 
-export function Panel(p: {
-  entry: Entry | null;
-  count: number;
-  writable: boolean;
-  onClose: () => void;
-  /** Shows the picture over the whole window. */
-  onView: () => void;
-  onVersions: () => void;
-  onRename: () => void;
-  onMove: () => void;
-  onTrash: () => void;
+/** The file itself: its picture, pages, words or player. */
+export function Look(p: {
+  entry: Entry;
+  /** Larger than what fits. */
+  big: boolean;
+  playing: boolean;
+  /** Shows it over the whole window. */
+  onView?: () => void;
+  onState?: (s: string) => void;
 }) {
+  const e = () => p.entry;
   const [state, setState] = createSignal("");
   const [again, setAgain] = createSignal(0);
-  const [playing, setPlaying] = createSignal(false);
-  const [verifying, setVerifying] = createSignal(false);
   // A folder that is read again gives new entries of the same versions, and
   // that stops no player.
-  const version = createMemo(() => p.entry?.version);
-  createEffect(on(version, () => (setPlaying(false), setState(""))));
-  createEffect(() => p.entry && wantFacts([p.entry]));
+  const version = createMemo(() => p.entry.version);
+  const said = (s: string) => (setState(s), p.onState?.(s));
+  createEffect(on(version, () => said("")));
   // Another device makes the preview, and nothing tells when it is there.
   createEffect(() => {
     again();
@@ -188,6 +186,122 @@ export function Panel(p: {
     const t = setTimeout(() => setAgain((n) => n + 1), 5000);
     onCleanup(() => clearTimeout(t));
   });
+  const reads = () => isPdf(e().name) || isText(e().name);
+  const role = () => (e().media === "image-previews" ? "preview" : "poster");
+  return (
+    <div class="show" classList={{ reads: reads(), big: p.big && (reads() || state() === "ready"), plays: p.playing }}>
+      <Show when={!isPdf(e().name)} fallback={<PdfView entry={e()} />}>
+        <Show when={!isText(e().name)} fallback={<TextView entry={e()} />}>
+          <Show when={!p.playing} fallback={<Player entry={e()} />}>
+            <Show when={e().media || PLAYS.test(e().name)} fallback={<p>This kind of file has no preview.</p>}>
+              {/* The picture stays, though out of sight: it asks again. */}
+              <div class="held" hidden={!["ready", ""].includes(state())}>
+                <Show when={p.onView} fallback={<Picture entry={e()} role={role()} again={again()} onState={said} />}>
+                  <button class="larger" aria-label="Show the picture larger" title="Full screen (Space)" onClick={p.onView}>
+                    <Picture entry={e()} role={role()} again={again()} onState={said} />
+                  </button>
+                </Show>
+              </div>
+              <Show when={state() === "failed" || (state() === "pending" && e().media)}>
+                <p>
+                  {state() === "failed" ? "The preview could not be shown. The file itself is not affected."
+                    : "Preview pending: waiting for a device that can make it. The file itself is complete."}
+                </p>
+                <Show when={state() === "failed"}><button class="btn" onClick={() => setAgain((n) => n + 1)}>Try again</button></Show>
+              </Show>
+            </Show>
+          </Show>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+/** One file with its name and what can be done with the view of it. The end
+ *  of the heading opens the whole window or closes it. */
+export function FileStage(p: {
+  list: Entry[];
+  at: string;
+  big: boolean;
+  onBig: (big: boolean) => void;
+  onGo: (id: string) => void;
+  /** Before the name: the way back on a narrow window. */
+  before?: JSX.Element;
+  /** In the place of the name, while it is changed. */
+  field?: JSX.Element;
+  title?: object;
+  download?: boolean;
+  onView?: () => void;
+  onClose?: () => void;
+}) {
+  const index = createMemo((last: number) => {
+    const i = p.list.findIndex((e) => e.id === p.at);
+    return i < 0 ? Math.min(last, p.list.length - 1) : i;
+  }, 0);
+  const entry = () => p.list[index()] as Entry | undefined;
+  const beside = () => (entry()?.media === "image-previews" ? [p.list[index() - 1], p.list[index() + 1]].filter((e) => e?.media === "image-previews") : []);
+  const step = (n: number) => {
+    const to = p.list[index() + n];
+    if (to) p.onGo(to.id);
+  };
+  const [state, setState] = createSignal("");
+  const [playing, setPlaying] = createSignal(false);
+  createEffect(on(createMemo(() => entry()?.version), () => setPlaying(false)));
+  const larger = () => !!entry() && (isPdf(entry()!.name) || isText(entry()!.name) || (state() === "ready" && !playing()));
+  return (
+    <div class="stage" onKeyDown={(e) => {
+      if (!p.onClose || (e.target as HTMLElement).closest("video, input")) return;
+      const n = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[e.key];
+      if (n) step(n);
+      else if (e.key === " " && !(e.target as HTMLElement).closest("button")) p.onClose();
+      else return;
+      e.preventDefault();
+    }}>
+      <header class="top">
+        {p.before}
+        <Show when={!p.field} fallback={<div class="grow">{p.field}</div>}>
+          <h2 {...p.title} class="grow cut" title={entry()?.name}>{entry()?.name}</h2>
+        </Show>
+        <Show when={p.download}><button class="btn" aria-label="Download" onClick={() => entry() && void download(entry()!)}><Icon name="download" /><span class="label-wide">Download</span></button></Show>
+        <Show when={entry() && PLAYS.test(entry()!.name)}>
+          <button class="btn mid" onClick={() => setPlaying(!playing())}>{playing() ? "Stop" : "Play"}</button>
+        </Show>
+        <Show when={larger()}><button class="btn mid" aria-pressed={p.big} onClick={() => p.onBig(!p.big)}>{p.big ? "Fit" : "Enlarge"}</button></Show>
+        <span class="pos" role={p.onClose ? "status" : undefined}>{index() + 1} of {p.list.length}</span>
+        <span class="pair">
+          <IconButton icon="left" label="Previous file" disabled={index() <= 0} onClick={() => step(-1)} />
+          <IconButton icon="right" label="Next file" disabled={index() >= p.list.length - 1} onClick={() => step(1)} />
+        </span>
+        <Show when={p.onView}><button class="btn wide" onClick={p.onView}>Full screen</button></Show>
+        <Show when={p.onClose}><button class="btn wide" data-close title="Close full screen (Esc)" onClick={p.onClose}>Close</button></Show>
+      </header>
+      <Show when={entry()}>
+        {(e) => <Look entry={e()} big={p.big} playing={playing()} onView={p.onView} onState={setState} />}
+      </Show>
+      <Show when={p.onClose}><div hidden><For each={beside()}>{(e) => <Picture entry={e} role="preview" />}</For></div></Show>
+    </div>
+  );
+}
+
+/** What is selected, its properties, and its actions below them. */
+export function Details(p: {
+  /** One item, or the open folder. */
+  entry: Entry | null;
+  /** The items that are selected together. */
+  many: Entry[];
+  /** The place that is open, when it is no folder with actions. */
+  name: string;
+  /** It is no folder, such as Recent. */
+  place?: boolean;
+  /** How many items the folder holds. */
+  holds?: number;
+  /** Results show and none is selected. */
+  search?: JSX.Element;
+  actions: Choice[];
+  onAct: (id: string) => void;
+}) {
+  const [verifying, setVerifying] = createSignal(false);
+  createEffect(() => wantFacts(p.entry ? [p.entry] : p.many));
   const verify = async (e: Entry) => {
     setVerifying(true);
     try {
@@ -208,91 +322,70 @@ export function Panel(p: {
     }
     setVerifying(false);
   };
+  const file = () => (p.entry?.kind === "file" ? p.entry : null);
+  const total = () => {
+    const l = p.many.map((e) => (e.kind === "file" ? facts[key(e)]?.size : undefined));
+    return l.every((n) => n !== undefined) ? l.reduce((a, n) => a! + n!, 0) : undefined;
+  };
   return (
-    <aside class="panel" aria-label="Preview" onKeyDown={(e) => e.key === "Escape" && p.onClose()}>
-      <header>
-        <h3 class="grow whole" title={p.entry?.name}>{p.entry?.name ?? "Preview"}</h3>
-        <Show when={p.entry?.kind === "file"}>
-          <Strip flags={evidence(p.entry!)} full />
-        </Show>
-        <IconButton icon="close" label="Close the preview" onClick={p.onClose} />
-      </header>
-      <Show when={p.entry} fallback={<State><p>{p.count ? `${p.count} items selected.` : "Select an item to see it here."}</p></State>}>
-        {(e) => (
-          <div class="scroll">
-            <Show when={e().kind === "file"} fallback={
-              <>
-                <p class="dim">A folder. Press Enter to open it.</p>
-                <div class="actions"><button class="btn" onClick={() => void downloadItems([e()])}>Download as ZIP</button></div>
-                <FolderStorage folder={e().id} />
-              </>
-            }>
-              <Show when={e().conflict}>
-                <p class="stalled">Two devices changed this file at the same time, so this version is a file of its own. Compare the two, then rename or delete this one.</p>
-              </Show>
-              <div class="show" classList={{ reads: isPdf(e().name) || isText(e().name) }}>
-                <Show when={!isPdf(e().name)} fallback={<PdfView entry={e()} />}>
-                <Show when={!isText(e().name)} fallback={<TextView entry={e()} />}>
-                <Show when={playing()} fallback={
-                  <Show when={e().media || PLAYS.test(e().name)} fallback={<p class="dim">This kind of file has no preview.</p>}>
-                    {/* The picture stays, though out of sight: it asks again. */}
-                    <div class="held" hidden={!["ready", ""].includes(state())}>
-                      <Show when={e().media === "image-previews"} fallback={<Picture entry={e()} role="poster" again={again()} onState={setState} />}>
-                        <button class="larger" aria-label="Show the picture larger" title="Show the picture larger" onClick={p.onView}>
-                          <Picture entry={e()} role="preview" again={again()} onState={setState} />
-                        </button>
-                      </Show>
-                    </div>
-                    <Show when={state() === "failed" || (state() === "pending" && e().media)}>
-                      <p class="dim">
-                        {state() === "failed" ? "The preview could not be shown. The file itself is not affected."
-                          : "Preview pending: waiting for a device that can make it. The file itself is complete."}
-                      </p>
-                      <Show when={state() === "failed"}><button class="btn" onClick={() => setAgain((n) => n + 1)}>Try again</button></Show>
-                    </Show>
-                  </Show>
-                }>
-                  <Player entry={e()} />
-                </Show>
-                </Show>
-                </Show>
-              </div>
-              <div class="actions">
-                <Show when={PLAYS.test(e().name)}>
-                  <button class="btn" onClick={() => setPlaying(!playing())}>{playing() ? "Stop" : "Play"}</button>
-                </Show>
-                <button class="btn" onClick={() => void download(e())}>Download</button>
-                <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back…" : "Verify now"}</button>
-                <button class="btn" onClick={p.onVersions}>{e().versions > 1 ? `${e().versions} versions` : "Versions"}</button>
-              </div>
+    <aside class="details" aria-label="Details">
+      <Show when={!p.search} fallback={<Part title="Search" class="who">{p.search}</Part>}>
+        <Part title={p.many.length ? "Selection" : file() ? "File" : p.place ? "Place" : "Folder"} class="who">
+          <div class="id">
+            <Show when={!p.many.length}><Icon name={p.entry ? kindOf(p.entry) : p.place ? "recent" : "folder"} /></Show>
+            <h3 class="grow whole" title={p.entry?.name}>{p.many.length ? `${p.many.length} items selected` : (p.entry?.name ?? p.name)}</h3>
+          </div>
+          <Show when={file()}>{(e) => <><Strip flags={evidence(e())} full />
+            <Show when={e().conflict}>
+              <p class="stalled">Two devices changed this file at the same time, so this version is a file of its own. Compare the two, then rename or delete this one.</p>
+            </Show></>}
+          </Show>
+        </Part>
+        <Show when={file()} fallback={
+          <Show when={p.many.length ? total() !== undefined : p.holds !== undefined}>
+            <Part title="Properties" body="props">
               <dl class="facts">
-                <dt>Size</dt><dd>{size(facts[key(e())]?.size)}</dd>
-                <dt>Modified</dt><dd>{when(facts[key(e())]?.mtimeMs)}</dd>
-                <dt>Revision</dt><dd>{e().revision}</dd>
+                <Show when={p.many.length} fallback={<><dt>Contains</dt><dd>{plural(p.holds!, "item")}</dd></>}><dt>Total size</dt><dd>{size(total())}</dd></Show>
               </dl>
-              <section class="section">
-                <h3>Evidence</h3>
+            </Part>
+          </Show>
+        }>
+          {(e) => (
+            <>
+              <Part title="Properties" body="props">
+                <dl class="facts">
+                  <dt>Kind</dt><dd>{kindWord(e())}</dd>
+                  <dt>Size</dt><dd>{size(facts[key(e())]?.size)}</dd>
+                  <dt>Modified</dt><dd>{when(facts[key(e())]?.mtimeMs)}</dd>
+                  <Show when={e().path}><dt>Folder</dt><dd>{e().path!.slice(0, -e().name.length - 1) || "Top of the vault"}</dd></Show>
+                  <dt>Versions</dt><dd>{e().versions}</dd>
+                  <dt>Revision</dt><dd>{e().revision}</dd>
+                </dl>
+              </Part>
+              <Part title="Evidence">
                 <ul class="flags">
                   <For each={evidence(e())}>
                     {(f) => (
                       <li>
-                        <span class="strip full"><Glyph flag={f} /></span>
+                        <Glyph flag={f} />
                         <span><b>{f.label}</b>{f.mark === "filled" ? "" : f.mark === "hollow" ? ": no" : `: ${f.mark}`}<br /><span class="dim">{f.text}</span></span>
                       </li>
                     )}
                   </For>
                 </ul>
-              </section>
-            </Show>
-            <Show when={p.writable}>
-              <div class="actions">
-                <button class="btn" onClick={p.onRename}>Rename</button>
-                <button class="btn" onClick={p.onMove}>Move</button>
-                <button class="btn danger" onClick={p.onTrash}>Move to trash</button>
-              </div>
-            </Show>
-          </div>
-        )}
+                <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back…" : "Verify now"}</button>
+              </Part>
+            </>
+          )}
+        </Show>
+        <Show when={p.entry?.kind === "folder" || (!p.many.length && !file() && !p.place)}><FolderStorage folder={p.entry?.id ?? vault()!.root} /></Show>
+        <Show when={p.actions.length}>
+          <Part title="Actions" class="do" body="acts">
+            <For each={p.actions}>
+              {(a) => <button class="btn" classList={{ danger: a.danger }} onClick={() => p.onAct(a.id)}><Show when={a.id === "download"}><Icon name="download" /></Show>{a.label}</button>}
+            </For>
+          </Part>
+        </Show>
       </Show>
     </aside>
   );
@@ -324,7 +417,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
   };
   return (
     <Show when={!purge()} fallback={
-      <Dialog title="Delete this version for good?" alert onClose={() => setPurge(null)} footer={
+      <Dialog title="Delete this version forever?" alert onClose={() => setPurge(null)} footer={
         <>
           <button class="btn" onClick={() => setPurge(null)}>Keep it</button>
           <button class="btn danger" disabled={!!busy()} onClick={async () => {
@@ -332,11 +425,11 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
             setBusy(v.version);
             await attempt(async () => {
               await change("purgeItem", { id: p.entry.id, version: v.version });
-              say(`The version of revision ${v.revision} was deleted for good.`);
+              say(`The version of revision ${v.revision} was deleted forever.`);
             });
             setBusy("");
             setPurge(null);
-          }}>{busy() ? "Deleting…" : "Delete for good"}</button>
+          }}>{busy() ? "Deleting…" : "Delete forever"}</button>
         </>
       }>
         <p>This removes the version of {p.entry.name} from {written(purge()!).at}{purge()!.size === null ? "" : `, ${size(purge()!.size!)}`}. The other versions stay. It cannot be undone.</p>
@@ -352,7 +445,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
                 <span class="grow">
                   <span class="lead">{written(v).at}</span>
                   <br />
-                  <span class="small dim">{written(v).from}{v.purged ? ", deleted for good" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
+                  <span class="small dim">{written(v).from}{v.purged ? ", deleted forever" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
                 </span>
                 <Show when={v.current}><b>Current</b></Show>
                 <Show when={checked[`${p.entry.id}/${v.version}`]?.ok}><span class="small dim">verified</span></Show>
@@ -362,7 +455,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
                     <button class="btn" disabled={!!busy() || offline()} onClick={() => void restore(v)}>{busy() === v.version ? "Restoring" : "Make current"}</button>
                   </Show>
                   <Show when={!v.current && vault()?.owner}>
-                    <button class="btn danger" disabled={!!busy() || offline()} aria-label={`Delete the version of revision ${v.revision} for good`} onClick={() => setPurge(v)}>Delete</button>
+                    <button class="btn danger" disabled={!!busy() || offline()} aria-label={`Delete the version of revision ${v.revision} forever`} onClick={() => setPurge(v)}>Delete</button>
                   </Show>
                 </Show>
               </li>
