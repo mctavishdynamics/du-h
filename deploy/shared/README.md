@@ -55,13 +55,25 @@ On the computer with this repository, with everything committed:
 cargo xtask deploy <server>:<folder>
 ```
 
-It builds the images from the commit, tries them on this computer with a vault and an update from
-the version before (`cargo xtask test-deploy` does only that; `--skip-test` leaves it out in an
-emergency), sends them, starts them and waits until they are
-healthy. If they do not become healthy, the server goes back to the version before, and the
+The server pulls the images of the commit from `ghcr.io/mctavishdynamics`, starts them and waits
+until they are healthy. GitHub publishes them for each push to `main` when all checks passed. For a
+commit without them the command builds them, tries them on this computer with a vault and an update
+from the version before, and sends them; `--build` does that in any case, `cargo xtask test-deploy`
+does only the trial, and `--skip-test` leaves it out in an emergency. If they do not become healthy, the server goes back to the version before, and the
 command says which one runs. At the end the service itself names the commit that it was built
 from. One update runs at a time. When your connection ends, the update goes
 on by itself, and `.update.log` in the folder of the server has its end. It also warns when the database has no good backup.
+
+Without this repository, on the server itself:
+
+```sh
+cd <folder>
+sed -i 's/^DRIVE_VERSION=.*/DRIVE_VERSION=<commit or version>/' .env
+docker compose pull && docker compose up -d --wait
+```
+
+That is plain Docker Compose. It does not go back by itself, does not ask about the database first,
+and keeps the `compose.yaml` that is there. `DRIVE_VERSION=latest` takes the newest one each time.
 
 An update that changes the database so that the version before cannot use it stops before it
 changes anything. With `--no-way-back` it goes on, and prints the time to give to `restore.sh`

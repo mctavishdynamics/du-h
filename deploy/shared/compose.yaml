@@ -27,8 +27,7 @@ services:
   duh-service:
     <<: *contained
     mem_limit: ${SERVICE_MEMORY:-1536m}
-    image: drive-service:${DRIVE_VERSION:?set DRIVE_VERSION in .env}
-    pull_policy: never
+    image: ghcr.io/mctavishdynamics/drive-service:${DRIVE_VERSION:?set DRIVE_VERSION in .env}
     restart: unless-stopped
     read_only: true
     volumes:
@@ -102,8 +101,7 @@ services:
   backup:
     <<: *contained
     mem_limit: ${BACKUP_MEMORY:-768m}
-    image: drive-backup:${DRIVE_VERSION}
-    pull_policy: never
+    image: ghcr.io/mctavishdynamics/drive-backup:${DRIVE_VERSION}
     restart: unless-stopped
     environment: &backup-environment
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:-}
@@ -126,8 +124,7 @@ services:
   id-backup:
     <<: *contained
     mem_limit: ${ID_MEMORY:-256m}
-    image: drive-backup:${DRIVE_VERSION}
-    pull_policy: never
+    image: ghcr.io/mctavishdynamics/drive-backup:${DRIVE_VERSION}
     restart: unless-stopped
     user: "65532:65532"
     entrypoint: ["id.sh"]
@@ -144,8 +141,7 @@ services:
   restore:
     <<: *contained
     mem_limit: ${BACKUP_MEMORY:-768m}
-    image: drive-backup:${DRIVE_VERSION}
-    pull_policy: never
+    image: ghcr.io/mctavishdynamics/drive-backup:${DRIVE_VERSION}
     profiles: [restore]
     entrypoint: ["restore.sh"]
     environment: *backup-environment
@@ -164,8 +160,7 @@ services:
   restore-id:
     <<: *contained
     mem_limit: ${ID_MEMORY:-256m}
-    image: drive-backup:${DRIVE_VERSION}
-    pull_policy: never
+    image: ghcr.io/mctavishdynamics/drive-backup:${DRIVE_VERSION}
     profiles: [restore]
     user: "65532:65532"
     entrypoint: ["id.sh", "put"]

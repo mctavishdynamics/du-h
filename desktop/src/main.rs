@@ -2,6 +2,9 @@
 //! daemon, which owns the keys, the journal and every transfer: closing
 //! the window stops nothing, and the window holds no key.
 
+// No console opens beside the window on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod input;
 mod keys;

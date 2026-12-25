@@ -71,6 +71,7 @@
     ".claude/reference/operations/Installation.md",
     ".claude/reference/operations/Migration.md",
     ".claude/reference/operations/Observability.md",
+    ".claude/reference/operations/PublishedVersions.md",
     ".claude/reference/operations/RouteEvaluation.md",
     ".claude/reference/operations/ServerUpdate.md",
     ".claude/reference/operations/ServiceConfiguration.md",
