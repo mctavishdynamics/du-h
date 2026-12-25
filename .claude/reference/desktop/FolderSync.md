@@ -32,6 +32,7 @@ Keeps a local folder and a folder of the vault the same, in both directions, whi
 
 - The local folder holds a marker file, and the daemon keeps the identity of the folder and of its file system. When the marker is missing or anything of it differs, such as after an unmount or a new disk, synchronization stops. Nothing is deleted, uploaded or downloaded until that folder is back, or the person says rejoin, which forgets the last agreed state and merges both sides.
 - When the vault folder is gone or in the trash, synchronization stops and the local files stay.
+- When the daemon cannot read or write what it keeps about the folder, synchronization stops and tries again by itself after a short time. An answer that could not be kept is asked for again.
 - A folder that cannot be read, or that another file system covers, is unknown and not empty.
 - A missing entry counts as deleted when it is still missing after the time of rest.
 - More than 100 deleted files within an hour, or more than a quarter of all with at least 10 of them, are a question for the person. Everything else goes on meanwhile. The approval covers exactly the files that were named. Keep brings them back on the side that lost them.

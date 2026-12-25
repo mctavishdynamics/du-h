@@ -22,6 +22,8 @@ const LATEST: Duration = Duration::from_secs(30);
 const FULL: Duration = Duration::from_secs(600);
 /// Without a watch, and after a stop.
 const UNWATCHED: Duration = Duration::from_secs(60);
+/// After an error.
+const AGAIN: Duration = Duration::from_secs(10);
 const TURN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,12 +79,18 @@ impl Runner {
         });
         let (mine, own, dir) = (shared.clone(), conf.clone(), dir.to_path_buf());
         let thread = std::thread::spawn(move || {
-            if let Err(why) = mine.run(vault, own, &dir, trash) {
+            // Its own list could not be read or written. It begins again by
+            // itself; an answer that was not kept is asked for again.
+            while let Err(why) = mine.run(&vault, &own, &dir, trash.clone()) {
                 mine.say(Report {
                     state: "stopped".into(),
                     reason: Some(why),
                     ..Report::default()
                 });
+                mine.rest(AGAIN);
+                if mine.stopped() {
+                    break;
+                }
             }
         });
         Self {
@@ -144,14 +152,26 @@ impl Shared {
         }
     }
 
+    /// Waits this long, or until it is woken or ends.
+    fn rest(&self, time: Duration) {
+        let until = Instant::now() + time;
+        let mut due = self.due.lock().expect("due");
+        // What was due before the error was tried just now.
+        *due = false;
+        while !*due && !self.stopped() && Instant::now() < until {
+            due = self.wake.wait_timeout(due, TURN).expect("due").0;
+        }
+        *due = false;
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
 
     fn run(
         self: &Arc<Self>,
-        vault: Arc<dyn Vault>,
-        conf: Conf,
+        vault: &Arc<dyn Vault>,
+        conf: &Conf,
         dir: &Path,
         trash: Option<PathBuf>,
     ) -> Result<(), String> {
@@ -197,7 +217,7 @@ impl Shared {
                         Err(_) => {
                             // The folder may be another one when it is back.
                             watch = None;
-                            CALM * 5
+                            AGAIN
                         }
                     };
             }

@@ -4,6 +4,8 @@
 
 #[path = "../../../drive-client/tests/common/mod.rs"]
 pub mod store;
+#[path = "../common/mod.rs"]
+mod wait;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +21,9 @@ use drive_files::vault::Result;
 use drive_files::{Carried, On, Upload, Vault};
 
 pub use store::Shared;
+use wait::lasts;
+#[allow(unused_imports)]
+pub use wait::until;
 
 type Print = Option<(u64, u64, i64)>;
 
@@ -208,7 +213,7 @@ impl Vault for Memory {
             None => return Ok(()),
         }
         if self.slow_cancel.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            lasts(std::time::Duration::from_millis(300));
         }
         Ok(())
     }
