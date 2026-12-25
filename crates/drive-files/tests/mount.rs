@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
 mod memory;
 
 use std::fs::{self, File, OpenOptions};
@@ -11,11 +12,15 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::{lasts, until};
 use drive_files::mount::Desk;
 use drive_files::{helper, Carried};
 use memory::*;
+
+/// More than the time for which a file rests before it is sent, as set below.
+const RESTED: Duration = Duration::from_millis(400);
 
 struct Mounted {
     vault: Arc<Memory>,
@@ -60,11 +65,7 @@ impl Mounted {
 
     /// Lets the desk work until nothing is staged any more.
     fn settle(&self) {
-        let until = Instant::now() + Duration::from_secs(20);
-        while self.desk.tick() {
-            assert!(Instant::now() < until, "a staging file stays");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("no staging file stays", || !self.desk.tick());
     }
 
     /// Everything that is on the disk beside the mount.
@@ -226,7 +227,7 @@ fn a_file_saved_over_another_becomes_its_next_version() {
     let head = m.vault.session.lock().unwrap().head();
     fs::write(m.at("lock~"), "x").unwrap();
     fs::remove_file(m.at("lock~")).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    lasts(RESTED);
     m.settle();
     assert_eq!(m.vault.session.lock().unwrap().head(), head);
 
@@ -246,7 +247,7 @@ fn a_file_saved_over_another_becomes_its_next_version() {
     f.read_to_string(&mut all).unwrap();
     assert_eq!(all, "still here and there");
     drop(f);
-    std::thread::sleep(Duration::from_millis(400));
+    lasts(RESTED);
     m.settle();
     assert_eq!(m.vault.session.lock().unwrap().head(), head);
     let left = fs::read_dir(m.temp.path().join("state/staging"))
@@ -319,7 +320,7 @@ fn without_the_service_or_room_a_program_gets_an_error() {
     open.write_all(b"kept").unwrap();
     open.sync_all().unwrap();
     drop(open);
-    std::thread::sleep(Duration::from_millis(400));
+    lasts(RESTED);
     assert!(m.desk.tick());
     assert_eq!(fs::read(m.at("open")).unwrap(), b"kept");
     m.vault.offline.store(false, Ordering::SeqCst);
@@ -340,7 +341,7 @@ fn a_lock_ends_the_mount_and_keeps_what_was_written_sealed() {
     m.settle();
     m.vault.set_hold(true);
     fs::write(m.at("waits"), "SECRET-B").unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    lasts(RESTED);
     m.desk.tick();
     let mut open = File::create(m.at("unfinished")).unwrap();
     open.write_all(b"SECRET-C").unwrap();
@@ -375,7 +376,7 @@ fn a_lock_ends_the_mount_and_keeps_what_was_written_sealed() {
     assert_eq!(left, 0);
     // An end of the process between the row and the queue sends it once.
     fs::write(m.at("again"), "x").unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    lasts(RESTED);
     m.vault.set_hold(true);
     m.desk.tick();
     m.vault
@@ -395,7 +396,7 @@ fn no_version_mixes_two_states_of_a_file() {
     let m = mounted!(Mounted::new());
     let write = |text: &str| fs::write(m.at("f"), text).unwrap();
     let send = || {
-        std::thread::sleep(Duration::from_millis(400));
+        lasts(RESTED);
         m.desk.tick();
     };
     m.vault.set_hold(true);
@@ -425,12 +426,10 @@ fn a_save_during_an_upload_keeps_what_was_there() {
     let m = mounted!(Mounted::new());
     m.vault.set_hold(true);
     fs::write(m.at("a.txt"), "first ").unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    while m.vault.jobs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < until, "nothing is sent");
+    until("something is sent", || {
         m.desk.tick();
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        !m.vault.jobs.lock().unwrap().is_empty()
+    });
     // The write takes the file back from its upload, and the desk goes on
     // working meanwhile. It must not take that for a person who gave it up.
     m.vault.slow_cancel.store(true, Ordering::SeqCst);
@@ -442,7 +441,7 @@ fn a_save_during_an_upload_keeps_what_was_there() {
     let works = std::thread::spawn(move || {
         while !ends.load(Ordering::SeqCst) {
             desk.tick();
-            std::thread::sleep(Duration::from_millis(5));
+            lasts(Duration::from_millis(5));
         }
     });
     let mut f = OpenOptions::new().append(true).open(m.at("a.txt")).unwrap();

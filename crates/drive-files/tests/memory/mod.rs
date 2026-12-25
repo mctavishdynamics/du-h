@@ -208,7 +208,7 @@ impl Vault for Memory {
             None => return Ok(()),
         }
         if self.slow_cancel.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::common::lasts(std::time::Duration::from_millis(300));
         }
         Ok(())
     }

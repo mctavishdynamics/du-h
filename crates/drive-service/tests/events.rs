@@ -119,7 +119,7 @@ fn a_listener_learns_of_every_change_without_asking() {
     let asked = Instant::now();
     upto(&from, "the lock", |e| e["state"]["locked"] == true);
     assert!(asked.elapsed() < Duration::from_secs(5));
-    std::thread::sleep(Duration::from_secs(2));
+    d.d.rounds("turn", 2);
     d.unlock();
     let seen = upto(&from, "the unlock", |e| e["state"]["locked"] == false);
     let hidden = seen.iter().filter(|e| e["event"] == "jobs");

@@ -4,6 +4,7 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
+mod common;
 mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::lasts;
 use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
 use drive_archive::Id;
@@ -480,7 +482,7 @@ fn a_folder_that_vanishes_during_a_pass_deletes_nothing() {
     assert_eq!(a.engine().run(), Ok(true), "it waits for the time of rest");
     assert_eq!(a.vault.files().len(), 5);
     fs::rename(&a.conf.root, a.tmp.path().join("away")).unwrap();
-    std::thread::sleep(Duration::from_millis(350));
+    lasts(Duration::from_millis(350));
     assert!(matches!(a.engine().run(), Err(Halt::Stopped(_))));
     assert_eq!(a.vault.files().len(), 5);
 }
@@ -602,7 +604,7 @@ fn a_file_that_is_still_written_is_not_sent() {
     a.engine().set_rest(Duration::from_millis(400));
     assert_eq!(a.engine().run(), Ok(true));
     assert!(a.vault.files().is_empty());
-    std::thread::sleep(Duration::from_millis(450));
+    lasts(Duration::from_millis(450));
     a.run();
     assert_eq!(a.vault.read("/large.bin").unwrap(), b"half+whole");
     a.engine().set_rest(Duration::ZERO);
