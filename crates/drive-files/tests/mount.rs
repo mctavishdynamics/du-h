@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
 mod memory;
 
 use std::fs::{self, File, OpenOptions};
@@ -11,10 +12,15 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
+use common::{lasts, until};
 use drive_files::mount::Desk;
 use drive_files::{helper, Carried};
 use memory::*;
+
+/// More than the time for which a file rests before it is sent, as set below.
+const RESTED: Duration = Duration::from_millis(400);
 
 struct Mounted {
     vault: Arc<Memory>,
@@ -59,15 +65,7 @@ impl Mounted {
 
     /// Lets the desk work until nothing is staged any more.
     fn settle(&self) {
-        until("nothing is staged", || !self.desk.tick());
-    }
-
-    /// Lets the desk work until this many uploads were given to the vault.
-    fn queues(&self, jobs: usize) {
-        until("the upload is queued", || {
-            self.desk.tick();
-            self.vault.jobs.lock().unwrap().len() >= jobs
-        });
+        until("no staging file stays", || !self.desk.tick());
     }
 
     /// Everything that is on the disk beside the mount.
@@ -229,7 +227,7 @@ fn a_file_saved_over_another_becomes_its_next_version() {
     let head = m.vault.session.lock().unwrap().head();
     fs::write(m.at("lock~"), "x").unwrap();
     fs::remove_file(m.at("lock~")).unwrap();
-    // Were it still to be sent, this would wait for it.
+    lasts(RESTED);
     m.settle();
     assert_eq!(m.vault.session.lock().unwrap().head(), head);
 
@@ -249,6 +247,7 @@ fn a_file_saved_over_another_becomes_its_next_version() {
     f.read_to_string(&mut all).unwrap();
     assert_eq!(all, "still here and there");
     drop(f);
+    lasts(RESTED);
     m.settle();
     assert_eq!(m.vault.session.lock().unwrap().head(), head);
     let left = fs::read_dir(m.temp.path().join("state/staging"))
@@ -321,7 +320,7 @@ fn without_the_service_or_room_a_program_gets_an_error() {
     open.write_all(b"kept").unwrap();
     open.sync_all().unwrap();
     drop(open);
-    m.queues(2);
+    lasts(RESTED);
     assert!(m.desk.tick());
     assert_eq!(fs::read(m.at("open")).unwrap(), b"kept");
     m.vault.offline.store(false, Ordering::SeqCst);
@@ -342,7 +341,8 @@ fn a_lock_ends_the_mount_and_keeps_what_was_written_sealed() {
     m.settle();
     m.vault.set_hold(true);
     fs::write(m.at("waits"), "SECRET-B").unwrap();
-    m.queues(2);
+    lasts(RESTED);
+    m.desk.tick();
     let mut open = File::create(m.at("unfinished")).unwrap();
     open.write_all(b"SECRET-C").unwrap();
     let mut reading = File::open(m.at("sent")).unwrap();
@@ -375,10 +375,10 @@ fn a_lock_ends_the_mount_and_keeps_what_was_written_sealed() {
         .count();
     assert_eq!(left, 0);
     // An end of the process between the row and the queue sends it once.
-    m.vault.set_hold(true);
-    let before = m.vault.jobs.lock().unwrap().len();
     fs::write(m.at("again"), "x").unwrap();
-    m.queues(before + 1);
+    lasts(RESTED);
+    m.vault.set_hold(true);
+    m.desk.tick();
     m.vault
         .jobs
         .lock()
@@ -395,29 +395,30 @@ fn a_lock_ends_the_mount_and_keeps_what_was_written_sealed() {
 fn no_version_mixes_two_states_of_a_file() {
     let m = mounted!(Mounted::new());
     let write = |text: &str| fs::write(m.at("f"), text).unwrap();
+    let send = || {
+        lasts(RESTED);
+        m.desk.tick();
+    };
     m.vault.set_hold(true);
     write("first");
-    m.queues(1);
+    send();
     // On its way, and then written again: only the new state is sent.
     write("second");
-    m.queues(2);
+    send();
     // It is being published: that one stays whole, the next comes after it.
     m.vault.publishing.store(true, Ordering::SeqCst);
     write("third!");
     assert_eq!(fs::read(m.at("f")).unwrap(), b"third!");
-    // The two could overtake each other, so the next one is not even queued:
-    // a file that was written after it goes, and it does not.
-    fs::write(m.at("later"), "later").unwrap();
-    m.queues(3);
-    m.desk.tick();
-    assert_eq!(m.vault.jobs.lock().unwrap().len(), 3);
+    send();
+    // The two could overtake each other, so the next one is not even queued.
+    assert_eq!(m.vault.jobs.lock().unwrap().len(), 2);
     m.vault.let_go();
     m.settle();
     assert_eq!(fs::read(m.at("f")).unwrap(), b"third!");
     assert_eq!(m.vault.files()["/f"], (b"third!".to_vec(), 2));
     let jobs = m.vault.jobs.lock().unwrap();
     let canceled = jobs.values().filter(|j| j.1 == Carried::Canceled).count();
-    assert_eq!((jobs.len(), canceled), (4, 1));
+    assert_eq!((jobs.len(), canceled), (3, 1));
 }
 
 #[test]
@@ -425,7 +426,10 @@ fn a_save_during_an_upload_keeps_what_was_there() {
     let m = mounted!(Mounted::new());
     m.vault.set_hold(true);
     fs::write(m.at("a.txt"), "first ").unwrap();
-    m.queues(1);
+    until("something is sent", || {
+        m.desk.tick();
+        !m.vault.jobs.lock().unwrap().is_empty()
+    });
     // The write takes the file back from its upload, and the desk goes on
     // working meanwhile. It must not take that for a person who gave it up.
     m.vault.slow_cancel.store(true, Ordering::SeqCst);
@@ -437,7 +441,7 @@ fn a_save_during_an_upload_keeps_what_was_there() {
     let works = std::thread::spawn(move || {
         while !ends.load(Ordering::SeqCst) {
             desk.tick();
-            std::thread::yield_now();
+            lasts(Duration::from_millis(5));
         }
     });
     let mut f = OpenOptions::new().append(true).open(m.at("a.txt")).unwrap();

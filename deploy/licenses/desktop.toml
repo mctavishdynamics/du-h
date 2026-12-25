@@ -1,0 +1,10 @@
+# The same as about.toml, for the packages of the desktop app on the three
+# systems. A library with another licence stops their build.
+accepted = [
+  "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-1-Clause", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "0BSD", "BSL-1.0", "CC0-1.0", "CDLA-Permissive-2.0", "Unicode-3.0", "Unlicense", "MPL-2.0", "OpenSSL",
+]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }

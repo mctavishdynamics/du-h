@@ -22,7 +22,14 @@ version() {
 }
 # The schema version that a service makes and the oldest one that can work
 # with it. A service from before this question knows version 1 alone.
-schema() { docker run --rm --pull never --network none --entrypoint drive-service "drive-service:$1" schema 2>/dev/null || echo "1 only"; }
+# The images were called drive-service and drive-backup before they came from a
+# registry.
+images=ghcr.io/mctavishdynamics/
+schema() {
+  image="${images}drive-service:$1"
+  docker image inspect "$image" >/dev/null 2>&1 || image="drive-service:$1"
+  docker run --rm --pull never --network none --entrypoint drive-service "$image" schema 2>/dev/null || echo "1 only"
+}
 can_return() {
   before="$(schema "$old")" after="$(schema "$new")"
   case "$before" in
@@ -151,7 +158,7 @@ main() {
   start || back
   rm -rf .old
   # The version before stays for a return by hand; older ones go.
-  for image in drive-service drive-backup; do
+  for image in ${images}drive-service ${images}drive-backup drive-service drive-backup; do
     docker images --format '{{.Tag}}' "$image" | grep -xE '[0-9a-f]{7,40}' | grep -vxF -e "$new" -e "$old" | while read -r t; do
       docker rmi "$image:$t" >/dev/null || true
     done

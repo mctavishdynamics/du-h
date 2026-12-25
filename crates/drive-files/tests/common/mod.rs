@@ -1,11 +1,11 @@
-//! The waiting of these tests, by the same rule as that of the service: a
-//! test waits for a state, and time passes only where it is part of the test.
-//! `scripts/conformance.sh` finds a sleep in any other place.
+//! The waits of these tests. `scripts/conformance.sh` finds a sleep in any
+//! other place.
 #![allow(dead_code)]
 
 use std::time::{Duration, Instant};
 
-/// Waits until something is so.
+/// Waits until something is so. A busy computer takes its time, and a wait
+/// that succeeds ends at once.
 #[track_caller]
 pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(90);
@@ -15,8 +15,8 @@ pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Lets time pass that is itself part of a test, such as what a slow server
-/// takes. It is no wait for something to happen, nor a proof that nothing did.
+/// Lets time pass that is itself part of a test, such as the time for which
+/// a file must rest before it is sent. It is no wait for something to happen.
 pub fn lasts(time: Duration) {
     std::thread::sleep(time);
 }

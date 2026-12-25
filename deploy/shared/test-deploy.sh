@@ -14,6 +14,7 @@
 # It takes some minutes and touches only what is named drive-deploy-test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+images=ghcr.io/mctavishdynamics/drive
 read -r way more <<<"${ALLOW:-way-back}"
 new="$1" old="$2" name=drive-deploy-test
 tmp="$(mktemp -d)" server="$tmp/server" log="$tmp/log"
@@ -46,7 +47,7 @@ end() {
   [ -z "${daemon:-}" ] || { kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; }
   c --profile restore down -v -t 2 >/dev/null 2>&1
   "$docker" network rm $name-edge >/dev/null 2>&1
-  "$docker" rmi "drive-service:$name-sick" "drive-backup:$name-sick" >/dev/null 2>&1
+  "$docker" rmi "$images-service:$name-sick" "$images-backup:$name-sick" >/dev/null 2>&1
   rm -rf "$tmp"
   exit $code
 }
@@ -67,7 +68,7 @@ cp -p shared/compose.yaml restore.sh upgrade-database.sh "$tmp/files-new/"
 
 # -- a first installation, of the version before
 cp setup.sh service.toml.example "$server/"
-key="$("$docker" run --rm --entrypoint age-keygen "drive-backup:$new" 2>/dev/null)"
+key="$("$docker" run --rm --entrypoint age-keygen "$images-backup:$new" 2>/dev/null)"
 recipient="$(sed -n 's/^# public key: //p' <<<"$key")"
 here ./setup.sh --shared drive.localhost id.localhost "$recipient" >"$log"
 cat >"$server/test.yaml" <<YAML
@@ -173,7 +174,7 @@ ok "the web app and the recovery readers are there"
 # -- an update that does not work
 for i in service backup; do
   from="$([ $i = backup ] || echo 'HEALTHCHECK --interval=1s --timeout=1s --retries=2 --start-period=1s CMD false')"
-  printf 'FROM drive-%s:%s\n%s\n' $i "$new" "$from" | "$docker" build -q -t "drive-$i:$name-sick" - >/dev/null
+  printf 'FROM %s-%s:%s\n%s\n' "$images" $i "$new" "$from" | "$docker" build -q -t "$images-$i:$name-sick" - >/dev/null
 done
 code=0; update "$name-sick" "$tmp/files-new" || code=$?
 [ $code = 1 ] && grep -q "$new runs again" "$log" || fail "no way back from an image that is never healthy ($code): $(cat "$log")"

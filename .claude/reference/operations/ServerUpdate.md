@@ -2,7 +2,7 @@
 
 ## Description
 
-How the task `cargo xtask deploy <server>:<folder>` builds the committed version of the service and updates a server of the self-hosted deployment over ssh, with a return to the version before when the new one does not become healthy.
+How the task `cargo xtask deploy <server>:<folder>` brings the committed version of the service to a server of the self-hosted deployment over ssh, with a return to the version before when the new one does not become healthy.
 
 ## Target
 
@@ -12,20 +12,21 @@ How the task `cargo xtask deploy <server>:<folder>` builds the committed version
 
 ## Version
 
-- A server runs a commit, never a change that nobody committed: the task builds from the files of the commit, and says that changes that are not committed stay out.
+- A server runs a commit, never a change that nobody committed: the task takes the images of the commit, or builds them from its files, and says that changes that are not committed stay out.
 - The version is the commit that is checked out, named by the first 12 characters of its identifier.
 
 ## Checks
 
 - Before the build, the task asks the server whether the folder holds the settings of the deployment and the configuration of [ServiceConfiguration](./ServiceConfiguration.md#service-configuration), and whether Docker Compose answers there. A server that does not answer, or a folder that is not a deployment, fails and names the target.
 - The task tells when the checks of the commit did not pass, or when it could not ask. That is a warning and stops nothing.
-- The task tries the version on this computer before it sends it: a first installation, the update from the version before, files through the proxy, and the way back from an update that fails. In an emergency the operator can leave this out.
+- The task tries a version that it builds on this computer before it sends it: a first installation, the update from the version before, files through the proxy, and the way back from an update that fails. In an emergency the operator can leave this out.
 
 ## Images
 
-- The task builds the two images of the version: the image of the service, and the image of the container of the backups of [DatabaseOperations](./DatabaseOperations.md#database-operations). Each image is named by the version.
-- It asks the server which image it holds under that name, and sends the image over ssh only when the server holds another one. The server needs no registry and no source.
-- It names each image as it builds it and as it sends it, and names the target before it updates it. A build or a check that fails leaves the server as it was.
+- A version has two images: the image of the service, and the image of the container of the backups of [DatabaseOperations](./DatabaseOperations.md#database-operations). Each image is named by the version.
+- The server pulls the images that [PublishedVersions](./PublishedVersions.md#published-versions) describes. They passed every check and the trial of the update, so the task neither builds nor tries them again, unless the operator asks for that.
+- When the server cannot pull them, the task says so, builds them on this computer under the same names, and tries them. It then asks the server which image it holds under each name, and sends the image over ssh only when the server holds another one. The server needs no source.
+- It names each image as it pulls, builds or sends it, and names the target before it updates it. A build or a check that fails leaves the server as it was.
 
 ## Update
 

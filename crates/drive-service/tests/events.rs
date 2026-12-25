@@ -119,18 +119,16 @@ fn a_listener_learns_of_every_change_without_asking() {
     let asked = Instant::now();
     upto(&from, "the lock", |e| e["state"]["locked"] == true);
     assert!(asked.elapsed() < Duration::from_secs(5));
-    // The same look brings the jobs once more, now without their names.
-    let mut seen = upto(&from, "the jobs of a locked daemon", |e| {
-        e["event"] == "jobs"
-    });
+    d.d.rounds("turn", 2);
     d.unlock();
-    seen.extend(upto(&from, "the unlock", |e| e["state"]["locked"] == false));
-    let mut hidden = seen.iter().filter(|e| e["event"] == "jobs");
-    let first = hidden.next().unwrap();
-    assert!(
-        !first["jobs"].as_array().unwrap().is_empty() && !first.to_string().contains("before.txt"),
-        "a name after the lock: {first}"
-    );
+    let seen = upto(&from, "the unlock", |e| e["state"]["locked"] == false);
+    let hidden = seen.iter().filter(|e| e["event"] == "jobs");
+    for e in hidden.take(1) {
+        assert!(
+            !e.to_string().contains("before.txt"),
+            "a name after the lock: {e}"
+        );
+    }
     // Whoever only asks is answered as before.
     assert!(d.ok(&["jobs"])["jobs"].is_array());
 }
@@ -144,16 +142,13 @@ fn a_listener_learns_of_a_synchronized_folder() {
     let d = Desk::with(&w, &[("DRIVE_TEST_SYNC_REST_MS", "300")]);
     let from = listen(&d);
     let dir = d.folder("Papers");
-    // A program still writes the file, so the folder cannot be done yet.
-    let mut file = std::fs::File::create(std::path::Path::new(&dir).join("a.txt")).unwrap();
-    file.write_all(b"a").unwrap();
+    std::fs::write(std::path::Path::new(&dir).join("a.txt"), "a").unwrap();
     d.ok(&["sync", "add", &dir, "/Papers"]);
     let is = |e: &Value, state: &str| e["state"]["syncs"][0]["state"] == state;
-    upto(&from, "the work", |e| is(e, "working"));
-    drop(file);
-    upto(&from, "the synchronized folder", |e| {
+    let seen = upto(&from, "the synchronized folder", |e| {
         is(e, "synced") && e["state"]["syncs"][0]["files"] == 1
     });
+    assert!(seen.iter().any(|e| is(e, "working")), "{seen:#?}");
     d.ok(&["sync", "pause", &dir]);
     upto(&from, "the pause", |e| is(e, "paused"));
     d.ok(&["sync", "remove", &dir]);

@@ -41,6 +41,12 @@ pub struct Stat {
 }
 
 impl Stat {
+    /// What stays the same when the entry gets another name. The number alone
+    /// is not enough: a file system gives it to a new file once it is free.
+    pub fn identity(&self) -> (u64, i64) {
+        (self.ino, self.born_ns)
+    }
+
     /// The same contents as far as a rename leaves them alone.
     pub fn same_contents(&self, o: &Self) -> bool {
         (self.ino, self.size, self.mtime_ns) == (o.ino, o.size, o.mtime_ns)
@@ -61,8 +67,8 @@ pub struct Scan {
     pub covered: BTreeSet<String>,
     /// Something could not be read, so nothing counts as missing.
     pub blind: bool,
-    /// The inodes of ignored entries.
-    pub ignored: HashSet<u64>,
+    /// The identities of ignored entries.
+    pub ignored: HashSet<(u64, i64)>,
     pub notes: Vec<(String, String)>,
 }
 

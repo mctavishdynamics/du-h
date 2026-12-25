@@ -63,6 +63,8 @@ Git with `core.autocrlf` set to `false`: the fixtures are bytes. Sign in as an o
 10. Start an upload that stops for a reason, such as one from a file that you remove. A notice must come, and a
     click on it must open the transfers.
 
+`.github/workflows/desktop.yml` builds a package for each push to `main`, and only starts its programs there.
+
 Then the programs need a signature and an installer. Neither exists. The installer should put them below
 `C:\Program Files`, where only an administrator changes them.
 
@@ -82,8 +84,8 @@ You need the Xcode command line tools (`xcode-select --install`), Rust, Go, and 
    `crates/drive-system/src/macos/sandbox.rs`. Apple calls `sandbox-exec` deprecated. If a library is refused,
    the system log names it: `log stream --predicate 'sender == "Sandbox"'`. Allow that one path for reading and
    nothing more, and the probe must still find everything closed.
-6. A click on a notice opens nothing. That needs an application bundle, as does the signature and the
-   notarization by Apple. None of them exists.
+6. A click on a notice opens nothing. The package has an application bundle, `Drive.app`, but no signature and
+   no notarization by Apple.
 
 7. Folder synchronization is off, because it changes files of yours and never ran on a Mac. When all tests of step 1
    passed, start the daemon in a terminal with `DRIVE_UNTRIED_SYNC=1 drive daemon` and do step 9 of Windows with a

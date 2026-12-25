@@ -1,5 +1,6 @@
-//! Updates a server that runs deploy/shared. The images are built here and
-//! sent over ssh, so the server needs no registry and no source.
+//! Updates a server that runs deploy/shared. The server pulls the images that
+//! GitHub published after its checks. For a commit without them they are built
+//! here and sent over ssh.
 
 use std::fs;
 use std::io::Write;
@@ -8,15 +9,25 @@ use std::process::{Command, Stdio};
 
 use crate::run;
 
-/// The images, each with its Containerfile and build context.
+/// The images, each with its Containerfile and build context. They have the
+/// name of the registry also when they were built here.
 const IMAGES: [(&str, &str, &str); 2] = [
-    ("drive-service", "deploy/Containerfile", "."),
     (
-        "drive-backup",
+        "ghcr.io/mctavishdynamics/drive-service",
+        "deploy/Containerfile",
+        ".",
+    ),
+    (
+        "ghcr.io/mctavishdynamics/drive-backup",
         "deploy/backup/Containerfile",
         "deploy/backup",
     ),
 ];
+
+/// The labels that name the commit of an image and, for the registry, its
+/// repository.
+const REVISION: &str = "org.opencontainers.image.revision";
+const SOURCE: &str = "org.opencontainers.image.source=https://github.com/mctavishdynamics/du-h";
 
 /// The files that the repository owns on the server. Its .env, service.toml,
 /// Caddyfile and secrets stay as they are.
@@ -65,6 +76,8 @@ pub struct Options {
     pub upgrade_database: bool,
     /// Send images that were not tried here first.
     pub skip_test: bool,
+    /// Build and try the images here, also when they are published.
+    pub build: bool,
 }
 
 impl Options {
@@ -116,13 +129,19 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         format!("{to} is not a folder with .env and service.toml, as deploy/shared/README.md describes, or has no Docker: {e}")
     })?;
 
-    build(&source, &version)?;
-    if options.skip_test {
-        println!("Note: {version} was not tried on this computer first.");
-    } else {
-        try_out(root, &source, &version, options)?;
+    let pulled = !options.build && pull(server, &version);
+    if !pulled {
+        build(&source, &version)?;
+        if options.skip_test {
+            println!("Note: {version} was not tried on this computer first.");
+        } else {
+            try_out(root, &source, &version, options)?;
+        }
     }
     for (image, _, _) in IMAGES {
+        if pulled {
+            break;
+        }
         let tag = format!("{image}:{version}");
         let id = output(Command::new("docker").args(["image", "inspect", "-f", "{{.Id}}", &tag]))?;
         let there = ssh(
@@ -190,7 +209,9 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         );
         return Ok(());
     }
-    clean_up(&version);
+    if !pulled {
+        clean_up(&version);
+    }
     if let Some(note) = crate::images::age_note(root) {
         println!("\n{note}");
     }
@@ -244,6 +265,29 @@ fn verdict(commit: &str, answer: Result<String, String>) -> Option<String> {
     Some(format!("WARNING: {commit} has no green run: {what}."))
 }
 
+/// Whether the server has the published images of a commit now. They are
+/// published only after every check of that commit passed, also the trial of
+/// the update, so nothing is built or tried again.
+fn pull(server: &str, version: &str) -> bool {
+    let names: Vec<String> = IMAGES
+        .iter()
+        .map(|(image, _, _)| format!("{image}:{version}"))
+        .collect();
+    println!("Pulling {} on the server", names.join(" and "));
+    let command: Vec<String> = names
+        .iter()
+        .map(|n| format!("docker pull --quiet {n}"))
+        .collect();
+    let done = run(&mut ssh(server, &command.join(" && "))).is_ok();
+    if !done {
+        println!(
+            "Note: the server could not pull {version}. GitHub publishes the images of `main` when\n\
+             all checks passed. They are built and tried here instead."
+        );
+    }
+    done
+}
+
 /// Builds the images of a commit on this computer.
 fn build(source: &Source, version: &str) -> Result<(), String> {
     // Another builder, for example one with a mirror of the registry.
@@ -261,6 +305,8 @@ fn build(source: &Source, version: &str) -> Result<(), String> {
             .current_dir(&source.folder)
             .args(["buildx", "build", "--builder", &builder, "--load"])
             .args(["--build-arg", &format!("DRIVE_COMMIT={version}")])
+            .args(["--label", &format!("{REVISION}={version}")])
+            .args(["--label", SOURCE])
             .args(["--quiet", "-f", file, "-t", &tag, context]))?;
     }
     Ok(())
@@ -274,9 +320,9 @@ pub fn test(root: &Path, from: Option<&str>) -> Result<(), String> {
         Some(from) => {
             let from = output(git(root, &["rev-parse", "--short=12", from]))?;
             for (image, _, _) in IMAGES {
-                let tag = format!("{image}:{from}");
-                output(Command::new("docker").args(["image", "inspect", "-f", "{{.Id}}", &tag]))
-                    .map_err(|_| format!("this computer has no image {tag}"))?;
+                if !tags(image).lines().any(|t| t == from) {
+                    return Err(format!("this computer has no image {image}:{from}"));
+                }
             }
             Some(from)
         }
@@ -383,14 +429,24 @@ fn backups_changed(root: &Path, old: &str, version: &str) -> bool {
     !diff.status().is_ok_and(|s| s.success())
 }
 
-/// The newest other version whose images are on this computer.
-fn version_before(root: &Path, version: &str) -> Option<String> {
-    let tags = |image| {
-        output(Command::new("docker").args(["images", "--format", "{{.Tag}}", image]))
+/// The tags of an image on this computer, newest first, and after them those of
+/// the name that it had before it came from a registry.
+fn tags(image: &str) -> String {
+    let list = |name| {
+        output(Command::new("docker").args(["images", "--format", "{{.Tag}}", name]))
             .unwrap_or_default()
     };
-    let backups = tags("drive-backup");
-    commits(&tags("drive-service"))
+    format!("{}\n{}", list(image), list(short(image)))
+}
+
+fn short(image: &str) -> &str {
+    image.rsplit('/').next().expect("a name")
+}
+
+/// The newest other version whose images are on this computer.
+fn version_before(root: &Path, version: &str) -> Option<String> {
+    let backups = tags(IMAGES[1].0);
+    commits(&tags(IMAGES[0].0))
         .filter(|t| *t != version && backups.lines().any(|b| b == *t))
         .find(|t| {
             git(root, &["cat-file", "-e", &format!("{t}:{}", FILES[0])])
@@ -469,12 +525,15 @@ fn builder() -> Result<(), String> {
 /// cache of bounded size. The update is done, so a failure here is a note.
 fn clean_up(version: &str) {
     for (image, _, _) in IMAGES {
-        let tags = output(Command::new("docker").args(["images", "--format", "{{.Tag}}", image]))
-            .unwrap_or_default();
-        for tag in old_tags(&tags, version) {
-            let _ = run(Command::new("docker")
-                .args(["rmi", &format!("{image}:{tag}")])
-                .stdout(Stdio::null()));
+        for tag in old_tags(&tags(image), version) {
+            // One of the two names is not there.
+            for name in [image, short(image)] {
+                let _ = Command::new("docker")
+                    .args(["rmi", &format!("{name}:{tag}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
     }
     let _ = run(Command::new("docker")
@@ -633,7 +692,7 @@ case "$*" in
   "compose exec"*PG_VERSION) echo 17 ;;
   "compose exec"*healthz) echo '{"healthy":true,"commit":"'"$(cat "$STUB/says" 2>/dev/null || echo "$v")"'"}' ;;
   "compose exec"*healthy) [ ! -e "$STUB/no-backup" ] ;;
-  run*) for i in "$@"; do case "$i" in drive-service:*) cat "$STUB/schema-${i#*:}" || exit 1 ;; esac; done ;;
+  run*) for i in "$@"; do case "$i" in *drive-service:*) cat "$STUB/schema-${i#*:}" || exit 1 ;; esac; done ;;
   images*) printf 'latest\nbbbbbbb\naaaaaaa\n9999999\n' ;;
 esac
 "#;

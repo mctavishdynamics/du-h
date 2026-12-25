@@ -29,10 +29,11 @@ Usage: cargo xtask <task>
                     place. Keys and state stay, and it says where.
 
   deploy <server>:<folder>
-                    Build the committed version of the service and update a
-                    server that runs deploy/shared, over ssh. When the new
-                    version does not become healthy, the server goes back to
-                    the version before.
+                    Update a server that runs deploy/shared to the committed
+                    version, over ssh. The server pulls the images that GitHub
+                    published; without them they are built and tried here and
+                    sent. When the new version does not become healthy, the
+                    server goes back to the version before.
       --prepare     Only bring the images and files to a new server and start
                     nothing, so that a lost database can be restored first.
       --no-way-back Update also when the version before cannot use the
@@ -40,13 +41,16 @@ Usage: cargo xtask <task>
       --upgrade-database
                     Let the update bring a new major version of PostgreSQL.
                     The old database is kept.
-      --skip-test   Send the images without `test-deploy` first, in an
+      --build       Build and try the images here, also when they are
+                    published.
+      --skip-test   Send images from here without `test-deploy` first, in an
                     emergency.
 
   test-deploy       Build the images of the committed version and try them on
                     this computer: a first installation, the update from the
                     version before, files through the proxy, and the way back
-                    from an update that fails. `deploy` does this by itself.
+                    from an update that fails. `deploy` does this by itself
+                    for images that it builds.
       --from <commit>
                     The version before, such as the one that the server runs.
                     Its images must be on this computer. Without it the newest
@@ -124,6 +128,7 @@ fn deploy_options<'a>(args: &[&'a str]) -> Result<(&'a str, deploy::Options), St
             "--no-way-back" => options.no_way_back = true,
             "--upgrade-database" => options.upgrade_database = true,
             "--skip-test" => options.skip_test = true,
+            "--build" => options.build = true,
             a if !a.starts_with('-') && to.is_none() => to = Some(a),
             _ => return Err(USAGE.into()),
         }

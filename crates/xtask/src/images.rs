@@ -93,9 +93,12 @@ pub fn age_note(root: &Path) -> Option<String> {
     })
 }
 
+/// Where the images of the drive itself are published.
+const OWN: &str = "ghcr.io/mctavishdynamics/drive-";
+
 /// The images of others that a Containerfile starts from or a Compose file
-/// runs. Those of the drive itself and stages of the same file have no
-/// registry in their name.
+/// runs. Stages of the same file have no registry in their name, and the
+/// images of the drive itself are named by their commit.
 pub fn bases(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .filter_map(|l| {
@@ -103,7 +106,7 @@ pub fn bases(text: &str) -> impl Iterator<Item = &str> {
                 .or_else(|| l.trim_start().strip_prefix("image: "))
         })
         .filter_map(|l| l.split(' ').next())
-        .filter(|image| image.contains('/'))
+        .filter(|image| image.contains('/') && !image.starts_with(OWN))
 }
 
 fn rewrite(
@@ -157,11 +160,13 @@ mod tests {
                 let (_, digest) = image.split_once("@sha256:").expect(image);
                 assert_eq!(digest.len(), 64, "{file}: {image}");
             }
-            // An image without a registry in its name is one of the drive.
+            // Every other image is one of the drive.
             for l in text.lines() {
                 if let Some(image) = l.trim_start().strip_prefix("image: ") {
                     assert!(
-                        image.contains("@sha256:") || image.starts_with("drive-"),
+                        image.contains("@sha256:")
+                            || image.starts_with("drive-")
+                            || image.starts_with(OWN),
                         "{file}: {image}"
                     );
                 }

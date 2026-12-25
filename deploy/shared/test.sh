@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 tmp="$(mktemp -d)"
 export COMPOSE_PROJECT_NAME=drive-id-test COMPOSE_FILE="$tmp/compose.yaml:$tmp/test.yaml"
 export DRIVE_VERSION=id-test ID_HOST=id.invalid EDGE_SUBNET=10.0.0.0/8 BACKUP_REMOTE=/remote
-image=drive-backup:$DRIVE_VERSION
+image=ghcr.io/mctavishdynamics/drive-backup:$DRIVE_VERSION
 docker build -q --network host -t $image -f ../backup/Containerfile ../backup >/dev/null
 docker run --rm --entrypoint age-keygen $image >"$tmp/key" 2>/dev/null
 BACKUP_RECIPIENT="$(sed -n 's/^# public key: //p' "$tmp/key")"

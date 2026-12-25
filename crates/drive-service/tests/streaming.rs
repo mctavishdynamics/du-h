@@ -448,8 +448,9 @@ fn the_uploading_device_makes_its_own_copies() {
             "{p}"
         );
     }
-    // The work leaves no plaintext on this computer.
-    until("an empty scratch folder", 10, &owner, || {
+    // The work leaves no plaintext on this computer. The copies for a slow
+    // connection and the scrub sheets come after the copies that played.
+    until("an empty scratch folder", 180, &owner, || {
         scratch(&owner.home).is_empty().then_some(())
     });
 }

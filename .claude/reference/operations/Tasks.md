@@ -7,7 +7,7 @@ The tasks that put the drive on the computer of a person and on a server, run in
 ## Tasks
 
 - `cargo xtask install-desktop` builds the desktop client and installs it for the user who runs it, and updates an installed one, as [DesktopInstall](./DesktopInstall.md#desktop-install) describes.
-- `cargo xtask deploy <server>:<folder>` builds the committed version of the service and updates a server of the self-hosted deployment over ssh, as [ServerUpdate](./ServerUpdate.md#server-update) describes.
+- `cargo xtask deploy <server>:<folder>` updates a server of the self-hosted deployment to the committed version over ssh, as [ServerUpdate](./ServerUpdate.md#server-update) describes.
 - `cargo xtask uninstall-desktop` removes the installed client, `install-reader` installs the recovery readers alone, `test-deploy` tries a version on this computer, `update-images` looks up the newest images that the containers use, and `test-setup` prepares what the tests need.
 
 ## Command

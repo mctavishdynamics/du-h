@@ -4,6 +4,7 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
+mod common;
 mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::{lasts, until};
 use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
 use drive_archive::Id;
@@ -476,11 +478,11 @@ fn a_folder_that_vanishes_during_a_pass_deletes_nothing() {
     // The deletion of one file is seen; then the disk goes before the
     // deletion is carried out.
     fs::remove_file(a.at("0.txt")).unwrap();
-    a.engine().set_rest(Duration::from_secs(3600));
+    a.engine().set_rest(Duration::from_millis(300));
     assert_eq!(a.engine().run(), Ok(true), "it waits for the time of rest");
     assert_eq!(a.vault.files().len(), 5);
     fs::rename(&a.conf.root, a.tmp.path().join("away")).unwrap();
-    a.engine().set_rest(Duration::ZERO);
+    lasts(Duration::from_millis(350));
     assert!(matches!(a.engine().run(), Err(Halt::Stopped(_))));
     assert_eq!(a.vault.files().len(), 5);
 }
@@ -599,12 +601,13 @@ fn a_file_that_is_still_written_is_not_sent() {
     f.write("+whole");
     f.close();
     // Now nobody has it, but it did not rest yet.
-    a.engine().set_rest(Duration::from_secs(3600));
+    a.engine().set_rest(Duration::from_millis(400));
     assert_eq!(a.engine().run(), Ok(true));
     assert!(a.vault.files().is_empty());
-    a.engine().set_rest(Duration::ZERO);
+    lasts(Duration::from_millis(450));
     a.run();
     assert_eq!(a.vault.read("/large.bin").unwrap(), b"half+whole");
+    a.engine().set_rest(Duration::ZERO);
 
     // One that changes while its upload is on its way is sent as it is then.
     a.vault.set_hold(true);
@@ -849,6 +852,32 @@ fn names_that_differ_only_in_case_are_named_and_stay() {
     assert_eq!(a.read("read.txt"), "second");
     assert_eq!(a.read("Read.txt"), "first");
     assert_eq!(a.vault.read("/Read.txt").unwrap(), b"first");
+}
+
+/// A file system gives the number of a deleted file to the next new one. An
+/// ignored file that gets it is not the deleted file under another name.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ignored_file_with_the_number_of_a_deleted_one_hides_no_deletion() {
+    use std::os::unix::fs::MetadataExt;
+    let (_, mut a) = one();
+    a.write("keep.txt", "keep");
+    a.write("old.txt", "old");
+    a.synced();
+    let number = fs::metadata(a.at("old.txt")).unwrap().ino();
+    fs::remove_file(a.at("old.txt")).unwrap();
+    // Not every file system does it, such as one in memory.
+    let again = (0..200).any(|i| {
+        let new = a.at(&format!("{i}.part"));
+        fs::write(&new, "").unwrap();
+        fs::metadata(new).unwrap().ino() == number
+    });
+    if !again {
+        eprintln!("this file system gave the number to no new file");
+    }
+    a.run();
+    let left: Vec<String> = a.vault.files().into_keys().collect();
+    assert_eq!(left, ["/keep.txt"], "number given again: {again}");
 }
 
 #[test]
@@ -1246,11 +1275,11 @@ fn an_error_of_its_own_list_at_the_start_is_tried_again() {
     fs::create_dir(&list).unwrap();
     let trash = Some(a.trash.clone());
     let r = Runner::start(a.vault.clone(), a.conf.clone(), &a.state, trash, || {});
-    memory::until("the error is told", || r.report().state == "stopped");
+    until("the error is told", || r.report().state == "stopped");
     assert!(a.vault.files().is_empty());
     fs::remove_dir(&list).unwrap();
     fs::rename(&aside, &list).unwrap();
-    memory::until("it goes on by itself", || r.report().state == "synced");
+    until("it goes on by itself", || r.report().state == "synced");
     assert_eq!(a.vault.read("/a.txt").unwrap(), b"a");
 }
 

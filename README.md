@@ -67,9 +67,10 @@ web app shows it under Help.
 - Try it on this computer, with a sign-in of its own: `deploy/try.sh`
 - Host it: [deploy/README.md](deploy/README.md), or [deploy/shared/README.md](deploy/shared/README.md)
   beside other sites
-- Install the client on a Linux computer: `cargo xtask install-desktop`
-- Update a server: `cargo xtask deploy <server>:<folder>`. It tries the images on this
-  computer first.
+- Install the desktop app: take the package of your system from the releases on GitHub, or
+  build it here on Linux with `cargo xtask install-desktop`
+- Update a server: `cargo xtask deploy <server>:<folder>`. The server pulls the images that
+  GitHub publishes for each push to `main` that passed every check.
 
 ## Build and test
 
