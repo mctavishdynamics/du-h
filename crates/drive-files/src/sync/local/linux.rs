@@ -150,7 +150,7 @@ impl Root {
                     Err(e) => return Err(e),
                 };
                 if ignore.covers(&path) {
-                    out.ignored.insert(stat.ino);
+                    out.ignored.insert(stat.identity());
                     continue;
                 }
                 let Some(dir) = dir else {

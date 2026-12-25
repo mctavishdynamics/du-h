@@ -854,6 +854,32 @@ fn names_that_differ_only_in_case_are_named_and_stay() {
     assert_eq!(a.vault.read("/Read.txt").unwrap(), b"first");
 }
 
+/// A file system gives the number of a deleted file to the next new one. An
+/// ignored file that gets it is not the deleted file under another name.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ignored_file_with_the_number_of_a_deleted_one_hides_no_deletion() {
+    use std::os::unix::fs::MetadataExt;
+    let (_, mut a) = one();
+    a.write("keep.txt", "keep");
+    a.write("old.txt", "old");
+    a.synced();
+    let number = fs::metadata(a.at("old.txt")).unwrap().ino();
+    fs::remove_file(a.at("old.txt")).unwrap();
+    // Not every file system does it, such as one in memory.
+    let again = (0..200).any(|i| {
+        let new = a.at(&format!("{i}.part"));
+        fs::write(&new, "").unwrap();
+        fs::metadata(new).unwrap().ino() == number
+    });
+    if !again {
+        eprintln!("this file system gave the number to no new file");
+    }
+    a.run();
+    let left: Vec<String> = a.vault.files().into_keys().collect();
+    assert_eq!(left, ["/keep.txt"], "number given again: {again}");
+}
+
 #[test]
 fn ignored_files_stay_where_they_are() {
     let (_, mut a) = one();

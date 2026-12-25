@@ -183,7 +183,7 @@ impl Look {
         let Some(e) = self.base.get(&id) else {
             return false;
         };
-        if self.scan.ignored.contains(&e.stat.ino) {
+        if self.scan.ignored.contains(&e.stat.identity()) {
             return true;
         }
         let Ok(parent) = Id::parse_hex(&e.parent) else {
