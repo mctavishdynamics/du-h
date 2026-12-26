@@ -236,7 +236,20 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
         || content_type.starts_with("image/");
     let video = matches!(
         ext,
-        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mts" | "m2ts" | "3gp"
+        "mp4"
+            | "m4v"
+            | "mov"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "mts"
+            | "m2ts"
+            | "3gp"
+            | "wmv"
+            | "flv"
+            | "mpg"
+            | "mpeg"
+            | "vob"
     ) || content_type.starts_with("video/");
     if image {
         Some(IMAGE_PREVIEWS)
@@ -507,7 +520,14 @@ mod tests {
 
     #[test]
     fn the_recording_of_a_camera_is_a_video() {
-        for name in ["00012.MTS", "a.m2ts", "old.3gp", "trip.mkv"] {
+        for name in [
+            "00012.MTS",
+            "a.m2ts",
+            "old.3gp",
+            "trip.mkv",
+            "a.wmv",
+            "b.mpg",
+        ] {
             assert_eq!(
                 recipe_for(name.as_bytes(), ""),
                 Some(VIDEO_POSTER),

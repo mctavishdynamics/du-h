@@ -1,3 +1,5 @@
+from ./MediaDefaults import MediaDefaults
+
 export anchor DecoderIsolation:
     description:
         How clients run image and video decoders, and what extracts the fields
@@ -15,6 +17,12 @@ export anchor DecoderIsolation:
             folder, by a bridge that runs beside it in the same sandbox, and has
             no other way out. The limits of time count the work of the
             processor, since a person may watch for hours.
+        - In a browser the decoder is a WebAssembly module in a worker of its
+            own. It reaches only its own memory and the verified ranges of the
+            one file that the page hands to it, never a key, and it ends with
+            the playback. Files whose pictures have more than
+            {MediaDefaults.browserConvertMaxMegapixels} million pixels are
+            refused.
         - Each run has limits on pixel dimensions, decompressed size, memory,
             time and scratch disk, and is killed when it exceeds one.
         - What a decoder leaves is a plain file of bounded size, or it is

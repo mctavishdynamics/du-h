@@ -12,7 +12,7 @@ import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { clock, plain, plural, size, when, written } from "./format";
 
-const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mts|m2ts|3gp|mp3|m4a|flac|ogg|opus|wav)$/i;
+const PLAYS = /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv|flv|mpg|mpeg|vob|mp3|m4a|flac|ogg|opus|wav)$/i;
 
 type Sheet = { url: string; width: number; height: number; stepMs: number; columns: number; pictures: number; durationMs: number };
 
@@ -104,28 +104,37 @@ function Player(p: { entry: Entry }) {
   const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
   const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted, boolean>; plan: streams.Plan }>();
   let release = () => {};
-  /** What this browser says about a container that was repacked here. */
+  /** What the page does for a file that the browser does not play itself. */
   const [repacked, setRepacked] = createSignal<string>();
   let bytes: (() => ReturnType<typeof streams.ranges>) | undefined;
-  /** The browser refuses the file as it is. Often only its container is
-   *  strange, and then its pictures play from another one. */
-  const refused = async () => {
+  /** The browser refuses the file as it is, or plays it without its sound.
+   *  The page then repacks it, and converts what has no decoder here. */
+  const refused = async (silent = false) => {
     const file = bytes?.();
     bytes = undefined;
-    const failed = () => setError("This browser cannot decode this format. The file is intact; download it to play it.");
+    const failed = () => !silent && setError("This browser cannot decode this format. The file is intact; download it to play it.");
     if (!file || !video) return failed();
     const now = src();
     try {
       const { play } = await import("../core/repack");
-      const r = await play(file, video, () => src() === r.url && failed());
+      let url = now;
+      const r = await play(file, video, { silent, error: () => ((silent = false), src() === url && failed()), words: (w) => src() === url && setRepacked(w) });
+      url = r.url;
       if (src() !== now) return r.stop();
       const before = release;
       release = () => (r.stop(), before());
-      setRepacked(r.sound);
+      setRepacked(r.words);
       setSrc(r.url);
     } catch {
       if (src() === now) failed();
     }
+  };
+  /** A browser plays pictures also when it cannot decode the sound. */
+  const listen = () => {
+    const v = video as (HTMLVideoElement & { mozHasAudio?: boolean; webkitAudioDecodedByteCount?: number }) | undefined;
+    if (!v || !bytes || p.entry.media !== "video-poster" || v.currentTime < 0.5) return;
+    if (v.mozHasAudio === false || v.webkitAudioDecodedByteCount === 0) void refused(true);
+    else bytes = undefined;
   };
   const version = createMemo(() => p.entry.version);
   createEffect(
@@ -160,6 +169,7 @@ function Player(p: { entry: Entry }) {
           preload="metadata"
           aria-label={p.entry.name}
           onError={() => void refused()}
+          onTimeUpdate={listen}
         />
       </Show>
     </Show>
@@ -174,7 +184,7 @@ function Player(p: { entry: Entry }) {
               ? `Playing the original, ${size(s().plan.size)}. `
               : `Playing the ${FORMS[s().playing]}, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `}
             Every part is verified before the player gets it.{" "}
-            <Show when={repacked() !== undefined}>This browser does not know its container, so this page repacks it. {repacked()}</Show>
+            {repacked()}
           </Show>
           <Show when={error() && !s().has.copy && !s().has.low}>If a computer of this vault makes a streaming copy, it plays here.</Show>
           <Show when={s().has.copy || s().has.low}>

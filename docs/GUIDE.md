@@ -265,8 +265,10 @@ cannot read them.
 - **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
   what is there. A press goes to that place. The bar comes once a computer has made the small pictures for it.
 - **Watch without a copy.** The desktop app on Linux plays nearly every video itself, straight from the original.
-  A browser plays what it can decode, and the page repacks other containers, such as the recording of a camera
-  (`.mts`), while they play. For the rest, a computer has to make a copy first.
+  A browser plays what it can decode. The page repacks or converts the rest while it plays, such as the recording
+  of a camera (`.mts`), an old `.avi`, `.wmv` or `.flv`, and Dolby or DTS sound. That is work for the computer in
+  front of you: when it is too slow for a very large video, the page says so, and a copy that another computer
+  makes plays without that.
 - **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
   360. The app plays the first; choose the copy for a slow connection below the video, or run
   `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.

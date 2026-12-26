@@ -31,31 +31,36 @@ const all = async (run) => {
 
 for (const [name, ...how] of [["a.mkv", "-c:a", "aac"], ["b.ts", "-c:a", "aac"], ["c.mkv", "-c:a", "libopus"], ["d.mov", "-c:a", "aac"]])
   test(`${name} with ${how[1]} plays from any place`, async () => {
-    const tape = await open(file(make(name, ...how)));
+    const bytes = file(make(name, ...how));
+    const tape = await open(bytes, { supports: () => true });
     assert.ok(Math.abs(tape.seconds - 20) < 0.2, `${tape.seconds}`);
-    assert.match(tape.pictures, /^video\/mp4; codecs="avc1\.[0-9a-f]{6}"$/i);
-    assert.match(tape.whole, how[1] === "aac" ? /, mp4a\.40\.2"$/ : /, opus"$/);
-    const whole = await all(tape.run(0, true));
+    assert.match(tape.type, how[1] === "aac" ? /^video\/mp4; codecs="avc1\.[0-9a-f]{6}, mp4a\.40\.2"$/i : /, opus"$/);
+    assert.deepEqual([tape.pictures, tape.sound], ["same", "same"]);
+    const whole = await all(tape.run(0));
     const seen = packets(whole, "v");
     assert.equal(seen.length, 500);
     assert.ok(Number(seen[0].pts_time) < 0.1, seen[0].pts_time);
     // The part from a later place has the same pictures at the same times.
-    const late = await all(tape.run(11, true));
+    const late = await all(tape.run(11));
     const from = packets(late, "v");
     assert.ok(Math.abs(Number(from[0].pts_time) - 10) < 0.1, from[0].pts_time);
     assert.deepEqual(from.map((p) => p.data_hash), seen.slice(500 - from.length).map((p) => p.data_hash));
     const near = Number(packets(late, "a")[0].pts_time);
     assert.ok(near > 9.8 && near < 10.2, `${near}`);
-    assert.equal(packets(await all(tape.run(11, false)), "a").length, 0);
     tape.close();
+    // Without a decoder for the sound the pictures play alone.
+    const mute = await open(bytes, { supports: (t) => !/mp4a|opus/.test(t) });
+    assert.equal(mute.sound, "lost");
+    assert.equal(packets(await all(mute.run(11)), "a").length, 0);
+    mute.close();
   });
 
 test("what is no video is refused, and a tape that stops reads no further", async () => {
-  await assert.rejects(open(file(Buffer.alloc(5000, 7))));
+  await assert.rejects(open(file(Buffer.alloc(5000, 7)), { supports: () => true }));
   const bytes = make("e.mkv", "-c:a", "aac", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M", "-bufsize", "8M", "-x264-params", "nal-hrd=cbr");
   const read = [];
-  const tape = await open(file(bytes, read));
-  for await (const _ of tape.run(0, true)) break;
+  const tape = await open(file(bytes, read), { supports: () => true });
+  for await (const _ of tape.run(0)) break;
   const n = read.reduce((a, b) => a + b, 0);
   assert.ok(n < bytes.length / 2, `${n} of ${bytes.length}`);
   tape.close();

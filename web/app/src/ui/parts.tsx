@@ -85,7 +85,7 @@ export function Name(p: { text: string }) {
 
 const KINDS: [string, RegExp][] = [
   ["image", /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp|svg|raw|cr2|cr3|nef|arw|dng|orf|rw2)$/i],
-  ["video", /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp)$/i],
+  ["video", /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv|flv|mpg|mpeg|vob)$/i],
   ["audio", /\.(mp3|m4a|flac|ogg|opus|wav|aiff?|aac)$/i],
   ["sheet", /\.(xlsx?|ods|csv|tsv|numbers)$/i],
   ["archive", /\.(zip|tar|gz|tgz|bz2|xz|zst|7z|rar|iso|dmg)$/i],

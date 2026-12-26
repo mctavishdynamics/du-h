@@ -76,6 +76,14 @@ starting default
 
 1080
 
+## Browser Convert Max Width
+
+1280
+
+## Browser Convert Max Megapixels
+
+36
+
 ## Browser Preview Cache Entries
 
 4000

@@ -410,7 +410,7 @@ try {
   step("a phone joined; one tap opens, and every control is large enough and has a name");
 
   // A headless client joins and makes the streaming copy of a video that
-  // no browser decodes.
+  // no browser decodes by itself.
   const drive = (...a) => {
     const lines = execFileSync(process.env.DRIVE_BIN, ["--json", ...a], { encoding: "utf8" }).trim().split("\n");
     return JSON.parse(lines.at(-1));
@@ -431,7 +431,7 @@ try {
   await until("the poster without another click", () => p.$(".show img"), 60000);
   await until("the streaming copy", async () => {
     await press(p, "Play");
-    await p.waitForFunction(() => /Playing the streaming copy|cannot decode/.test(document.querySelector(".panel").innerText));
+    await p.waitForFunction(() => /Playing the streaming copy|converts it/.test(document.querySelector(".panel").innerText));
     if (await p.evaluate(() => document.body.innerText.includes("Playing the streaming copy, 1280 by 720"))) return true;
     await press(p, "Stop");
     await sleep(500);
@@ -459,7 +459,7 @@ try {
   if (cut) throw new Error("the player or the line that says what plays is cut off");
   await shot(p, "20-streaming-copy");
   await press(p, "Play the original");
-  await see(p, "cannot decode this format");
+  await see(p, "converts it while it plays");
   await press(p, "Play the streaming copy");
   await until("the copy again", () => p.$(".show video"));
   await press(p, "Stop");

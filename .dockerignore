@@ -12,6 +12,7 @@
 !scripts/recovery-bundle.sh
 !web/drive.mjs
 !web/drive.d.mts
+!web/av
 !web/app
 crates/*/tests
 crates/drive-daemon/src

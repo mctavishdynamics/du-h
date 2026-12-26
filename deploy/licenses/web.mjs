@@ -20,4 +20,5 @@ for (const [path, p] of Object.entries(packages)) {
     missing = true;
   }
 }
+console.log(`\n${"-".repeat(80)}\n${readFileSync(join(root, "../av/LICENSE.txt"), "utf8").trim()}`);
 if (missing) process.exit(1);
