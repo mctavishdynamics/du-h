@@ -1,0 +1,358 @@
+//! A video as raw pictures and sound, for a window that plays it itself.
+//! The decoder runs in the sandbox without a network. A bridge beside it
+//! passes its requests through a socket in its folder, and from there they
+//! go only to the loopback address that [`crate::player`] serves.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use serde_json::Value;
+
+/// What a request of the decoder names in the place of the address.
+pub const SOURCE: &str = "SOURCE";
+
+/// The sound: two channels of 16 bits.
+pub const RATE: u32 = 48_000;
+
+/// A minute of sound may wait. More than that waits only while no picture
+/// does, or the decoder could not go on.
+const MOST_SOUND: usize = 60 * 2 * RATE as usize;
+
+/// The sound follows the pictures when it is this far off, in seconds.
+const OFF: f64 = 0.08;
+
+/// What a video is, as it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Facts {
+    /// Zero when the file does not tell.
+    pub seconds: f64,
+    /// The measures of the decoded pictures.
+    pub width: u32,
+    pub height: u32,
+    pub rate: f64,
+    pub sound: bool,
+    hdr: bool,
+}
+
+pub struct Picture {
+    pub at: f64,
+    /// Four bytes for each pixel: blue, green, red and one without a meaning.
+    pub bgra: Vec<u8>,
+}
+
+/// Where the video is. It stands still until it is started.
+#[derive(Default)]
+pub struct Clock(Mutex<(f64, Option<Instant>)>);
+
+impl Clock {
+    pub fn now(&self) -> f64 {
+        let (at, since) = *self.0.lock().expect("clock");
+        at + since.map_or(0., |s| s.elapsed().as_secs_f64())
+    }
+
+    pub fn runs(&self) -> bool {
+        self.0.lock().expect("clock").1.is_some()
+    }
+
+    pub fn start(&self) {
+        let mut c = self.0.lock().expect("clock");
+        c.1.get_or_insert_with(Instant::now);
+    }
+
+    pub fn stop(&self) {
+        let mut c = self.0.lock().expect("clock");
+        if let Some(s) = c.1.take() {
+            c.0 += s.elapsed().as_secs_f64();
+        }
+    }
+
+    /// Goes to a place and stands there.
+    pub fn set(&self, at: f64) {
+        *self.0.lock().expect("clock") = (at, None);
+    }
+}
+
+/// The decoded sound that was not played yet.
+#[derive(Default)]
+pub struct Sound {
+    waiting: Mutex<VecDeque<i16>>,
+    taken: Condvar,
+    /// The place of the first sample that waits, in samples of one channel
+    /// from the beginning of this sound.
+    at: Mutex<u64>,
+}
+
+impl Sound {
+    /// Fills `out` with what sounds at `now`, seconds from the beginning of
+    /// this sound, or with silence while the video stands. What came too late
+    /// is left out, and what is early waits.
+    pub fn fill(&self, out: &mut [i16], now: Option<f64>) {
+        out.fill(0);
+        let Some(now) = now else { return };
+        let mut waiting = self.waiting.lock().expect("sound");
+        let mut at = self.at.lock().expect("sound");
+        let ahead = now - *at as f64 / f64::from(RATE);
+        if ahead > OFF {
+            let late = ((ahead * f64::from(RATE)) as usize).min(waiting.len() / 2);
+            waiting.drain(..late * 2);
+            *at += late as u64;
+        } else if ahead < -OFF {
+            return;
+        }
+        let n = (out.len() / 2).min(waiting.len() / 2);
+        for (o, s) in out.iter_mut().zip(waiting.drain(..n * 2)) {
+            *o = s;
+        }
+        *at += n as u64;
+        self.taken.notify_all();
+    }
+
+    /// Keeps what was decoded. False when the video was stopped.
+    fn add(&self, bytes: &[u8], gate: &Gate) -> bool {
+        let mut waiting = self.waiting.lock().expect("sound");
+        while waiting.len() > MOST_SOUND && !gate.starved() {
+            if gate.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            let wait = std::time::Duration::from_millis(50);
+            waiting = self.taken.wait_timeout(waiting, wait).expect("sound").0;
+        }
+        waiting.extend(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b)),
+        );
+        !gate.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// What the threads of one run share.
+#[derive(Default)]
+struct Gate {
+    stop: AtomicBool,
+    /// Pictures that were decoded and not taken yet.
+    held: std::sync::atomic::AtomicUsize,
+    /// No more pictures come.
+    over: AtomicBool,
+}
+
+impl Gate {
+    fn starved(&self) -> bool {
+        self.held.load(Ordering::Relaxed) == 0 && !self.over.load(Ordering::Relaxed)
+    }
+}
+
+/// How the pictures of a file show in a room of so many pixels.
+fn facts(described: &Value, room: (u32, u32)) -> Result<Facts, String> {
+    let v = crate::proxy::video(described).ok_or("the file has no pictures that move")?;
+    let edge = |k: &str| v[k].as_u64().unwrap_or(0);
+    crate::media::within(edge("width"), edge("height"))?;
+    let part = |s: &Value, by: char| -> Option<f64> {
+        let (a, b) = s.as_str()?.split_once(by)?;
+        let n = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
+        (n.is_finite() && n > 0.).then_some(n)
+    };
+    let pixel = part(&v["sample_aspect_ratio"], ':')
+        .unwrap_or(1.)
+        .clamp(0.1, 10.);
+    let (mut w, mut h) = (edge("width") as f64 * pixel, edge("height") as f64);
+    let turn = v["side_data_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|s| s["rotation"].as_f64())
+        .unwrap_or(0.);
+    if (turn.abs() % 180.).round() == 90. {
+        (w, h) = (h, w);
+    }
+    let fit = (f64::from(room.0) / w).min(f64::from(room.1) / h).min(1.);
+    let even = |n: f64| ((n * fit / 2.).round() as u32 * 2).max(2);
+    let streams = described["streams"].as_array();
+    Ok(Facts {
+        seconds: crate::proxy::duration_ms(described) as f64 / 1000.,
+        width: even(w),
+        height: even(h),
+        rate: part(&v["avg_frame_rate"], '/')
+            .or(part(&v["r_frame_rate"], '/'))
+            .unwrap_or(25.)
+            .clamp(1., 60.),
+        sound: streams
+            .into_iter()
+            .flatten()
+            .any(|s| s["codec_type"] == "audio"),
+        hdr: matches!(
+            v["color_transfer"].as_str(),
+            Some("smpte2084" | "arib-std-b67")
+        ),
+    })
+}
+
+/// What FFmpeg does from a place on. `sound` names the socket for it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn args(f: &Facts, at: f64, sound: &str) -> Vec<String> {
+    let rate = format!("{:.6}", f.rate);
+    let mut filter = String::new();
+    if f.hdr {
+        filter += "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+                   tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,";
+    }
+    filter += &format!(
+        "scale={}:{}:flags=bilinear,setsar=1,format=bgra",
+        f.width, f.height
+    );
+    let at = format!("{at:.3}");
+    let mut a: Vec<&str> = vec!["-loglevel", "error", "-nostdin", "-threads", "8"];
+    a.extend(["-ss", &at, "-i", SOURCE, "-map", "0:V:0", "-vf", &filter]);
+    a.extend(["-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "pipe:1"]);
+    let rates = RATE.to_string();
+    if f.sound {
+        a.extend(["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0"]);
+        a.extend(["-ac", "2", "-ar", &rates, "-f", "s16le", sound]);
+    }
+    a.into_iter().map(String::from).collect()
+}
+
+pub use system::{bridge, ready, Reel, Take};
+
+/// What a window sees at one moment.
+#[derive(Default)]
+pub struct Look {
+    /// The newest picture whose time has come.
+    pub picture: Option<Picture>,
+    /// A later picture is there already.
+    pub more: bool,
+    /// The last picture was given.
+    pub ended: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[path = "reel/linux.rs"]
+mod system;
+
+/// The sandboxes of the other systems have no bridge, so another program
+/// plays there.
+#[cfg(not(target_os = "linux"))]
+mod system {
+    use super::*;
+
+    pub fn ready(_: &Path) -> bool {
+        false
+    }
+
+    pub fn bridge(_: &str, _: &[String]) -> Result<i32, String> {
+        Err("this system has no bridge".into())
+    }
+
+    pub struct Reel(Facts);
+
+    impl Reel {
+        pub fn open(_: &Path, _: &Path, _: &str, room: (u32, u32)) -> Result<Self, String> {
+            facts(&Value::Null, room).map(Self)
+        }
+        pub fn facts(&self) -> Facts {
+            self.0
+        }
+        pub fn start(&self, _: f64) -> Result<Take, String> {
+            Err("another program plays on this system".into())
+        }
+    }
+
+    pub struct Take(Arc<Sound>);
+
+    impl Take {
+        pub fn look(&mut self, _: f64) -> Look {
+            Look::default()
+        }
+        pub fn sound(&self) -> Arc<Sound> {
+            self.0.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn of(more: Value) -> Facts {
+        let mut v =
+            json!({"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "30/1"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        facts(
+            &json!({"streams": [v], "format": {"duration": "61.5"}}),
+            (1280, 720),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_video_fits_its_room_as_it_shows() {
+        let f = of(json!({}));
+        assert_eq!(
+            (f.width, f.height, f.rate, f.seconds, f.sound),
+            (1280, 720, 30., 61.5, false)
+        );
+        // A phone writes a turned picture and says so.
+        let f = of(json!({"side_data_list": [{"rotation": -90}]}));
+        assert_eq!((f.width, f.height), (406, 720));
+        // Pixels that are not square, and nothing is enlarged.
+        let f = of(json!({"width": 720, "height": 576, "sample_aspect_ratio": "16:11"}));
+        assert_eq!((f.width, f.height), (1048, 576));
+        assert_eq!(of(json!({"avg_frame_rate": "0/0"})).rate, 25.);
+        assert!(facts(&json!({"streams": [{"codec_type": "audio"}]}), (1280, 720)).is_err());
+        let huge =
+            json!({"streams": [{"codec_type": "video", "width": 1_000_000, "height": 1_000_000}]});
+        assert!(facts(&huge, (1280, 720)).is_err());
+    }
+
+    #[test]
+    fn the_sound_follows_the_pictures() {
+        let (s, gate) = (Sound::default(), Gate::default());
+        let count = |from: i16, n: i16| -> Vec<u8> {
+            (from..from + n)
+                .flat_map(|i| [i, i])
+                .flat_map(i16::to_le_bytes)
+                .collect()
+        };
+        assert!(s.add(&count(1, 9600), &gate));
+        let mut out = [9; 8];
+        // It is silent while the video stands, and nothing gets lost.
+        s.fill(&mut out, None);
+        assert_eq!(out, [0; 8]);
+        s.fill(&mut out, Some(0.));
+        assert_eq!(out, [1, 1, 2, 2, 3, 3, 4, 4]);
+        // The pictures are 0.1 s on: that much is left out.
+        s.fill(&mut out, Some(0.1));
+        assert_eq!(out[0], 4801);
+        // The sound is early: it waits.
+        s.fill(&mut out, Some(0.));
+        assert_eq!(out, [0; 8]);
+        s.fill(&mut out, Some(0.1));
+        assert_eq!(out[0], 4805);
+        // Nothing is left: silence and no wait.
+        s.fill(&mut out, Some(10.));
+        assert_eq!(out, [0; 8]);
+        gate.stop.store(true, Ordering::Relaxed);
+        assert!(!s.add(&count(1, 1), &gate));
+    }
+
+    #[test]
+    fn a_clock_stands_and_goes() {
+        let c = Clock::default();
+        c.set(5.);
+        assert_eq!((c.now(), c.runs()), (5., false));
+        c.start();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        c.stop();
+        let at = c.now();
+        assert!(at > 5.01 && !c.runs());
+        assert_eq!(c.now(), at);
+    }
+}

@@ -24,6 +24,7 @@ use crate::ui::{self, Flag, Kind, Mark, button, em, icon, icon_button, text};
 mod dialogs;
 mod list;
 mod pictures;
+mod play;
 mod requests;
 mod routing;
 mod trail;
@@ -323,6 +324,8 @@ pub struct Drive {
     sheets: HashMap<String, Value>,
     /// The place in a video that the pointer is on.
     moment: Option<(String, u64)>,
+    /// The video that plays in the window.
+    player: play::Player,
     /// The one column of a narrow window shows tiles.
     grid: bool,
     /// The upper half does, and not a list.
@@ -663,6 +666,7 @@ impl Drive {
             unpictured: HashMap::new(),
             sheets: HashMap::new(),
             moment: None,
+            player: play::Player::new(cx),
             grid: kept.grid,
             tiles: kept.tiles,
             low: kept.low,
@@ -996,6 +1000,7 @@ impl Render for Drive {
             self.keep_later(window, cx);
         }
         self.drop_pictures(window, cx);
+        self.refocus |= self.bar_leaves(window, cx);
         self.settle_focus(window, cx);
         self.keep_keyboard(window, cx);
         self.pictures.frame();

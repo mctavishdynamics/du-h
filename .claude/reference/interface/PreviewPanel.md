@@ -26,7 +26,8 @@ An item is selected, or a folder is open.
 ## Viewer
 
 - Full screen, a click on the preview or Space shows it over the whole window, with download, Enlarge, the previous and the next file and Close. The arrow keys go to the previous and the next file; Escape and Back close it.
-- It shows the large preview, never the original, and loads the neighbours ahead.
+- It shows the large preview, never the original, and loads the neighbours ahead. A video that plays goes on there.
+- While a video plays in the desktop window, Space pauses it, the left and right arrows go five seconds back and on, M mutes it, and Escape closes the view while the video goes on in the panel.
 
 ## Actions
 

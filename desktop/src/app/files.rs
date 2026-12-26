@@ -511,44 +511,6 @@ impl Drive {
         Some(map::spot(div().id(("moving", i)), ("moving", i), words.clone()).min_w(em(0.)).flex_shrink(100.).flex().items_center().gap(em(8.)).text_size(em(12.)).font_weight(FontWeight::NORMAL)
             .tooltip(ui::tip(words.clone())).when(stuck, |d| d.child(ui::lamp(t.pending))).child(div().min_w(em(0.)).truncate().child(words)).into_any_element())
     }
-
-    /// Opens the player of this computer on the verified video and says
-    /// which form of it plays.
-    pub(super) fn play(&mut self, path: &str, original: bool, cx: &mut Context<Self>) {
-        self.play_from(path, original, false, 0, cx);
-    }
-
-    /// Plays from a place in the video, where the player knows the place in
-    /// an address.
-    pub(super) fn play_at(&mut self, path: &str, seconds: u64, cx: &mut Context<Self>) {
-        self.play_from(path, false, false, seconds, cx);
-    }
-
-    /// Plays the copy for a slow connection.
-    pub(super) fn play_low(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.play_from(path, false, true, 0, cx);
-    }
-
-    fn play_from(&mut self, path: &str, original: bool, low: bool, seconds: u64, cx: &mut Context<Self>) {
-        let request = json!({"op": "play", "path": path, "original": original, "low": low});
-        self.ask(request, cx, move |this, r, cx| match r {
-            Ok(v) => {
-                let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
-                this.say(
-                    if v["playing"] == "copy" {
-                        let form = if v["low"] == true { "copy for a slow connection" } else { "streaming copy" };
-                        format!("Playing the {form}, {} by {}, {bytes}.", v["width"], v["height"])
-                    } else {
-                        format!("Playing the original, {bytes}.")
-                    },
-                    cx,
-                );
-                let url = text(&v, "url");
-                cx.open_url(&if seconds > 0 { format!("{url}#t={seconds}") } else { url.into() });
-            }
-            Err(e) => this.fail(&e, cx),
-        });
-    }
 }
 
 /// Files whose content could be searched and is not indexed yet.

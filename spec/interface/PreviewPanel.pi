@@ -31,7 +31,10 @@ export anchor PreviewPanel extends Surface:
             Close. The arrow keys go to the previous and the next file; Escape
             and Back close it.
         - It shows the large preview, never the original, and loads the
-            neighbours ahead.
+            neighbours ahead. A video that plays goes on there.
+        - While a video plays in the desktop window, Space pauses it, the left
+            and right arrows go five seconds back and on, M mutes it, and Escape
+            closes the view while the video goes on in the panel.
     actions:
         - Download as the first one, then the version history of a file, rename,
             move, move to another vault where there is one, and trash, below the

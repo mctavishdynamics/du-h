@@ -108,7 +108,11 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     };
     let locked = || d.cli(&["status"]).1["locked"] == true;
 
-    let v = Screen::open(&bin, &tool, &home);
+    // The player of the window looks for the command on the path.
+    let mut path = vec![Path::new(env!("CARGO_BIN_EXE_drive-service")).with_file_name("")];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    let v = Screen::open_with(&bin, &tool, &home, &[("PATH", path.to_str().unwrap())]);
     v.picture("01-locked");
     // A wrong passphrase stays locked; the field has the focus at once.
     v.write("wrong one");
@@ -170,6 +174,62 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.wait_gone("version-get-0");
     d.rounds("turn", 2);
     assert_eq!(names("/"), ["Holiday", "photo.png"]);
+
+    // A video plays in the window: it goes on, stops, and jumps.
+    let film = files.join("film.mp4");
+    let made = Command::new("/usr/bin/ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(
+            "color=gray:size=640x360:rate=30:duration=140[a];\
+             color=red:size=640x360:rate=30:duration=160[b];[a][b]concat",
+        )
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=300"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+        .args(["yuv420p", "-crf", "35", "-c:a", "aac"])
+        .arg(&film)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    ok(&["upload", &s(&film), "/", "--wait"]);
+    // The row can still move to its place while the upload ends.
+    until("the video in the panel", || {
+        v.press("film.mp4");
+        v.find("panel-name").is_some_and(|c| c.label == "film.mp4") && v.find("play").is_some()
+    });
+    v.press("play");
+    v.wait_for("video-pause");
+    v.wait_for("video");
+    until("the video", || {
+        v.find("video-at").is_some_and(|c| c.label != "0:00")
+    });
+    v.picture("05-video");
+    v.press("video-pause");
+    v.picture("05-video-paused");
+    let film = v.wait_for("video");
+    let (x, y) = (film.x as u32 - 40, film.y as u32 - 40);
+    assert!(!v.has_color(x, y, 80, 80));
+    v.press("video-place");
+    until("the middle", || {
+        v.find("video-at")
+            .is_some_and(|c| c.label.starts_with("2:"))
+    });
+    until("the picture of the middle", || v.has_color(x, y, 80, 80));
+    v.picture("05-video-middle");
+    // Over the whole window the keys work, and closing it stops nothing.
+    v.press("full-screen");
+    v.wait_for("Go on");
+    v.keys(&["space"]);
+    v.wait_for("Pause");
+    v.picture("05-video-whole");
+    v.keys(&["m"]);
+    v.wait_for("Sound on");
+    v.keys(&["Escape"]);
+    v.wait_for("row-1");
+    v.wait_for("Pause");
+    let at = v.wait_for("video-at").label;
+    assert!(at.starts_with("2:") || at.starts_with("3:"), "{at}");
+    ok(&["trash", "/film.mp4"]);
+    v.wait_gone("video-pause");
 
     // A photo that comes while the window is open gets its picture there.
     let late = files.join("late.png");

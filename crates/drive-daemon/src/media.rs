@@ -270,7 +270,7 @@ fn is_previews(r: Recipe) -> bool {
     [IMAGE_PREVIEWS, PDF_PREVIEWS, VIDEO_POSTER].contains(&r)
 }
 
-fn within(w: u64, h: u64) -> Result<(), String> {
+pub(crate) fn within(w: u64, h: u64) -> Result<(), String> {
     if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
         return Err(format!(
             "a picture of {w} by {h} pixels is outside the decoder limits"

@@ -188,6 +188,15 @@ enum Command {
     /// Reads the text of a file inside the sandbox. The daemon starts it.
     #[command(hide = true)]
     Extract { how: String },
+    /// Runs a decoder beside the bridge to the video that plays, inside of
+    /// the sandbox.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    PlayBridge {
+        tool: String,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
     /// Starts a decoder in the sandbox of Windows.
     #[cfg(windows)]
     #[command(hide = true)]
@@ -1327,6 +1336,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         _ => {}
     }
+    #[cfg(target_os = "linux")]
+    if let Command::PlayBridge { tool, args } = &cli.command {
+        std::process::exit(drive_daemon::reel::bridge(tool, args)?);
+    }
     #[cfg(windows)]
     if let Command::SandboxLaunch {
         numbers,
@@ -1487,6 +1500,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
+        #[cfg(target_os = "linux")]
+        Command::PlayBridge { .. } => unreachable!("answered before"),
         #[cfg(windows)]
         Command::SandboxLaunch { .. } => unreachable!("answered before"),
         #[cfg(any(windows, target_os = "macos"))]

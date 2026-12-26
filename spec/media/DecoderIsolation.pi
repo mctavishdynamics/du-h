@@ -10,6 +10,11 @@ export anchor DecoderIsolation:
         - A process that reads a file of a person never has access to a graphics
             driver. An encoder on a graphics chip runs in a sandbox of its own,
             with that chip and without the file, and gets raw pictures only.
+        - A decoder that plays a video needs to go back and forth in it. It gets
+            the verified bytes of that one version through a socket in its
+            folder, by a bridge that runs beside it in the same sandbox, and has
+            no other way out. The limits of time count the work of the
+            processor, since a person may watch for hours.
         - Each run has limits on pixel dimensions, decompressed size, memory,
             time and scratch disk, and is killed when it exceeds one.
         - What a decoder leaves is a plain file of bounded size, or it is

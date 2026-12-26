@@ -68,6 +68,14 @@ starting default
 
 1
 
+## Player Max Width
+
+1920
+
+## Player Max Height
+
+1080
+
 ## Browser Preview Cache Entries
 
 4000

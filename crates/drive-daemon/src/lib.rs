@@ -39,6 +39,7 @@ pub mod profile;
 pub mod proxy;
 pub mod raw;
 mod recovered;
+pub mod reel;
 mod restored;
 mod ring;
 pub mod routing;

@@ -64,7 +64,7 @@ impl Drive {
                 match k.keystroke.key.as_str() {
                     "right" => this.moment = Some((of.clone(), n.map_or(0, |n| (n + 1).min(count - 1)))),
                     "left" => this.moment = Some((of.clone(), n.unwrap_or(0).saturating_sub(1))),
-                    "enter" => this.play_at(&path_keys, seconds(&sheet_keys, n.unwrap_or(0)), cx),
+                    "enter" => this.play_from(&path_keys, play::Form::Copy, seconds(&sheet_keys, n.unwrap_or(0)) as f64, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -82,7 +82,7 @@ impl Drive {
                         }
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.play_at(&path, at, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.play_from(&path, play::Form::Copy, at as f64, cx)))
             }))
             .into_any_element())
     }

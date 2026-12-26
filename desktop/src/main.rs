@@ -10,6 +10,7 @@ mod contrast;
 mod input;
 mod keys;
 mod map;
+mod sound;
 mod theme;
 mod ui;
 

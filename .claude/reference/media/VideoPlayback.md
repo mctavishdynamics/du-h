@@ -31,6 +31,18 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - The loopback address of a desktop serves only programs of the same user of the computer, since others can read the address in the arguments of the player. It closes after 30 minutes without a request, and a connection ends after 10 minutes in which the player takes nothing.
 - The player shows the current quality and whether the source or a proxy is playing, and the person can choose the original or the copy for a slow connection. A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
 
+## Desktop Player
+
+- The desktop window plays a video itself, in the place of its preview and over the whole window, so no other program opens. It asks for the same loopback address as every local player and never gets a key.
+- FFmpeg decodes in the sandbox of [DecoderIsolation](./DecoderIsolation.md#decoder-isolation). It has no
+- network: a bridge in the sandbox passes its requests to the window,
+- which passes them to that one address. It hands out raw pictures and sound, and the window draws and plays them.
+- The person can pause, go to any place, change the volume, mute, and change between the streaming copy, the original and the copy for a slow connection. A change of the form goes on at the same place.
+- The time of the pictures leads and the sound follows it. When the connection is too slow, both wait, and the player says that it loads. Without a device for sound the pictures play alone, and the player says so.
+- Pictures are decoded no larger than 1920 by 1080 pixels, and only a few are held ahead.
+- It stops when another item is selected, another page opens, the window closes or the device locks.
+- Another program can still play the video on request. It does so by itself where the window cannot: on a system whose sandbox has no bridge, which today is every system but Linux, without FFmpeg or a sandbox, and for a file that the decoder refuses.
+
 ## Fallback
 
 When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server ever decodes plaintext.

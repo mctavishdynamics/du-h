@@ -65,7 +65,8 @@ Usage: cargo xtask <task>
                     target/test-env.sh, which names them.";
 
 /// The libraries that the window links.
-const LIBRARIES: [test_setup::Need; 4] = [
+const LIBRARIES: [test_setup::Need; 5] = [
+    ("asound", ["alsa-lib", "libasound2-dev", "alsa-lib-devel"]),
     (
         "freetype",
         ["freetype2", "libfreetype-dev", "freetype-devel"],
