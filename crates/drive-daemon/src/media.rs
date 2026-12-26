@@ -888,7 +888,13 @@ impl Daemon {
                     }
                 }
             });
-            let made = self.make(t, &remote, &meter);
+            let none = [VIDEO_PROXY, VIDEO_PROXY_LOW].contains(&t.recipe)
+                && crate::hook!("DRIVE_TEST_NO_COPIES").is_some();
+            let made = if none {
+                Err("a test wants no copies".into())
+            } else {
+                self.make(t, &remote, &meter)
+            };
             over.store(true, Ordering::SeqCst);
             made
         });

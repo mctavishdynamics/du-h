@@ -46,7 +46,9 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     fs::write(&pass, "window passphrase\n").unwrap();
     let hold = w.dir.path().join("hold");
     let fault = format!("hold-after-walk={}", hold.display());
-    let d = DaemonProc::spawn(&drive, &home, &fault);
+    // Without copies of its own the film goes to the converter of the server.
+    let alone = [("DRIVE_TEST_NO_COPIES", "1")];
+    let d = DaemonProc::spawn_with(&drive, &home, &fault, &[], &alone);
     let ok = |args: &[&str]| {
         let (code, r) = d.cli(args);
         assert_eq!(code, 0, "{args:?}: {r}");
@@ -236,7 +238,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     let scratch = w.dir.path().join("scratch");
     fs::create_dir(&scratch).unwrap();
     let held = || fs::read_dir(&scratch).unwrap().count();
-    assert!(v.find("lend").is_none());
+    assert!(!v.wait_for("quality-360").on);
     let _converter = Converter::start(&w.service.url, convert, &scratch, "600000");
     v.press("photo.png");
     v.wait_gone("video-pause");
@@ -250,19 +252,19 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     });
     v.press("video-place");
     until("the middle again", || v.has_color(x, y, 80, 80));
-    // The keys of the panel go on below its edge in a low window.
-    let side = v.wait_for("play");
-    until("the offer", || {
-        v.wheel(side.x, side.y, 1);
-        v.find("lend").is_some()
-    });
-    v.press("lend");
-    v.wait_for("lines-360");
-    v.press("lines-360");
+    v.wait_for("quality-360");
+    v.picture("05-video-quality");
+    v.press("quality-360");
+    v.wait_for("modal-ok");
     v.picture("05-video-question");
     assert_eq!(held(), 0);
     v.press("modal-ok");
-    v.wait_for("lend-stop");
+    until("the words", || {
+        v.find("quality-words").is_some_and(|c| {
+            c.label
+                .starts_with("Converted live by the server, 640 by 360")
+        })
+    });
     until("the place in what the server sends", || {
         v.find("video-at")
             .is_some_and(|c| c.label.starts_with("2:"))
@@ -270,9 +272,16 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     until("its picture", || v.has_color(x, y, 80, 80));
     v.picture("05-video-lent");
     assert_eq!(held(), 1);
-    v.press("lend-stop");
-    v.wait_gone("video-pause");
+    v.press("quality-original");
     until("an empty converter", || held() == 0);
+    until("the original at that place", || {
+        v.find("quality-words")
+            .is_some_and(|c| c.label.starts_with("Original, "))
+            && v.find("video-at")
+                .is_some_and(|c| c.label.starts_with("2:"))
+    });
+    v.press("stop");
+    v.wait_gone("video-pause");
     ok(&["trash", "/film.mp4"]);
     v.wait_gone("video-pause");
 

@@ -269,16 +269,17 @@ cannot read them.
   of a camera (`.mts`), an old `.avi`, `.wmv` or `.flv`, and Dolby or DTS sound. That is work for the computer in
   front of you: when it is too slow for a very large video, the page says so, and a copy that another computer
   makes plays without that.
-- **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
-  360. The app plays the first; choose the copy for a slow connection below the video, or run
-  `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.
-- **Let the server convert one video.** Where the operator switched it on, the player offers "Let the server
-  convert it…" for a video without a copy for a slow connection. You choose up to 720 or 360 lines and it plays
-  within seconds, from where you are; in the desktop app this is for Linux. For that the server gets the key of
-  this one video. It keeps the key only in memory and forgets it when you press "Stop converting", close the
-  video, lock, or leave it for 3 minutes, and it asks again each time. Meanwhile whoever controls the server can
-  read the video, and could copy its key, which goes on opening this version of the file. When that is not all
-  right for a video, use the copies above: they are made at home, and the server reads nothing.
+- **Watch on a slow connection.** Below a video you choose its quality: Original, 720p or 360p. The pressed-in one
+  is what plays, and the line beside it says where it comes from. A computer of yours with FFmpeg makes both
+  smaller copies by itself; the original stays as it is, and the copies count in the space of your vault. A quality
+  that is gray cannot be had yet. The command line has `drive play <file> --low`.
+- **Let the server convert one video.** Where the operator switched it on, 720p and 360p also work before such a
+  copy exists; in the desktop app this is for Linux. The app asks first, and the server then converts the video
+  live while you watch and saves nothing. For that it gets the key of this one video. It keeps the key only in
+  memory and forgets it when you press Stop, choose Original, lock, or leave the video for 3 minutes, and the next
+  time the app asks again. Meanwhile whoever controls the server can read the video, and could copy its key, which
+  goes on opening this version of the file. When that is not all right for a video, wait for the copies above:
+  they are made at home, and the server reads nothing.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 

@@ -362,7 +362,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.view(text(req, "view")?, &req["params"])
             }
             "refresh" => daemon.refresh(),
-            "convertible" => daemon.convertible(),
+            "convertible" => daemon.convertible(req["path"].as_str()),
             "play" if !req["server"].is_null() => daemon.play_converted(
                 text(req, "path")?,
                 req["server"]

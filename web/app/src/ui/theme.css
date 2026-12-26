@@ -129,6 +129,12 @@ button { cursor: default; }
 .seg button:first-child { border: 0; box-shadow: none; }
 .seg button:hover { background: rgb(255 255 255 / .22); }
 .seg [aria-pressed="true"], .seg [aria-pressed="true"]:hover { background: var(--sunk); color: #fff; border-color: #3a3a3a; box-shadow: var(--sunk-in); }
+.seg.words button { width: auto; padding: 0 calc(12 * var(--u)); font-size: var(--small); }
+.seg button:disabled { color: rgb(0 0 0 / .42); }
+.seg button:disabled:hover { background: none; }
+.quality { display: flex; align-items: center; justify-content: center; gap: var(--s); }
+@media (max-width: 700px) { .quality { flex-wrap: wrap; } }
+.quality p { flex: 0 1 auto; min-width: 0; text-align: left !important; }
 .seg [aria-pressed="true"] + button { border-color: #3a3a3a; }
 .seg :focus-visible { outline-offset: -3px; }
 select.btn { appearance: auto; }

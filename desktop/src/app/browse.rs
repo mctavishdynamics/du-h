@@ -22,6 +22,8 @@ pub(super) enum Act {
     Transfer,
     Reveal,
     Download,
+    /// Another program of this computer plays the video.
+    PlayOutside,
     Versions,
     Rename,
     Move,
@@ -174,6 +176,9 @@ impl Drive {
             items.push((Act::Download, SharedString::from("Download")));
         }
         if matches!(&picked[..], [e] if !is_folder(e)) {
+            if self.online && picked[0]["media"] == "video-poster" {
+                items.push((Act::PlayOutside, SharedString::from("Play in another program")));
+            }
             items.push((Act::Versions, SharedString::from("Version history")));
             if self.online {
                 items.push((Act::Verify, SharedString::from("Verify now")));
@@ -242,6 +247,7 @@ impl Drive {
             Act::CopyName | Act::CopyPath => "copy",
             Act::Reveal => "folder-line",
             Act::Download => "download",
+            Act::PlayOutside => "play",
             Act::Versions => "recent",
             Act::Rename => "pen",
             Act::Move | Act::ToVault => "move",
@@ -300,7 +306,7 @@ impl Drive {
             Act::CopyPath => self.copy_paths(cx),
             Act::Place => if let Some(e) = one { self.show_routing(&e, cx) },
             Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },
-            Act::Preview | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
+            Act::Preview | Act::PlayOutside | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
                 let Some(e) = one else { return };
                 match act {
                     Act::Open => self.open(&e, window, cx),
@@ -314,6 +320,10 @@ impl Drive {
                         self.open_folder(text(&e, "parent"), window, cx);
                         self.list.show(text(&e, "id"));
                     },
+                    Act::PlayOutside => {
+                        let path = self.list.path_of(&e);
+                        self.play_elsewhere(&path, cx);
+                    }
                     Act::Versions => self.show_versions(&e, cx),
                     _ => self.rename(&e, window, cx),
                 }

@@ -152,7 +152,9 @@ export async function playable(core: Core, item: string, version: string, wanted
   if (!(await register())) return null;
   const ask = (copy: Copy) => core.copyPlan(item, version, copy).catch(() => ({ state: "pending" }));
   const [usual, low] = await Promise.all([ask("proxy"), ask("proxy-low")]);
-  const has = { copy: usual.state === "ready", low: low.state === "ready", original: true, /** No smaller form is worth its making. */ small: low.state === "original" };
+  const has = { copy: usual.state === "ready", low: low.state === "ready", original: true,
+    /** The original is as small as the copy would be. */
+    fine: usual.state === "original", small: low.state === "original" };
   // A video that needs no copy, not even for a slow connection, plays itself.
   const playing: Wanted = wanted === "low" && has.low ? "low"
     : wanted !== "original" && has.copy && !(wanted === "low" && low.state === "original") ? "copy" : "original";

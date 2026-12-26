@@ -7,7 +7,7 @@ How a person lets the server convert one video while they watch it on a slow con
 ## Permission
 
 - It is off on every server until its operator switches it on. A deployment without a converter behaves as if this did not exist, and the clients offer nothing.
-- The player offers it for one version of one video. The person agrees in words that say that the server can read this video meanwhile. No setting, no device and no server agrees for them, and the next video asks again.
+- The player asks when the person chooses a quality that has no stored copy, for one version of one video. The person agrees in words that say that the server can read this video meanwhile. No setting, no device and no server agrees for them, and the next video asks again.
 - The grant holds the version key of that version, as [KeyRoles](../keys/KeyRoles.md#key-roles) names it, the digest of the manifest of that version, and a fresh public key for the answers. It never holds a scope access key, a catalog key, a signing key or a name of a folder.
 - A device that may read the version under [CapabilityMatrix](../trust/CapabilityMatrix.md#capability-matrix) can give it. The service checks this before it passes the grant on.
 
@@ -21,9 +21,10 @@ How a person lets the server convert one video while they watch it on a slow con
 
 ## Playing
 
-- The person chooses a height of 720 or 360 lines, and no more than the source has. The bitrates are those of the streaming copies.
+- The quality is a height of 720 or 360 lines, and no more than the source has. A change between the two needs no second permission while the server converts this version. After the original was chosen, the client asks again. The bitrates are those of the streaming copies.
 - The client asks for one piece after the other from a place on. A jump starts the conversion anew at that place. The converter works only a few pieces ahead and then waits.
-- The player shows all the time that the server converts, with a way to stop it.
+- The client keeps up to about half a minute ready ahead, so that a slow answer does not interrupt the sound. When nothing is ready any more, a desktop collects a few pieces before it goes on.
+- The player shows all the time that the server converts and can read the video. It ends when the person stops or chooses the original.
 
 ## End
 

@@ -2165,11 +2165,14 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
             "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
             "sheet": {"stepMs": 20_000, "columns": 2, "pictures": 4, "durationMs": 80_000}})),
         ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
+        ("convertible", _) => Ok(json!({"convertible": true, "copies": {"720": "none", "360": "ready"}})),
         ("play", _) => Ok(json!({"playing": "copy", "copy": "ready", "width": 1, "height": 1, "size": 1, "url": "http://127.0.0.1:1/t"})),
         _ => vault(r),
     });
     let (drive, cx) = fake.open(cx);
     until("the files", &drive, cx, |d| d.list.rows.len() == 3);
+    // As on a system where only another program plays.
+    drive.update(cx, |d, _| d.program = "/nowhere/drive".into());
     press("row-0", cx);
     until("the sheet", &drive, cx, |d| !d.sheets.is_empty());
     let at = spot("place-3", cx).at.center();
@@ -2177,10 +2180,15 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
     assert_eq!(spot("moment", cx).label, "1:00");
     press("place-3", cx);
     until("the player", &drive, cx, |_| !asks(&fake, "play").is_empty());
-    until("the address", &drive, cx, |d| says(d, "Playing the streaming copy, 1 by 1, 1 B."));
+    until("the address", &drive, cx, |d| says(d, "Smaller copy, 1 by 1, 1 B."));
     assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t#t=60"));
-    press("play-low", cx);
+    // Another program cannot play what the server sends, so what has no copy
+    // does nothing here.
+    until("the copies", &drive, cx, |d| d.player.has_copies());
+    assert!(!spot("quality-720", cx).on && spot("quality-360", cx).on);
+    press("quality-360", cx);
     until("the low copy", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["low"] == true));
+    assert_eq!(asks(&fake, "play").len(), 2);
     // A video without a sheet has no track.
     press("row-1", cx);
     until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));
@@ -2199,7 +2207,7 @@ fn the_server_converts_only_after_the_question(cx: &mut TestAppContext) {
             Ok(all)
         }
         ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
-        ("convertible", _) => Ok(json!({"convertible": true})),
+        ("convertible", _) => Ok(json!({"convertible": true, "copies": {"720": "none", "360": "none"}})),
         ("play", _) if r["server"].is_u64() => Ok(json!({"playing": "server", "url": "http://127.0.0.1:1/t", "width": 640, "height": 360, "seconds": 60, "rate": 25, "sound": false})),
         ("stop-playing", _) => Ok(json!({"stopped": true})),
         _ => vault(r),
@@ -2212,14 +2220,11 @@ fn the_server_converts_only_after_the_question(cx: &mut TestAppContext) {
         return;
     }
     press("row-0", cx);
-    until("the offer", &drive, cx, |_| !asks(&fake, "convertible").is_empty());
-    until("the key", &drive, cx, |d| d.list.picked().len() == 1);
-    press("lend", cx);
-    press("lines-360", cx);
+    until("the file", &drive, cx, |d| d.list.picked().len() == 1);
+    drive.update(cx, |d, cx| d.ask_lend("/v.mp4", 360, cx));
     press("modal-cancel", cx);
     assert!(asks(&fake, "play").is_empty());
-    press("lend", cx);
-    press("lines-360", cx);
+    drive.update(cx, |d, cx| d.ask_lend("/v.mp4", 360, cx));
     press("modal-ok", cx);
     until("the converter", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["server"] == 360));
     // Another video ends it, and only it.

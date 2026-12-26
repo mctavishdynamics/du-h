@@ -1,7 +1,7 @@
 // The upper half for a file: its preview or player, the details with evidence
 // and actions, and the version history.
 
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import type { Entry } from "../core/types";
 import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
@@ -92,22 +92,29 @@ function Scrub(p: { entry: Entry; onSeek: (seconds: number) => void }) {
   );
 }
 
-const FORMS: Record<streams.Wanted, string> = { copy: "streaming copy", low: "copy for a slow connection", original: "original" };
+/** The qualities to choose from, with the copy that holds each. */
+const QUALITIES = [[0, "Original", "original"], [720, "720p", "copy"], [360, "360p", "low"]] as const;
+const LINES: Record<streams.Wanted, 0 | Lines> = { original: 0, copy: 720, low: 360 };
+const NO_COPY = "There is no smaller copy yet. A computer of this vault with FFmpeg makes it.";
 /** The browser says that the person saves data, or that the line is slow. */
 const slow = () => {
   const c = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   return !!c?.saveData || /2g/.test(c?.effectiveType ?? "");
 };
 
+type Has = Record<streams.Wanted | "small" | "fine", boolean>;
+
 function Player(p: { entry: Entry }) {
   let video: HTMLVideoElement | undefined;
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
   const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
-  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted | "small", boolean>; plan: streams.Plan }>();
+  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Has; plan: streams.Plan }>();
   /** The person agreed that the server converts this version, from a place on. */
   const [lent, setLent] = createSignal<{ version: string; lines: Lines; from: number }>();
-  const [asks, setAsks] = createSignal(false);
+  /** The quality that the question is about. */
+  const [asks, setAsks] = createSignal<Lines>();
+  const [has, setHas] = createSignal<Has>();
   /** What the server sends, while it does. */
   const [served, setServed] = createSignal<{ width: number; height: number }>();
   /** Why the server stopped, beside the player that goes on without it. */
@@ -148,6 +155,41 @@ function Player(p: { entry: Entry }) {
     else bytes = undefined;
   };
   const version = createMemo(() => p.entry.version);
+  /** Another quality goes on at this place, once its player is there. */
+  let next = 0;
+  let goOn = 0;
+  createEffect(on(version, () => ((next = goOn = 0), setHas()), { defer: true }));
+  /** A browser can miss a place that it is sent to before it knows the file,
+   *  so this looks again until it is there. */
+  const resume = () => {
+    if (!goOn || !video || video.seeking) return;
+    const to = Math.min(goOn, (video.duration || Infinity) - 0.5);
+    if (Math.abs(video.currentTime - to) < 2) goOn = 0;
+    else video.currentTime = to;
+  };
+  const shown = () => lent()?.lines ?? (playing() && LINES[playing()!.playing]);
+  /** What plays, from where, and who can read it. */
+  const words = createMemo(() => {
+    const [to, got, now] = [lent(), served(), playing()];
+    if (to) return got ? `Converted live by the server, ${got.width} by ${got.height}. It can read this video until you stop or choose Original.` : "";
+    const why = ended() && `${ended()} `;
+    if (!now || error()) return why;
+    const { plan } = now;
+    return why + (now.playing === "original" ? "Original, " : `Smaller copy, ${plan.width} by ${plan.height}, `)
+      + `${size(plan.size)}. Every part is verified before the player gets it. ${repacked() ?? ""}`;
+  });
+  /** Where the player is. What is over begins anew. */
+  const place = () => (video && !video.ended && video.currentTime < video.duration - 1 ? video.currentTime : 0);
+  const choose = (lines: 0 | Lines) => {
+    const [, , form] = QUALITIES.find((q) => q[0] === lines)!;
+    const from = goOn || place();
+    if (!has()?.[form]) {
+      if (!lent()) return setAsks(lines as Lines);
+      return setLent({ version: version()!, lines: lines as Lines, from });
+    }
+    next = from;
+    batch(() => (setEnded(""), setLent(), setWanted(form)));
+  };
   /** The server converts it. A video that was left meanwhile is taken back. */
   const serve = async (to: NonNullable<ReturnType<typeof lent>>) => {
     const failed = (why: string) => lent() === to && (setEnded(why), setLent());
@@ -168,6 +210,7 @@ function Player(p: { entry: Entry }) {
     on(
       [version, wanted, lent],
       async ([version, whole, to]) => {
+        goOn = 0;
         setServed();
         setSrc("");
         release();
@@ -182,7 +225,10 @@ function Player(p: { entry: Entry }) {
         if (!s) return setError("This browser cannot play from the vault. Download the file to play it.");
         release = s.release;
         if (s.playing === "original") bytes = s.bytes;
+        setHas(s.has);
         setPlaying(s);
+        goOn = next;
+        next = 0;
         setSrc(s.url);
       },
     ),
@@ -199,46 +245,37 @@ function Player(p: { entry: Entry }) {
           preload="metadata"
           aria-label={p.entry.name}
           onError={() => void refused()}
-          onTimeUpdate={listen}
+          onTimeUpdate={() => (listen(), resume())}
+          onCanPlay={resume}
+          onLoadedMetadata={() => goOn && (resume(), void video?.play().catch(() => {}))}
         />
       </Show>
     </Show>
     <Show when={p.entry.media === "video-poster" && src() && !error()}>
       <Scrub entry={p.entry} onSeek={(t) => video && (video.currentTime = t)} />
     </Show>
-    <Show when={served()}>
-      {(s) => (
-        <p class="small dim" role="status">
-          The server converts this video for you, {s().width} by {s().height}, and can read it meanwhile.{" "}
-          <button class="btn" onClick={() => setLent()}>Stop converting</button>
-        </p>
-      )}
-    </Show>
-    <Show when={ended() && !lent()}><p class="small" role="status">{ended()}</p></Show>
     <Show when={asks()}>
-      <Lend onClose={() => setAsks(false)} onYes={(lines) => (setAsks(false), setEnded(""), setLent({ version: version()!, lines, from: video?.currentTime ?? 0 }))} />
+      {(lines) => <Lend lines={lines()} onClose={() => setAsks()} onYes={() => {
+        const to = { version: version()!, lines: lines(), from: place() };
+        batch(() => (setAsks(), setEnded(""), setLent(to)));
+      }} />}
     </Show>
-    <Show when={able() && !lent() && !playing()?.has.low && !playing()?.has.small && (playing() || error())}>
-      <p class="small"><button class="btn" onClick={() => setAsks(true)}>Let the server convert it…</button></p>
-    </Show>
-    <Show when={playing()}>
-      {(s) => (
-        <p class="small dim">
-          <Show when={!error()}>
-            {s().playing === "original"
-              ? `Playing the original, ${size(s().plan.size)}. `
-              : `Playing the ${FORMS[s().playing]}, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `}
-            Every part is verified before the player gets it.{" "}
-            {repacked()}
-          </Show>
-          <Show when={error() && !s().has.copy && !s().has.low}>If a computer of this vault makes a streaming copy, it plays here.</Show>
-          <Show when={s().has.copy || s().has.low}>
-            <For each={(["copy", "low", "original"] as const).filter((w) => w !== s().playing && s().has[w])}>
-              {(w) => <button class="btn" onClick={() => (setPlaying(), setWanted(w))}>Play the {FORMS[w]}</button>}
+    <Show when={p.entry.media === "video-poster" ? has() : playing()}>
+      <div class="quality">
+        <Show when={p.entry.media === "video-poster" && !(has()?.fine && has()?.small && shown() === 0)}>
+          <div class="seg words" role="group" aria-label="Quality">
+            <For each={QUALITIES.filter(([lines]) => shown() === lines || !(lines === 720 ? has()?.fine : lines === 360 && has()?.small))}>
+              {([lines, name, form]) => {
+                const may = () => shown() === lines || !!has()?.[form] || !!able();
+                return <button type="button" aria-pressed={shown() === lines} disabled={!may()} title={may() ? undefined : NO_COPY} onClick={() => shown() !== lines && choose(lines)}>{name}</button>;
+              }}
             </For>
-          </Show>
+          </div>
+        </Show>
+        <p class="small dim" role="status">
+          {words()}
         </p>
-      )}
+      </div>
     </Show>
     </>
   );

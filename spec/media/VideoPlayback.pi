@@ -112,15 +112,24 @@ export anchor VideoPlayback:
         - The page says what it does: that it repacks, that it converts the
             pictures or only the sound, and that a sound cannot play. When the
             computer converts more slowly than the video plays, the page says so
-            and names the streaming copy.
+            and names the smaller copy.
         - The loopback address of a desktop serves only programs of the same
             user of the computer, since others can read the address in the
             arguments of the player. It closes after 30 minutes without a
             request, and a connection ends after 10 minutes in which the player
             takes nothing.
-        - The player shows the current quality and whether the source or a proxy
-            is playing, and the person can choose the original or the copy for a
-            slow connection. A browser that says that its person saves data, or
+        - Below a video is one choice of quality in every client: the original,
+            {MediaDefaults.proxyHeightCeiling} lines and
+            {MediaDefaults.lowProxyHeightCeiling} lines. The one that plays is
+            marked, and one line beside it says what plays, from where, and
+            whether the server can read it. The person chooses only the quality,
+            and the client finds the way to it: a stored copy plays when there
+            is one, and otherwise the client asks whether the server may convert
+            the video under @{ServerConversion}.
+        - A quality that cannot be had now is shown and cannot be chosen, with
+            the reason. One that would be no smaller than the original is left
+            out. A change of the quality goes on at the same place.
+        - A browser that says that its person saves data, or
             that its line is slow, starts with the small copy. Where the copy
             that is asked for does not exist yet, the next larger form plays.
     desktopPlayer:
@@ -133,8 +142,7 @@ export anchor VideoPlayback:
             which passes them to that one address. It hands out raw pictures and
             sound, and the window draws and plays them.
         - The person can pause, go to any place, change the volume, mute, and
-            change between the streaming copy, the original and the copy for a
-            slow connection. A change of the form goes on at the same place.
+            choose the quality.
         - The time of the pictures leads and the sound follows it. When the
             connection is too slow, both wait, and the player says that it
             loads. Without a device for sound the pictures play alone, and the

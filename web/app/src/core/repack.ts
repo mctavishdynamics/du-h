@@ -342,7 +342,7 @@ const words = (t: Tape) =>
     : t.sound === "made" ? (t.strange ? "This browser does not know its container, so this page repacks it and converts its sound. " : "This browser cannot decode its sound, so this page converts it. ")
       : "This browser does not know its container, so this page repacks it. ")
   + (t.sound === "lost" ? "Its sound cannot play here. " : "");
-const SLOW = "This computer converts it more slowly than it plays, so it stops now and then. A streaming copy, made by a computer of this vault, plays without that. ";
+const SLOW = "This computer converts it more slowly than it plays, so it stops now and then. A smaller copy, made by a computer of this vault, plays without that. ";
 
 /** Plays a file in a media element that refused it, or that played it
  *  without its sound. Throws when nothing can be done for it. */
@@ -406,7 +406,11 @@ export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void },
       if (media.readyState === "open") buffer.abort();
       await done(() => buffer.remove(0, Infinity));
       if (gone()) return;
-      if (tape.fresh) buffer.timestampOffset = at;
+      if (tape.fresh) {
+        // At the very end there would be nothing to show.
+        at = Math.max(0, Math.min(at, tape.seconds - 2));
+        buffer.timestampOffset = at;
+      }
       for await (const piece of tape.run(at)) {
         while (!gone() && (ready() ?? 0) - video.currentTime > AHEAD) await sleep();
         for (;;) {

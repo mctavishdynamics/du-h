@@ -30,9 +30,11 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - Original playback uses [SparseReads](../archive/SparseReads.md#sparse-reads).
 - When a browser refuses an original, or plays it without its sound, the page takes it apart itself: it reads the same verified ranges and puts the tracks into fragmented MP4 in memory, which plays through Media Source Extensions. A track that the browser can decode stays unchanged. FFmpeg, compiled to WebAssembly, opens containers that the page does not know otherwise and decodes any other track, and the encoder of the browser makes it into a form that the browser plays, with pictures no wider than 1280 pixels. So most files play without a stored copy and without another device.
 - The page keeps at most about half a minute ready ahead, starts anew at the key picture before a place that is not ready, and keeps nothing of what it made. FFmpeg loads only when a file needs it. The service sees only requests for encrypted ranges, as for every original.
-- The page says what it does: that it repacks, that it converts the pictures or only the sound, and that a sound cannot play. When the computer converts more slowly than the video plays, the page says so and names the streaming copy.
+- The page says what it does: that it repacks, that it converts the pictures or only the sound, and that a sound cannot play. When the computer converts more slowly than the video plays, the page says so and names the smaller copy.
 - The loopback address of a desktop serves only programs of the same user of the computer, since others can read the address in the arguments of the player. It closes after 30 minutes without a request, and a connection ends after 10 minutes in which the player takes nothing.
-- The player shows the current quality and whether the source or a proxy is playing, and the person can choose the original or the copy for a slow connection. A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
+- Below a video is one choice of quality in every client: the original, 720 lines and 360 lines. The one that plays is marked, and one line beside it says what plays, from where, and whether the server can read it. The person chooses only the quality, and the client finds the way to it: a stored copy plays when there is one, and otherwise the client asks whether the server may convert the video under [ServerConversion](./ServerConversion.md#server-conversion).
+- A quality that cannot be had now is shown and cannot be chosen, with the reason. One that would be no smaller than the original is left out. A change of the quality goes on at the same place.
+- A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
 
 ## Desktop Player
 
@@ -40,7 +42,7 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - FFmpeg decodes in the sandbox of [DecoderIsolation](./DecoderIsolation.md#decoder-isolation). It has no
 - network: a bridge in the sandbox passes its requests to the window,
 - which passes them to that one address. It hands out raw pictures and sound, and the window draws and plays them.
-- The person can pause, go to any place, change the volume, mute, and change between the streaming copy, the original and the copy for a slow connection. A change of the form goes on at the same place.
+- The person can pause, go to any place, change the volume, mute, and choose the quality.
 - The time of the pictures leads and the sound follows it. When the connection is too slow, both wait, and the player says that it loads. Without a device for sound the pictures play alone, and the player says so.
 - Pictures are decoded no larger than 1920 by 1080 pixels, and only a few are held ahead.
 - It stops when another item is selected, another page opens, the window closes or the device locks.

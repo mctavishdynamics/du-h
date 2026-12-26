@@ -13,12 +13,13 @@ execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i"
   "-f", "lavfi", "-i", "sine=duration=70", "-t", "70", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "34", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "aac", join(files, "film.mp4")]);
 execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-ss", "35", "-i", join(files, "film.mp4"), "-t", "20", "-c:v", "mpeg4", "-c:a", "ac3", join(files, "old.avi")]);
 
-const OFFER = "Let the server convert it…";
-const SAYS = "The server converts this video for you";
+const SAYS = "Converted live by the server";
+/** The keys of the qualities: which is pressed in, and which can be. */
+const keys = (p) => p.$$eval(".quality button", (all) => all.map((b) => `${b.textContent}${b.disabled ? " off" : ""}${b.ariaPressed === "true" ? " on" : ""}`).join(", "));
+const shows = (p, what) => until(what, async () => (await keys(p)) === what);
 const lend = async (p, lines) => {
-  await press(p, OFFER);
+  await press(p, `${lines}p`);
   await see(p, "could copy its key");
-  if (lines) await p.click(`::-p-xpath(//label[contains(., "${lines} lines")])`);
 };
 const seen = async (p, places, wide, long) => {
   for (const [t, red] of places) {
@@ -33,25 +34,25 @@ await steps("lent", {}, async (p) => {
   await row(p, "old.avi");
   await pick(p, "film.mp4");
   await press(p, "Play");
-  await see(p, "Playing the original");
+  await see(p, "Original, ");
   await new Promise((r) => setTimeout(r, 1000));
-  await gone(p, OFFER);
+  await shows(p, "Original on, 720p off, 360p off");
   await press(p, "Stop");
   step("a server without a converter offers nothing");
 
   await help("start");
   await press(p, "Play");
-  await see(p, OFFER);
+  await shows(p, "Original on, 720p, 360p");
   await at(p, 50);
   await lend(p, 360);
   await shot(p, "lent-question");
   await press(p, "Cancel");
-  await see(p, "Playing the original");
+  await see(p, "Original, ");
   await help("idle");
   step("the question alone gives nothing");
 
   await lend(p, 360);
-  await press(p, "Let it convert");
+  await press(p, "Play in 360p");
   await see(p, `${SAYS}, 640 by 360`);
   await until("the place where the original was", () => p.$eval(".panel video", (v) => v.readyState > 1 && v.currentTime >= 50 && v.currentTime < 60));
   await shot(p, "lent");
@@ -65,8 +66,16 @@ await steps("lent", {}, async (p) => {
   if (ended < 69) throw new Error(`it ended at ${ended}`);
   step("the server sent it smaller, from the same place, at five places and to the end");
 
-  await press(p, "Stop converting");
-  await see(p, "Playing the original");
+  // The same permission covers the other size of this video.
+  await press(p, "720p");
+  await see(p, `${SAYS}, 1280 by 720`);
+  await shows(p, "Original, 720p on, 360p");
+  await until("the beginning of what was over", () => p.$eval(".panel video", (v) => v.videoWidth === 1280 && v.currentTime < 20));
+  await seen(p, [[69.5, true]], 1280, 70);
+  await at(p, 45);
+  await press(p, "Original");
+  await see(p, "Original, ");
+  await until("the original at that place", () => p.$eval(".panel video", (v) => v.videoWidth === 1920 && v.currentTime >= 44 && v.currentTime < 60));
   await gone(p, SAYS);
   await help("idle");
   step("stopped, the server holds nothing and the original plays");
@@ -75,27 +84,27 @@ await steps("lent", {}, async (p) => {
   await press(p, "Stop");
   await pick(p, "old.avi");
   await press(p, "Play");
-  await lend(p);
-  await press(p, "Let it convert");
+  await lend(p, 720);
+  await press(p, "Play in 720p");
   await see(p, `${SAYS}, 1280 by 720`);
   await seen(p, [[12, true], [2, false]], 1280, 20);
   await press(p, "Stop");
   await help("idle");
   await press(p, "Play");
-  await see(p, OFFER);
+  await shows(p, "Original on, 720p, 360p");
   await gone(p, SAYS);
   step("the next look at a video asks again");
 
-  await lend(p);
-  await press(p, "Let it convert");
+  await lend(p, 720);
+  await press(p, "Play in 720p");
   await see(p, SAYS);
   await help("start");
   await see(p, "The server no longer sends this video");
-  await see(p, OFFER);
+  await shows(p, "Original on, 720p, 360p");
   step("a converter that started anew forgot the video, and the page says so");
 
-  await lend(p);
-  await press(p, "Let it convert");
+  await lend(p, 720);
+  await press(p, "Play in 720p");
   await see(p, SAYS);
   await press(p, "Lock");
   await see(p, "Unlock");

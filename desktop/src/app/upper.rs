@@ -452,11 +452,13 @@ impl Drive {
         let plays = video && self.plays(e);
         let track = if video && !plays { self.track(t, e, cx) } else { None };
         let moment = if video && !plays { self.moment(e) } else { None };
-        let left = if plays { play::CONTROLS } else if track.is_some() { 34. } else { 0. };
+        let row = if video && (plays || !self.plays_inside()) { play::QUALITY } else { 0. };
+        let left = row + if plays { play::CONTROLS } else if track.is_some() { 34. } else { 0. };
         let inner = size(room.width - 2. * ROOM, room.height - 2. * ROOM - left);
         let open = e.clone();
         let screen = if plays { self.screen(e, inner, cx) } else { None };
         let bar = if plays { self.controls(t, e, cx) } else { None };
+        let quality = if video { self.quality(t, e, cx) } else { None };
         let body: El = match (screen.or(moment), picture) {
             (Some(m), _) => m,
             (_, Some(p)) => {
@@ -494,6 +496,7 @@ impl Drive {
                 .child(div().min_w_full().min_h_full().map(|d| if enlarged { d.w_auto() } else { d.size_full() }).p(em(ROOM)).flex().items_center().justify_center().child(body)))
             .when_some(track, |d, track| d.child(div().flex_none().px(em(ROOM)).pb(em(16.)).child(track)))
             .children(bar)
+            .children(quality)
             .child(shade())
             .into_any_element()
     }
@@ -503,7 +506,15 @@ impl Drive {
         let all = self.files_here();
         let at = all.iter().position(|i| text(&self.list.rows[*i], "id") == text(e, "id"));
         let mut out = Vec::new();
-        if self.has_picture(e) && !self.plays(e) {
+        if e["media"] == "video-poster" && self.view != View::Trash {
+            let path = self.list.path_of(e);
+            out.push(if self.plays(e) {
+                button(t, "stop", "Stop", Kind::Plain, true, cx.listener(|this, _, _, cx| this.stop_playing(cx)))
+            } else {
+                ui::unless(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| this.play_from(&path, play::Form::Copy, 0., cx))), self.online, AWAY)
+            }.w(em(76.)).px(em(0.)).into_any_element());
+        }
+        if self.has_picture(e) && !self.plays(e) && (self.full || self.width >= 640.) {
             out.push(button(t, "enlarge", if self.enlarged { "Fit" } else { "Enlarge" }, Kind::Plain, true, cx.listener(|this, _, _, cx| {
                 this.enlarged = !this.enlarged;
                 cx.notify();
@@ -540,7 +551,7 @@ impl Drive {
         let (wide, high) = (self.width, self.height);
         let stage = self.stage(t, &e, size(wide, high - parts::BAR), window, cx);
         let buttons = self.stage_buttons(t, &e, true, cx);
-        let title = columns::shorten(text(&e, "name"), wide - if narrow { 380. } else { 480. }, |s| self.wide(s, true, window));
+        let title = columns::shorten(text(&e, "name"), wide - if narrow { 464. } else { 564. }, |s| self.wide(s, true, window));
         Some(div().id("viewer").role(Role::Dialog).aria_label(format!("Preview of {}", text(&e, "name"))).occlude().absolute().inset_0().flex().flex_col().bg(t.stage)
             .track_focus(&self.full_focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -696,45 +707,6 @@ impl Drive {
             top.push(div().px(em(12.)).pb(em(12.)).child(trouble(t.pending, files::CONFLICT)).into_any_element());
         }
         self.other_shows(e);
-        if e["media"] == "video-poster" {
-            let on = self.online;
-            let now = self.player.now.as_ref().filter(|_| self.plays(e)).map(|n| n.form);
-            let play = |id: &'static str, words: &'static str, form: play::Form, cx: &mut Context<Self>| {
-                let path = path.clone();
-                let may = on && now.is_none_or(|n| n != form);
-                // Another form goes on where this one is.
-                ui::unless(button(t, id, words, Kind::Plain, may, cx.listener(move |this, _, _, cx| {
-                    let at = this.place_of(&path);
-                    this.play_from(&path, form, at, cx);
-                })), on, AWAY).w_full().px(em(4.)).into_any_element()
-            };
-            let (elsewhere, form) = (path.clone(), now.unwrap_or(play::Form::Copy));
-            let able = self.converter_for(e, cx);
-            let lent = matches!(now, Some(play::Form::Server(_)));
-            // Another program cannot jump in what the server sends.
-            let form = if lent { play::Form::Copy } else { form };
-            let lend = path.clone();
-            let server = if able && !lent {
-                Some(ui::unless(button(t, "lend", "Let the server convert it…", Kind::Plain, on, cx.listener(move |this, _, _, cx| this.ask_lend(&lend, cx))), on, AWAY))
-            } else { None };
-            top.push(section_head(t, "Play", None));
-            if lent {
-                let words = "The server converts this video for you and can read it meanwhile.";
-                top.push(map::spot(div().id("lent"), "lent", words).role(Role::Status).aria_label(words).px(em(12.)).pt(em(11.)).child(words).into_any_element());
-            }
-            let mut plays = vec![
-                (false, play("play", "Play", play::Form::Copy, cx)), (false, play("play-original", "Play original", play::Form::Original, cx)), (true, play("play-low", "Play for a slow connection", play::Form::Low, cx)),
-                (true, ui::unless(button(t, "play-outside", "Play in another program", Kind::Plain, on, cx.listener(move |this, _, _, cx| {
-                    let at = this.place_of(&elsewhere);
-                    this.play_outside(&elsewhere, form, at as u64, cx);
-                })), on, AWAY).w_full().into_any_element()),
-            ];
-            if let Some(b) = server {
-                plays.insert(2, (true, b.w_full().into_any_element()));
-            }
-            let plays = pairs(plays);
-            top.push(div().p(em(12.)).pt(em(11.)).flex().flex_col().gap(em(8.)).children(plays).into_any_element());
-        }
         let folder = path.strip_suffix(text(e, "name")).unwrap_or("/").trim_matches('/').to_string();
         top.push(section_head(t, "Properties", None));
         top.push(properties(t, vec![
@@ -838,13 +810,12 @@ impl Drive {
         let line = if self.transfer_line(t, cx).is_some() { 28. } else { 0. };
         let high = (self.height - self.bars.get() - BAR - FOOT - line).max(120.);
         if let Some(e) = self.large() {
-            let title = columns::shorten(text(&e, "name"), self.width - 300., |s| self.wide(s, true, window));
+            let title = columns::shorten(text(&e, "name"), self.width - 384., |s| self.wide(s, true, window));
             let part = (high * 0.45).clamp(130., 420.);
             let stage = self.stage(t, &e, size(self.width, part), window, cx);
             let buttons = self.stage_buttons(t, &e, true, cx);
             let side = self.details(t, 0., cx);
             let name = if self.names(Some(text(&e, "id"))) { self.name_field(t, cx) } else { div().flex_1().min_w(em(0.)).truncate().font_weight(FontWeight::SEMIBOLD).child(title).into_any_element() };
-            let buttons = buttons.into_iter().skip(usize::from(self.width < 640. && self.has_picture(&e)));
             return div().flex_1().min_h(em(0.)).flex().flex_col()
                 .child(bar(t).child(icon_button(t, "close-panel", "left", "Back to the folder", cx.listener(|this, _, _, cx| {
                     this.list.selected.clear();

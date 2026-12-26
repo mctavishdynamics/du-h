@@ -15,6 +15,9 @@ use crate::sound::{Speaker, Volume};
 /// The height of the bar below the pictures.
 pub(super) const CONTROLS: f32 = 44.;
 
+/// The height of the row that says and changes the quality.
+pub(super) const QUALITY: f32 = 40.;
+
 /// After this long the daemon may have closed the address.
 const RESTED: Duration = Duration::from_secs(60);
 
@@ -30,6 +33,9 @@ pub(super) enum Form {
     /// this one video.
     Server(u64),
 }
+
+/// Why a quality cannot be chosen.
+const NO_COPY: &str = "There is no smaller copy yet. A computer of this vault with FFmpeg makes it.";
 
 /// What the window says when a video that the server converts ends early.
 const LOST: &str = "The server no longer sends this video. It forgets a video after a pause of a few minutes.";
@@ -50,6 +56,8 @@ pub(super) struct Playing {
     /// Where the daemon serves it.
     url: String,
     pub(super) form: Form,
+    /// What the daemon said about what plays.
+    facts: Value,
     clock: Arc<Clock>,
     reel: Option<Arc<Reel>>,
     take: Option<Take>,
@@ -75,14 +83,23 @@ pub(super) struct Player {
     held: Option<Knob>,
     places: [Rc<Cell<Bounds<Pixels>>>; 2],
     bar: FocusHandle,
-    /// The video for which that was asked last, and whether the server has a
-    /// converter.
-    able: Option<(String, bool)>,
+    /// The video for which that was asked last, and what the daemon said:
+    /// which smaller copies there are, and whether the server converts.
+    ways: Option<(String, Value)>,
+    /// Whether this window can play, for the program that was looked at.
+    inside: Option<(PathBuf, bool)>,
 }
 
 impl Player {
     pub(super) fn new(cx: &mut Context<Drive>) -> Self {
-        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default(), able: None }
+        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default(), ways: None, inside: None }
+    }
+}
+
+#[cfg(test)]
+impl Player {
+    pub(super) fn has_copies(&self) -> bool {
+        self.ways.as_ref().is_some_and(|w| w.1["copies"].is_object())
     }
 }
 
@@ -128,7 +145,7 @@ impl Drive {
         let clock = Arc::<Clock>::default();
         clock.set(seconds);
         self.player.now = Some(Playing {
-            run, key: key(&e), path: path.into(), url: String::new(), form, clock, reel: None, take: None, speaker: None, picture: before,
+            run, key: key(&e), path: path.into(), url: String::new(), form, facts: Value::Null, clock, reel: None, take: None, speaker: None, picture: before,
             on: true, waits: Some(Instant::now()), rests: None, ended: false, silent: false, aim: None,
         });
         self.moment = None;
@@ -152,6 +169,7 @@ impl Drive {
             let url = text(&facts, "url").to_string();
             if let Some(now) = this.playing(run) {
                 now.url = url.clone();
+                now.facts = facts.clone();
             }
             let told = matches!(form, Form::Server(_)).then(|| reel::Facts::told(&facts));
             let opened = cx.background_spawn(async move {
@@ -185,7 +203,7 @@ impl Drive {
             self.stop_playing(cx);
             return self.outside(&facts, at as u64, cx);
         }
-        self.say(form_words(&facts), cx);
+        cx.notify();
         cx.spawn(async move |this, cx| loop {
             let Ok(Some(wait)) = this.update(cx, |this, cx| this.step_video(run, cx)) else { break };
             cx.background_executor().timer(wait).await;
@@ -290,9 +308,9 @@ impl Drive {
         self.player.bar.contains_focused(window, cx) && !self.shown_file().is_some_and(|e| self.plays(&e))
     }
 
-    /// Where this file is, when it plays.
+    /// Where this file is, when it plays. What is over begins anew.
     pub(super) fn place_of(&self, path: &str) -> f64 {
-        self.player.now.as_ref().filter(|n| n.path == path).map_or(0., |n| n.at())
+        self.player.now.as_ref().filter(|n| n.path == path && !n.ended).map_or(0., |n| n.at())
     }
 
     /// Whether this file plays in the window.
@@ -382,35 +400,109 @@ impl Drive {
         self.ask_across(json!({"op": "stop-playing", "url": url}), cx, |_, _, _| {});
     }
 
-    /// Whether the server has a converter for this video; that is asked once
-    /// for each that is chosen. Only this window can play what it sends.
-    pub(super) fn converter_for(&mut self, e: &Value, cx: &mut Context<Self>) -> bool {
+    /// Which smaller copies of this video there are, and whether the server
+    /// converts it. That is asked once for each that is chosen.
+    fn copies_of(&mut self, e: &Value, cx: &mut Context<Self>) -> Value {
         let key = key(e);
-        if let Some((_, able)) = self.player.able.as_ref().filter(|(k, _)| *k == key) {
-            return *able;
+        if let Some((_, ways)) = self.player.ways.as_ref().filter(|(k, _)| *k == key) {
+            return ways.clone();
         }
-        if !self.online || !reel::ready(&self.program) {
-            return false;
+        if !self.online {
+            return Value::Null;
         }
-        self.player.able = Some((key.clone(), false));
-        self.ask(json!({"op": "convertible"}), cx, move |this, r, cx| {
-            let able = r.is_ok_and(|v| v["convertible"] == true);
-            if let Some(known) = this.player.able.as_mut().filter(|(k, _)| *k == key) {
-                known.1 = able;
+        self.player.ways = Some((key.clone(), Value::Null));
+        let path = self.list.path_of(e);
+        self.ask(json!({"op": "convertible", "path": path}), cx, move |this, r, cx| {
+            if let Some(known) = this.player.ways.as_mut().filter(|(k, _)| *k == key) {
+                known.1 = r.unwrap_or_default();
                 cx.notify();
             }
         });
-        false
+        Value::Null
     }
 
     /// Another file shows, so the next video asks anew.
     pub(super) fn other_shows(&mut self, e: &Value) {
         let key = key(e);
-        self.player.able.take_if(|(k, _)| *k != key);
+        self.player.ways.take_if(|(k, _)| *k != key);
     }
 
-    pub(super) fn ask_lend(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.dialogs.show(Modal::Lend { path: path.into(), lines: 720 });
+    /// Whether a video plays in this window. Each frame asks, and the answer
+    /// needs the disk.
+    pub(super) fn plays_inside(&mut self) -> bool {
+        if self.player.inside.as_ref().is_none_or(|(of, _)| *of != self.program) {
+            self.player.inside = Some((self.program.clone(), reel::ready(&self.program)));
+        }
+        self.player.inside.as_ref().is_some_and(|i| i.1)
+    }
+
+    /// The qualities of a video, of which the one that plays is pressed in,
+    /// and in words where it comes from. Without a player in this window it
+    /// is always there, and another program plays what one presses.
+    pub(super) fn quality(&mut self, t: Theme, e: &Value, cx: &mut Context<Self>) -> Option<El> {
+        let inside = self.plays_inside();
+        if inside && !self.plays(e) {
+            return None;
+        }
+        let ways = self.copies_of(e, cx);
+        let now = self.player.now.as_ref().filter(|n| n.key == key(e));
+        let shown = now.map(|n| match (n.form, text(&n.facts, "playing")) {
+            (Form::Server(lines), _) => lines,
+            (_, "copy") => if n.facts["low"] == true { 360 } else { 720 },
+            (_, "original") | (Form::Original, _) => 0,
+            (Form::Low, _) => 360,
+            _ => 720,
+        });
+        let lent = now.is_some_and(Playing::lent);
+        let words = now.map(|n| if n.facts.is_null() { "Opening…".to_string() } else { form_words(&n.facts) });
+        let path = self.list.path_of(e);
+        let online = self.online;
+        // Only this window can play what the server sends.
+        let server = inside && ways["convertible"] == true;
+        let all: Vec<(u64, &'static str, &'static str, bool)> = [(0, "quality-original", "Original"), (720, "quality-720", "720p"), (360, "quality-360", "360p")].into_iter().filter_map(|(lines, id, label)| {
+            let copy = text(&ways["copies"], &lines.to_string()).to_string();
+            // The original is as small as such a copy would be.
+            (copy != "not-needed" || shown == Some(lines)).then(|| (lines, id, label, lines == 0 || copy == "ready" || server || shown == Some(lines)))
+        }).collect();
+        let last = all.len() - 1;
+        let keys = all.into_iter().enumerate().map(|(i, (lines, id, label, may))| {
+            let on = shown == Some(lines);
+            let may_now = may && online;
+            let path = path.clone();
+            let ready = ways["copies"][lines.to_string()] == "ready";
+            ui::unless(map::spot_if(div().id(id), id, label, may_now).role(Role::RadioButton).aria_label(label)
+                .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
+                .h_full().px(em(12.)).flex().items_center().text_size(em(12.)).tab_index(0)
+                .when(i == 0, |d| d.rounded_l(em(3.))).when(i == last, |d| d.rounded_r(em(3.)))
+                .when(i > 0, |d| d.border_l_1().border_color(t.edge))
+                .map(|d| if on { d.bg(t.chosen()).text_color(t.text).shadow(vec![theme::sunk()]) } else {
+                    d.bg(t.face()).text_color(t.ink).shadow(theme::raised().into_iter().take(1).collect()).when(may_now, |d| d.cursor_pointer().hover(move |s| s.bg(t.face_hover())))
+                })
+                .when(!may_now && !on, |d| d.opacity(0.55))
+                .focus_visible(move |s| s.shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), if on { t.text } else { t.ink }).spread_radius(px(2.)).inset()]))
+                .when(may_now && !on, |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                    let form = match lines {
+                        0 => Form::Original,
+                        720 if ready => Form::Copy,
+                        _ if ready => Form::Low,
+                        _ if lent => Form::Server(lines),
+                        _ => return this.ask_lend(&path, lines, cx),
+                    };
+                    let at = this.place_of(&path);
+                    this.play_from(&path, form, at, cx);
+                })))
+                .child(label), may_now, if online { NO_COPY } else { AWAY })
+        }).collect::<Vec<_>>();
+        Some(div().h(em(QUALITY)).flex_none().px(em(12.)).pb(em(8.)).flex().items_center().gap(em(12.)).bg(t.stage).overflow_hidden()
+            // One alone is no choice.
+            .when(last > 0, |d| d.child(div().id("quality").role(Role::RadioGroup).aria_label("Quality").flex_none().h(em(26.)).flex().rounded(em(4.)).border_1().border_color(t.edge)
+                .shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), theme::black(0.32)).blur_radius(px(3.))]).children(keys)))
+            .children(words.map(|w| map::spot(div().id("quality-words"), "quality-words", w.clone()).role(Role::Status).aria_label(w.clone()).flex_1().min_w(em(0.)).line_clamp(2).text_size(em(12.)).line_height(em(15.)).text_color(t.soft).child(w)))
+            .into_any_element())
+    }
+
+    pub(super) fn ask_lend(&mut self, path: &str, lines: u64, cx: &mut Context<Self>) {
+        self.dialogs.show(Modal::Lend { path: path.into(), lines });
         cx.notify();
     }
 
@@ -424,25 +516,27 @@ impl Drive {
 
     pub(super) fn lend_dialog(&self, t: Theme, path: &str, lines: u64, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
         let p = |s: &'static str| div().child(s).into_any_element();
-        let mut body = vec![p("The server gets the key of this one video, makes the video smaller, and sends it to you while you watch. It gets no other key.")];
-        for (id, n, words) in [("lines-720", 720, "720 lines, at most about 2 megabits per second"), ("lines-360", 360, "360 lines, at most about half a megabit per second")] {
-            body.push(ui::choice(t, id, words, lines == n, cx.listener(move |this, _, _, cx| {
-                if let Some(dialogs::Open { modal: Modal::Lend { lines, .. }, .. }) = this.dialogs.open_mut() {
-                    *lines = n;
-                }
-                cx.notify();
-            })).into_any_element());
-        }
-        body.push(p("It keeps the key and the video only in memory. It forgets both when you stop, when you lock, or after 3 minutes without a player."));
-        body.push(p("Whoever controls the server can read the video meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else."));
+        let first = format!("This video has no {lines}p copy yet. The server can make it smaller while you watch, and saves nothing. For that it gets the key of this one video, and no other key.");
+        let body = vec![div().child(first).into_any_element(),
+            p("It forgets the key when you stop, choose Original or lock, or after 3 minutes without a player."),
+            p("Whoever controls the server can read the video meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else.")];
         let path = path.to_string();
-        ("Let the server convert this video?".into(), body, vec![
+        ("Let the server convert it while you watch?".into(), body, vec![
             button(t, "modal-cancel", "Cancel", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element(),
-            button(t, "modal-ok", "Let it convert", Kind::Primary, true, cx.listener(move |this, _, _, cx| this.lend(&path, lines, cx))).into_any_element(),
+            button(t, "modal-ok", format!("Play in {lines}p"), Kind::Primary, true, cx.listener(move |this, _, _, cx| this.lend(&path, lines, cx))).into_any_element(),
         ])
     }
 
     // -- another program ---------------------------------------------------------------
+
+    /// What plays here goes on in another program. That cannot jump in what
+    /// the server sends, so it gets a copy or the original.
+    pub(super) fn play_elsewhere(&mut self, path: &str, cx: &mut Context<Self>) {
+        let now = self.player.now.as_ref().filter(|n| n.path == path).map(|n| n.form);
+        let form = now.filter(|f| !matches!(f, Form::Server(_))).unwrap_or(Form::Copy);
+        let at = self.place_of(path);
+        self.play_outside(path, form, at as u64, cx);
+    }
 
     /// Opens the player of this computer on the verified video and says
     /// which form of it plays.
@@ -501,13 +595,11 @@ impl Drive {
         let loud = self.player.volume.load(Ordering::Relaxed);
         let place = format!("Place in the video. {} of {}", spoken(at as u64), spoken(all as u64));
         let sound = facts.is_none_or(|f| f.sound);
-        let lent = now.lent();
         Some(div().track_focus(&self.player.bar).h(em(CONTROLS)).flex_none().px(em(12.)).flex().items_center().gap(em(8.)).bg(t.bar()).border_t_1().border_color(t.seam)
             .child(ui::square(t, "video-pause", sign, words, true, cx.listener(|this, _, _, cx| this.play_or_pause(cx))))
             .child(time("video-at", at))
             .child(self.knob(t, "video-place", place, Knob::Place, part, cx).flex_1())
             .child(time("video-length", all))
-            .when(lent, |d| d.child(button(t, "lend-stop", "Stop converting", Kind::Plain, true, cx.listener(|this, _, _, cx| this.stop_playing(cx))).flex_none()))
             .map(|d| if !sound || now.silent {
                 let why = if sound { "No device for sound" } else { "No sound" };
                 d.child(map::spot(div().id("video-silent"), "video-silent", why).flex_none().text_size(em(12.)).text_color(t.soft).child(why))
@@ -590,13 +682,12 @@ fn ask_for(path: &str, form: Form) -> Value {
 
 fn form_words(v: &Value) -> String {
     if v["playing"] == "server" {
-        return format!("The server converts this video for you, {} by {}, and can read it meanwhile.", v["width"], v["height"]);
+        return format!("Converted live by the server, {} by {}. It can read this video until you stop or choose Original.", v["width"], v["height"]);
     }
     let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
     if v["playing"] == "copy" {
-        let form = if v["low"] == true { "copy for a slow connection" } else { "streaming copy" };
-        format!("Playing the {form}, {} by {}, {bytes}.", v["width"], v["height"])
+        format!("Smaller copy, {} by {}, {bytes}.", v["width"], v["height"])
     } else {
-        format!("Playing the original, {bytes}.")
+        format!("Original, {bytes}.")
     }
 }
