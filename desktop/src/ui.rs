@@ -80,7 +80,7 @@ pub fn kind_icon(e: &Value) -> &'static str {
     let name = text(e, "name").to_lowercase();
     match name.rsplit_once('.').map_or("", |x| x.1) {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" | "svg" | "raw" | "dng" | "cr2" | "nef" | "arw" => "image",
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "mpg" | "mpeg" => "video",
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "m2ts" | "3gp" | "mpg" | "mpeg" => "video",
         "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "aiff" => "audio",
         "xlsx" | "xls" | "ods" | "csv" | "tsv" | "numbers" => "sheet",
         "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" | "tgz" => "archive",

@@ -12,7 +12,7 @@ import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { clock, plain, plural, size, when, written } from "./format";
 
-const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
+const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mts|m2ts|3gp|mp3|m4a|flac|ogg|opus|wav)$/i;
 
 type Sheet = { url: string; width: number; height: number; stepMs: number; columns: number; pictures: number; durationMs: number };
 
@@ -104,6 +104,29 @@ function Player(p: { entry: Entry }) {
   const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
   const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted, boolean>; plan: streams.Plan }>();
   let release = () => {};
+  /** What this browser says about a container that was repacked here. */
+  const [repacked, setRepacked] = createSignal<string>();
+  let bytes: (() => ReturnType<typeof streams.ranges>) | undefined;
+  /** The browser refuses the file as it is. Often only its container is
+   *  strange, and then its pictures play from another one. */
+  const refused = async () => {
+    const file = bytes?.();
+    bytes = undefined;
+    const failed = () => setError("This browser cannot decode this format. The file is intact; download it to play it.");
+    if (!file || !video) return failed();
+    const now = src();
+    try {
+      const { play } = await import("../core/repack");
+      const r = await play(file, video, () => src() === r.url && failed());
+      if (src() !== now) return r.stop();
+      const before = release;
+      release = () => (r.stop(), before());
+      setRepacked(r.sound);
+      setSrc(r.url);
+    } catch {
+      if (src() === now) failed();
+    }
+  };
   const version = createMemo(() => p.entry.version);
   createEffect(
     on(
@@ -111,11 +134,15 @@ function Player(p: { entry: Entry }) {
       async ([version, whole]) => {
         setSrc("");
         release();
+        release = () => {};
+        bytes = undefined;
+        setRepacked();
         setError("");
         setPlaying();
         const s = await attempt(() => streams.playable(core, p.entry.id, version!, whole));
         if (!s) return setError("This browser cannot play from the vault. Download the file to play it.");
         release = s.release;
+        if (s.playing === "original") bytes = s.bytes;
         setPlaying(s);
         setSrc(s.url);
       },
@@ -132,7 +159,7 @@ function Player(p: { entry: Entry }) {
           controls
           preload="metadata"
           aria-label={p.entry.name}
-          onError={() => setError("This browser cannot decode this format. The file is intact; download it to play it.")}
+          onError={() => void refused()}
         />
       </Show>
     </Show>
@@ -147,6 +174,7 @@ function Player(p: { entry: Entry }) {
               ? `Playing the original, ${size(s().plan.size)}. `
               : `Playing the ${FORMS[s().playing]}, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `}
             Every part is verified before the player gets it.{" "}
+            <Show when={repacked() !== undefined}>This browser does not know its container, so this page repacks it. {repacked()}</Show>
           </Show>
           <Show when={error() && !s().has.copy && !s().has.low}>If a computer of this vault makes a streaming copy, it plays here.</Show>
           <Show when={s().has.copy || s().has.low}>

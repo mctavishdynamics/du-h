@@ -263,8 +263,10 @@ A computer with FFmpeg and bubblewrap makes the previews of your files. The serv
 cannot read them.
 
 - **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
-  what is there. A press goes to that place. The desktop app opens your player from there; some players start
-  at the beginning all the same. The bar comes once a computer has made the small pictures for it.
+  what is there. A press goes to that place. The bar comes once a computer has made the small pictures for it.
+- **Watch without a copy.** The desktop app on Linux plays nearly every video itself, straight from the original.
+  A browser plays what it can decode, and the page repacks other containers, such as the recording of a camera
+  (`.mts`), while they play. For the rest, a computer has to make a copy first.
 - **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
   360. The app plays the first; choose the copy for a slow connection below the video, or run
   `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.

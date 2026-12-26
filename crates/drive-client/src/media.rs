@@ -234,8 +234,10 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
         "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif"
     ) || RAW.contains(&ext)
         || content_type.starts_with("image/");
-    let video = matches!(ext, "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi")
-        || content_type.starts_with("video/");
+    let video = matches!(
+        ext,
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mts" | "m2ts" | "3gp"
+    ) || content_type.starts_with("video/");
     if image {
         Some(IMAGE_PREVIEWS)
     } else if video {
@@ -502,6 +504,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recording_of_a_camera_is_a_video() {
+        for name in ["00012.MTS", "a.m2ts", "old.3gp", "trip.mkv"] {
+            assert_eq!(
+                recipe_for(name.as_bytes(), ""),
+                Some(VIDEO_POSTER),
+                "{name}"
+            );
+        }
+        // As often a program as a recording.
+        assert_eq!(recipe_for(b"index.ts", ""), None);
+    }
 
     #[test]
     fn a_scrub_sheet_round_trips_and_refuses_odd_measures() {

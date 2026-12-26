@@ -94,6 +94,16 @@ export anchor VideoPlayback:
         - Buffers are bounded, old media is evicted, and rapid seeks cancel
             obsolete requests.
         - Original playback uses @{SparseReads}.
+        - When a browser refuses an original, the page tries it once more with
+            another container: it reads the same verified ranges, takes the
+            packets out of the file and puts them unchanged into fragmented MP4
+            in memory, which plays through Media Source Extensions. So a file
+            whose pictures the browser can decode plays without a stored copy
+            and without another device. It keeps at most about half a minute
+            ready ahead, starts anew at the key picture before a place that is
+            not ready, and says that it repacks. Sound without a decoder is left
+            out, and the page says so. The service sees only requests for
+            encrypted ranges, as for every original.
         - The loopback address of a desktop serves only programs of the same
             user of the computer, since others can read the address in the
             arguments of the player. It closes after 30 minutes without a

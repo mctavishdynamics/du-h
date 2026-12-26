@@ -440,6 +440,11 @@ fn no_row_moves_under_the_pointer_when_uploads_end() {
     run("still.mjs", true);
 }
 
+#[test]
+fn a_video_in_a_strange_container_plays_without_a_copy() {
+    run("repack.mjs", false);
+}
+
 /// The recovery storage takes nothing until it is let go.
 #[test]
 fn what_is_not_stored_yet_is_not_called_saved() {

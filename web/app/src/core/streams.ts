@@ -105,6 +105,41 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
 
 const token = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+/** Reads any range of a file out of its verified parts, and keeps the last
+ *  few of them. */
+export function ranges(lengths: number[], part: (index: number) => Promise<Uint8Array>) {
+  const starts = [0];
+  for (const n of lengths) starts.push(starts.at(-1)! + n);
+  const kept = new Map<number, Promise<Uint8Array>>();
+  const get = (i: number) => {
+    let p = kept.get(i);
+    kept.delete(i);
+    if (!p) {
+      p = part(i);
+      // A part that failed is asked for again.
+      p.catch(() => kept.get(i) === p && kept.delete(i));
+    }
+    kept.set(i, p);
+    for (const old of kept.keys()) if (kept.size > 4) kept.delete(old);
+    return p;
+  };
+  return {
+    size: starts.at(-1)!,
+    async read(from: number, to: number) {
+      const out = new Uint8Array(to - from);
+      let i = starts.findIndex((s, k) => s <= from && from < starts[k + 1]);
+      for (; i >= 0 && i < lengths.length && starts[i] < to; i++) {
+        const bytes = await get(i);
+        const at = Math.max(from, starts[i]);
+        out.set(bytes.subarray(at - starts[i], Math.min(to, starts[i + 1]) - starts[i]), at - from);
+        // Who read on to here reads on.
+        if (i + 1 < lengths.length && to > starts[i] + lengths[i] / 2) void get(i + 1).catch(() => {});
+      }
+      return out;
+    },
+  };
+}
+
 /** What a person wants to play: the streaming copy, the one for a slow
  *  connection, or the original. */
 export type Wanted = "copy" | "low" | "original";
@@ -124,10 +159,11 @@ export async function playable(core: Core, item: string, version: string, wanted
   const copy: Copy | undefined = playing === "low" ? "proxy-low" : playing === "copy" ? "proxy" : undefined;
   const plan: Plan = playing === "low" ? low : playing === "copy" ? usual : await core.call("readPlan", { id: item, version });
   const id = token();
-  streams.set(id, { plan, download: false, part: (i) => core.segment(item, plan.version, i, copy) });
+  const part = (i: number) => core.segment(item, plan.version, i, copy);
+  streams.set(id, { plan, download: false, part });
   // The browser ends the reads of a player a moment after it is gone.
   const release = () => void setTimeout(() => streams.delete(id), 5000);
-  return { url: `/_stream/${id}/media`, plan, playing, has, release };
+  return { url: `/_stream/${id}/media`, plan, playing, has, release, bytes: () => ranges(plan.segments, part) };
 }
 
 /** Hands a stream to the browser's own download list, or puts a small one
