@@ -14,10 +14,10 @@ export anchor PreviewPanel extends Surface:
             controls, the choice of quality and one line that says what plays.
             There is no button that ends the player: pause and another file do
             that.
-        - In the choice of quality every quality is always there. Where a server has the converter of
-            @{ServerConversion}, it also reaches the qualities without a stored
-            copy, after a question that says what the server can read and for how
-            long.
+        - In the choice of quality every quality is always there. Where a server
+            has the converter of @{ServerConversion}, it also reaches the
+            qualities without a stored copy, after a question that says what the
+            server can read and for how long.
         - The full evidence strip under the name.
         - Each evidence flag with its time, replica and covered revision.
         - Size, modified time, current version and number of retained versions,
@@ -41,16 +41,16 @@ export anchor PreviewPanel extends Surface:
             deck shows it over the whole screen.
         - It shows the large preview, never the original, and loads the
             neighbours ahead. A video that plays goes on there.
-        - With a video, Space plays and pauses it and F is the key for the
-            whole screen. While it plays, the left and right arrows go five
-            seconds back and on and M mutes it. In the desktop window, Escape
-            closes the view while the video goes on in the panel.
+        - With a video, Space plays and pauses it and F is the key for the whole
+            screen. While it plays, the left and right arrows go five seconds
+            back and on and M mutes it. In the desktop window, Escape closes the
+            view while the video goes on in the panel.
     actions:
         - Download as the first one, then the version history of a file, rename,
             move, move to another vault where there is one, and trash, below the
             properties. Verify now stands beside the evidence.
-        - The open folder has its actions there too, however it was opened, but
-            the vault itself has none.
+        - The open folder has its actions there too, however it was opened. When
+            the vault is open, its one action is Verify all unverified.
     states:
         loading: The placeholder, then the preview.
         empty: The vault or an empty folder is open; it says what it holds.

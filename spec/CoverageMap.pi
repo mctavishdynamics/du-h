@@ -8,6 +8,7 @@ from ./conventions/Conventions import Phases, RequirementLevels
 from ./deployment/DeploymentProfiles import DeploymentProfiles
 from ./desktop/DesktopApp import DesktopApp
 from ./evidence/EvidenceStatus import EvidenceStatus
+from ./evidence/VerificationRun import VerificationRun
 from ./interface/OwnerConsole import OwnerConsole
 from ./keys/DeviceLoss import DeviceLoss
 from ./keys/DevicePairing import DevicePairing
@@ -97,8 +98,8 @@ export anchor CoverageMap:
             @{TransferDefaults}.
         recovery:
             @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
-            @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport},
-            @{RecoveredRestore}.
+            @{EvidenceStatus}, @{VerificationRun}, @{RestoreNames},
+            @{RecoveredImport}, @{RecoveredRestore}.
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
             @{ImagePreviews}, @{DerivativeRecipes}, @{VideoPlayback},

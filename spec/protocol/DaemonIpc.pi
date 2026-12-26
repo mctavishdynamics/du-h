@@ -1,5 +1,6 @@
 from ../desktop/FolderSync import FolderSync
 from ../desktop/VaultMount import VaultMount
+from ../evidence/VerificationRun import VerificationRun
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
 
@@ -33,6 +34,10 @@ export anchor DaemonIpc:
         - Download one version, open a private copy of a file with its program,
             and check every byte of a file without keeping it. The outcome of
             the last check of each version is kept with its time.
+        - Check the current version of every file of the vault that has no kept
+            check outcome, in one @{VerificationRun}. A client asks which file
+            it reads and how many files it has checked of all, stops it, and
+            reads what it found. Each outcome is kept as for one check.
         - An upload from a window names its folder by identifier, so that it
             goes to the folder that was on screen, wherever the person is by
             then. The command line names a path.
@@ -64,10 +69,14 @@ export anchor DaemonIpc:
             hold the state when it changed, and of the jobs those that changed
             and the numbers of those that left the list. A client that connects
             again has therefore missed nothing.
-        - The state names the @{VaultMount} and each @{FolderSync} with its
-            question about deletions. A change of either is told at once.
+        - The state names the @{VaultMount}, each @{FolderSync} with its
+            question about deletions, and the @{VerificationRun} of the vault
+            with the file it reads, how many files it has checked of all, and
+            the files that did not verify in its last run. A change of any is
+            told at once.
         - An event holds what the same client could ask for at that moment and
-            nothing else. After a lock the names are gone from the jobs.
+            nothing else. After a lock the names are gone from the jobs and from
+            the run.
         - Changes that come close together are one event. What has no moment of
             its own, such as a speed, is looked at once a second. A line comes
             at least every 15 seconds, so that a client can tell a daemon that
