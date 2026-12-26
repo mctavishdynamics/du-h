@@ -39,7 +39,9 @@ export anchor ServerConversion:
             has no swap, writes no core dump, and keeps its scratch folder in
             memory. No log names a key, a file or what is in it.
         - The result is a stream of pieces of fragmented MP4 with H.264 and AAC,
-            each encrypted for the client that asked. It is no derivative: it is
+            each encrypted for the client that asked. In each piece the pictures
+            and the sound of one moment lie beside each other, so that a player
+            that reads only a little ahead has both. It is no derivative: it is
             never stored and has no signature.
     playing:
         - The quality is a height of {MediaDefaults.proxyHeightCeiling} or

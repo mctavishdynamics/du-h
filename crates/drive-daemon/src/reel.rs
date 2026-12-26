@@ -319,6 +319,10 @@ fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
         "-movflags",
         "empty_moov+default_base_moof+frag_keyframe",
     ]));
+    // By itself a fragment has all its pictures before all its sound. A player
+    // that reads only as far as it has room for pictures then gets the sound
+    // when its time is over.
+    a.extend(text(&["-frag_interleave", "8"]));
     a.extend(text(&["-f", "mp4", "pipe:1"]));
     a
 }

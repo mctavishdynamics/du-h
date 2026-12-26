@@ -18,7 +18,7 @@ use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::Recipient;
 use drive_archive::ArchiveError;
 use drive_client::Session;
-use drive_daemon::reel::{Facts, Reel};
+use drive_daemon::reel::{Clock, Facts, Reel, RATE};
 use drive_protocol::conversion::Grant;
 use drive_remote::conversion::{Lent, Piece};
 use drive_remote::RemoteStore;
@@ -225,6 +225,41 @@ fn a_video_is_lent_plays_and_is_taken_back() {
     drop(c);
 }
 
+/// Plays from a place on as the window does, for six seconds in real time, and
+/// tells which part of the steady tone was missing after it began.
+fn silent(reel: &Reel, from: f64) -> f64 {
+    let mut take = reel.start(from).unwrap();
+    let (sound, clock) = (take.sound(), Clock::default());
+    clock.set(from);
+    let (mut heard, mut missed, mut waits) = (0, 0, true);
+    let mut block = vec![0; RATE as usize / 100 * 2];
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut next = Instant::now();
+    while clock.now() < from + 6. {
+        assert!(Instant::now() < end, "it stands still");
+        let look = take.look(clock.now());
+        if look.more || (waits && look.picture.is_some()) {
+            waits = false;
+            clock.start();
+        } else if !waits {
+            waits = true;
+            clock.stop();
+        }
+        // The loudspeaker asks for a hundredth of a second at a time.
+        while Instant::now() >= next {
+            next += Duration::from_millis(10);
+            sound.fill(&mut block, clock.runs().then(|| clock.now() - from));
+            if block.iter().any(|s| s.unsigned_abs() > 500) {
+                heard += 1;
+            } else if heard > 0 {
+                missed += 1;
+            }
+        }
+        lasts(Duration::from_millis(3));
+    }
+    f64::from(missed) / f64::from((heard + missed).max(1))
+}
+
 /// What the window of a computer does: its daemon lends the video, and the
 /// decoder of the window shows it from any place.
 #[test]
@@ -282,6 +317,10 @@ fn a_window_plays_what_the_server_converts() {
             take.sound().fill(&mut heard, Some(1.));
             heard.iter().any(|s| s.unsigned_abs() > 500)
         });
+    }
+    for from in [0., 9.] {
+        let part = silent(&reel, from);
+        assert!(part < 0.02, "{:.1}% silent from {from}", part * 100.);
     }
     assert_eq!(held(), 1);
 

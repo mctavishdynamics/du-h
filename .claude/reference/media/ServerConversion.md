@@ -17,7 +17,7 @@ How a person lets the server convert one video while they watch it on a slow con
 - It makes a key pair in memory when it starts, and a grant is encrypted for it. The service relays the grant, the pieces and the encrypted records, and can open none of them.
 - It reads the manifest and the encrypted objects of that one version through a ticket of the service that ends with the conversion, and verifies each range as every reader does before FFmpeg gets it. FFmpeg runs under [DecoderIsolation](./DecoderIsolation.md#decoder-isolation) and never sees the key.
 - The key, the video and the result exist only in memory. The container has no swap, writes no core dump, and keeps its scratch folder in memory. No log names a key, a file or what is in it.
-- The result is a stream of pieces of fragmented MP4 with H.264 and AAC, each encrypted for the client that asked. It is no derivative: it is never stored and has no signature.
+- The result is a stream of pieces of fragmented MP4 with H.264 and AAC, each encrypted for the client that asked. In each piece the pictures and the sound of one moment lie beside each other, so that a player that reads only a little ahead has both. It is no derivative: it is never stored and has no signature.
 
 ## Playing
 
