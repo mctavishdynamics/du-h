@@ -42,6 +42,7 @@ end() {
   if [ $code != 0 ]; then
     echo "--- the last lines of the containers"
     c logs --no-log-prefix --tail 15 duh-service duh-id caddy dex 2>/dev/null || true
+    c --profile convert logs --no-log-prefix --tail 5 duh-converter 2>/dev/null || true
     tail -20 "$log" 2>/dev/null || true
   fi
   [ -z "${daemon:-}" ] || { kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; }

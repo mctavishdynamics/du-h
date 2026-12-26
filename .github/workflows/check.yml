@@ -88,6 +88,8 @@ jobs:
             before=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' $image:latest)
             docker tag $image:latest $image:$before
           done
+      # The converter does not start where it cannot make its sandbox.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Builds the images and tries them as they go to a server.
       - run: cargo xtask test-deploy
       - run: deploy/backup/test.sh

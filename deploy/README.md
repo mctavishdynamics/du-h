@@ -315,7 +315,9 @@ And in `service.toml`; in the setup of `deploy/shared` the address is `http://du
 url = "http://converter:8090"
 ```
 
-Then `docker compose -f deploy/compose.yaml up -d --build` and restart the service. Two videos
+Then `docker compose -f deploy/compose.yaml up -d --build` and restart the service. On Ubuntu the
+converter needs the setting for its sandbox that [a worker](#a-worker) needs too; without it, its log
+says so, and nothing converts. Two videos
 convert at once, and one more is refused. `CONVERTER_MEMORY` (2g) and `CONVERTER_CPUS` (2) in `.env`
 bound it, and the service comes first when both want the processor.
 
