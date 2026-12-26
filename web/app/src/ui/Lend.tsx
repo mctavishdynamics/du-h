@@ -11,8 +11,8 @@ export function Lend(p: { lines: Lines; onYes(): void; onClose(): void }) {
         <button class="btn" onClick={p.onYes}>Play in {p.lines}p</button>
       </>
     }>
-      <p>This video has no {p.lines}p copy yet. The server can make it smaller while you watch, and saves nothing. For that it gets the key of this one video, and no other key.</p>
-      <p>It forgets the key when you stop, choose Original or lock, or after 3 minutes without a player.</p>
+      <p>This video has no {p.lines}p copy. The server can make it smaller while you watch, and saves nothing. For that it gets the key of this one video, and no other key.</p>
+      <p>It forgets the key when you choose Original, open another file or lock, or after 3 minutes without a player.</p>
       <p>Whoever controls the server can read the video meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else.</p>
     </Dialog>
   );

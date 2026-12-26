@@ -12,11 +12,24 @@ use super::scrub::clock as spoken;
 use super::*;
 use crate::sound::{Speaker, Volume};
 
-/// The height of the bar below the pictures.
-pub(super) const CONTROLS: f32 = 44.;
+/// The heights of the deck below the pictures: the row of keys, the words
+/// where they have a row of their own, and the time as pictures or as a line.
+const KEYS: f32 = 44.;
+const WORDS: f32 = 32.;
+const FILM: f32 = 48.;
+const LINE: f32 = 26.;
 
-/// The height of the row that says and changes the quality.
-pub(super) const QUALITY: f32 = 40.;
+/// In a narrower room the words stand below the keys.
+const BESIDE: f32 = 760.;
+
+/// In a lower room the time is a line, so that the video keeps its room.
+const LOW: f32 = 250.;
+
+/// Over the whole screen only the pictures stay after this long.
+const STILL: Duration = Duration::from_secs(3);
+
+/// Another computer makes the copies, and nothing tells when they are there.
+const AGAIN: Duration = Duration::from_secs(15);
 
 /// After this long the daemon may have closed the address.
 const RESTED: Duration = Duration::from_secs(60);
@@ -36,6 +49,7 @@ pub(super) enum Form {
 
 /// Why a quality cannot be chosen.
 const NO_COPY: &str = "There is no smaller copy yet. A computer of this vault with FFmpeg makes it.";
+const FINE: &str = "The original is as small as this already.";
 
 /// What the window says when a video that the server converts ends early.
 const LOST: &str = "The server no longer sends this video. It forgets a video after a pause of a few minutes.";
@@ -70,8 +84,6 @@ pub(super) struct Playing {
     rests: Option<Instant>,
     ended: bool,
     silent: bool,
-    /// The place that the pointer or a key chose and that is not shown yet.
-    aim: Option<f64>,
 }
 
 /// What stays when another video plays.
@@ -85,14 +97,24 @@ pub(super) struct Player {
     bar: FocusHandle,
     /// The video for which that was asked last, and what the daemon said:
     /// which smaller copies there are, and whether the server converts.
-    ways: Option<(String, Value)>,
+    ways: Option<(String, Value, Instant)>,
+    /// The place that the pointer or a key chose and that is not shown yet.
+    /// Before a video plays, it starts there.
+    aim: Option<f64>,
+    /// The place that the pointer is on.
+    over: Option<f64>,
+    /// How long the video that shows is, in seconds.
+    long: f64,
+    /// The person asked for the whole screen, and not only the whole window.
+    whole: bool,
+    stirred: Option<Instant>,
     /// Whether this window can play, for the program that was looked at.
     inside: Option<(PathBuf, bool)>,
 }
 
 impl Player {
     pub(super) fn new(cx: &mut Context<Drive>) -> Self {
-        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default(), ways: None, inside: None }
+        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default(), ways: None, aim: None, over: None, long: 0., whole: false, stirred: None, inside: None }
     }
 }
 
@@ -146,9 +168,9 @@ impl Drive {
         clock.set(seconds);
         self.player.now = Some(Playing {
             run, key: key(&e), path: path.into(), url: String::new(), form, facts: Value::Null, clock, reel: None, take: None, speaker: None, picture: before,
-            on: true, waits: Some(Instant::now()), rests: None, ended: false, silent: false, aim: None,
+            on: true, waits: Some(Instant::now()), rests: None, ended: false, silent: false,
         });
-        self.moment = None;
+        self.player.aim = None;
         self.enlarged = false;
         let (program, folder) = (self.program.clone(), self.paths.runtime.clone());
         self.ask(ask_for(path, form), cx, move |this, r, cx| {
@@ -213,12 +235,13 @@ impl Drive {
     /// Decodes from a place on.
     fn decode(&mut self, at: f64, cx: &mut Context<Self>) -> Result<(), String> {
         let volume = self.player.volume.clone();
+        self.player.aim = None;
         let Some(now) = &mut self.player.now else { return Ok(()) };
         let Some(reel) = now.reel.clone() else { return Ok(()) };
         // The one before ends first, so that two never work at a time.
         (now.take, now.speaker) = (None, None);
         now.clock.set(at);
-        (now.waits, now.ended, now.aim) = (Some(Instant::now()), false, None);
+        (now.waits, now.ended) = (Some(Instant::now()), false);
         let take = reel.start(at)?;
         if reel.facts().sound {
             now.speaker = Speaker::start(take.sound(), now.clock.clone(), at, volume).ok();
@@ -291,6 +314,7 @@ impl Drive {
     /// Ends the video, and with it the decoder and the sound.
     pub(super) fn stop_playing(&mut self, cx: &mut Context<Self>) {
         self.player.held = None;
+        self.player.aim = None;
         if let Some(now) = self.player.now.take() {
             if now.lent() && !now.url.is_empty() {
                 self.end_serving(&now.url, cx);
@@ -305,12 +329,21 @@ impl Drive {
     /// The bar had the keyboard and goes away with this frame. Without this
     /// the keys of the next moment would reach nothing.
     pub(super) fn bar_leaves(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.player.bar.contains_focused(window, cx) && !self.shown_file().is_some_and(|e| self.plays(&e))
+        self.player.bar.contains_focused(window, cx) && !self.shown_file().is_some_and(|e| self.has_deck(&e))
     }
 
-    /// Where this file is, when it plays. What is over begins anew.
+    /// Where this file is, or where it is to start. What is over begins anew.
     pub(super) fn place_of(&self, path: &str) -> f64 {
-        self.player.now.as_ref().filter(|n| n.path == path && !n.ended).map_or(0., |n| n.at())
+        match self.player.now.as_ref().filter(|n| n.path == path) {
+            Some(n) if n.ended => 0.,
+            Some(n) => n.at(),
+            None => self.player.aim.unwrap_or(0.),
+        }
+    }
+
+    /// Whether this file has a deck below its picture.
+    pub(super) fn has_deck(&self, e: &Value) -> bool {
+        e["media"] == "video-poster" && self.view != View::Trash
     }
 
     /// Whether this file plays in the window.
@@ -319,7 +352,14 @@ impl Drive {
     }
 
     pub(super) fn play_or_pause(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = &mut self.player.now else { return };
+        let Some(now) = &mut self.player.now else {
+            if let Some(e) = self.shown_file().filter(|e| self.online && self.has_deck(e)) {
+                let path = self.list.path_of(&e);
+                let at = self.place_of(&path);
+                self.play_from(&path, Form::Copy, at, cx);
+            }
+            return;
+        };
         if now.on {
             now.on = false;
             now.rests = Some(Instant::now());
@@ -358,6 +398,10 @@ impl Drive {
     }
 
     pub(super) fn go_by(&mut self, by: f64, cx: &mut Context<Self>) {
+        if self.player.now.is_none() && self.player.long > 0. {
+            self.player.aim = Some((self.player.aim.unwrap_or(0.) + by).clamp(0., self.player.long));
+            return cx.notify();
+        }
         if let Some(at) = self.player.now.as_ref().map(|n| n.clock.now()) {
             self.go_to(at + by, cx);
         }
@@ -380,11 +424,14 @@ impl Drive {
 
     /// The keys of the view over the whole window. True when it was one.
     pub(super) fn video_key(&mut self, k: &str, cx: &mut Context<Self>) -> bool {
-        if self.player.now.is_none() {
+        if !self.shown_file().is_some_and(|e| self.has_deck(&e)) {
             return false;
         }
+        self.player.stirred = Some(Instant::now());
         match k {
             "space" => self.play_or_pause(cx),
+            "f" => { self.player.whole = !self.player.whole; cx.notify() }
+            _ if self.player.now.is_none() => return false,
             "left" => self.go_by(-5., cx),
             "right" => self.go_by(5., cx),
             "m" => self.mute(cx),
@@ -401,30 +448,35 @@ impl Drive {
     }
 
     /// Which smaller copies of this video there are, and whether the server
-    /// converts it. That is asked once for each that is chosen.
+    /// converts it. That is asked for each that is chosen, and again while a
+    /// copy may still come.
     fn copies_of(&mut self, e: &Value, cx: &mut Context<Self>) -> Value {
         let key = key(e);
-        if let Some((_, ways)) = self.player.ways.as_ref().filter(|(k, _)| *k == key) {
-            return ways.clone();
+        let known = self.player.ways.as_ref().filter(|w| w.0 == key);
+        let all = known.is_some_and(|w| ["720", "360"].iter().all(|n| matches!(text(&w.1["copies"], n), "ready" | "not-needed")));
+        let have = known.map(|w| w.1.clone());
+        if !self.online || all || known.is_some_and(|w| w.2.elapsed() < AGAIN) {
+            return have.unwrap_or_default();
         }
-        if !self.online {
-            return Value::Null;
-        }
-        self.player.ways = Some((key.clone(), Value::Null));
+        let have = have.unwrap_or_default();
+        self.player.ways = Some((key.clone(), have.clone(), Instant::now()));
         let path = self.list.path_of(e);
         self.ask(json!({"op": "convertible", "path": path}), cx, move |this, r, cx| {
-            if let Some(known) = this.player.ways.as_mut().filter(|(k, _)| *k == key) {
-                known.1 = r.unwrap_or_default();
+            if let (Some(known), Ok(v)) = (this.player.ways.as_mut().filter(|w| w.0 == key), r) {
+                known.1 = v;
                 cx.notify();
             }
         });
-        Value::Null
+        have
     }
 
-    /// Another file shows, so the next video asks anew.
+    /// Another file shows, so the next video asks anew and starts at its
+    /// beginning.
     pub(super) fn other_shows(&mut self, e: &Value) {
         let key = key(e);
-        self.player.ways.take_if(|(k, _)| *k != key);
+        if self.player.ways.take_if(|w| w.0 != key).is_some() && !self.plays(e) {
+            (self.player.aim, self.player.over) = (None, None);
+        }
     }
 
     /// Whether a video plays in this window. Each frame asks, and the answer
@@ -437,50 +489,55 @@ impl Drive {
     }
 
     /// The qualities of a video, of which the one that plays is pressed in,
-    /// and in words where it comes from. Without a player in this window it
-    /// is always there, and another program plays what one presses.
-    pub(super) fn quality(&mut self, t: Theme, e: &Value, cx: &mut Context<Self>) -> Option<El> {
+    /// and in words where it comes from. They are always there, also before
+    /// it plays. Without a player in this window another program plays what
+    /// one presses.
+    fn quality(&mut self, t: Theme, e: &Value, cx: &mut Context<Self>) -> (El, String) {
         let inside = self.plays_inside();
-        if inside && !self.plays(e) {
-            return None;
-        }
         let ways = self.copies_of(e, cx);
         let now = self.player.now.as_ref().filter(|n| n.key == key(e));
-        let shown = now.map(|n| match (n.form, text(&n.facts, "playing")) {
-            (Form::Server(lines), _) => lines,
-            (_, "copy") => if n.facts["low"] == true { 360 } else { 720 },
-            (_, "original") | (Form::Original, _) => 0,
-            (Form::Low, _) => 360,
-            _ => 720,
-        });
+        let copies = ways["copies"].clone();
+        let copy = move |lines: u64| copies[lines.to_string()].as_str().unwrap_or("").to_string();
+        let shown = match now.map(|n| (n.form, text(&n.facts, "playing"), n)) {
+            Some((Form::Server(lines), ..)) => lines,
+            Some((_, "copy", n)) => if n.facts["low"] == true { 360 } else { 720 },
+            Some((_, "original", _)) | Some((Form::Original, ..)) => 0,
+            Some((Form::Low, ..)) => 360,
+            _ if copy(720) == "ready" => 720,
+            _ => 0,
+        };
+        let plays = now.is_some();
         let lent = now.is_some_and(Playing::lent);
-        let words = now.map(|n| if n.facts.is_null() { "Opening…".to_string() } else { form_words(&n.facts) });
+        let words = match now {
+            Some(n) if n.facts.is_null() && lent => "The server opens the video…".to_string(),
+            Some(n) if n.facts.is_null() => "Opening…".to_string(),
+            Some(n) => form_words(&n.facts),
+            None if !ways["copies"].is_object() => String::new(),
+            None if !inside => "Plays in another program.".to_string(),
+            None if shown == 0 => "Plays the original.".to_string(),
+            None => "Plays the smaller copy.".to_string(),
+        };
         let path = self.list.path_of(e);
         let online = self.online;
         // Only this window can play what the server sends.
         let server = inside && ways["convertible"] == true;
-        let all: Vec<(u64, &'static str, &'static str, bool)> = [(0, "quality-original", "Original"), (720, "quality-720", "720p"), (360, "quality-360", "360p")].into_iter().filter_map(|(lines, id, label)| {
-            let copy = text(&ways["copies"], &lines.to_string()).to_string();
-            // The original is as small as such a copy would be.
-            (copy != "not-needed" || shown == Some(lines)).then(|| (lines, id, label, lines == 0 || copy == "ready" || server || shown == Some(lines)))
-        }).collect();
-        let last = all.len() - 1;
-        let keys = all.into_iter().enumerate().map(|(i, (lines, id, label, may))| {
-            let on = shown == Some(lines);
-            let may_now = may && online;
+        let keys = [(0, "quality-original", "Original"), (720, "quality-720", "720p"), (360, "quality-360", "360p")].into_iter().map(|(lines, id, label)| {
+            let on = shown == lines;
+            let ready = copy(lines) == "ready";
+            let may = online && (lines == 0 || ready || server || on);
             let path = path.clone();
-            let ready = ways["copies"][lines.to_string()] == "ready";
-            ui::unless(map::spot_if(div().id(id), id, label, may_now).role(Role::RadioButton).aria_label(label)
+            let why = if !online { AWAY } else if copy(lines) == "not-needed" { FINE } else { NO_COPY };
+            ui::unless(map::spot_if(div().id(id), id, label, may).role(Role::RadioButton).aria_label(label)
                 .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
                 .h_full().px(em(12.)).flex().items_center().text_size(em(12.)).tab_index(0)
-                .when(i == 0, |d| d.rounded_l(em(3.))).when(i == last, |d| d.rounded_r(em(3.)))
-                .when(i > 0, |d| d.border_l_1().border_color(t.edge))
+                .when(lines == 0, |d| d.rounded_l(em(3.))).when(lines == 360, |d| d.rounded_r(em(3.)))
+                .when(lines > 0, |d| d.border_l_1().border_color(t.edge))
                 .map(|d| if on { d.bg(t.chosen()).text_color(t.text).shadow(vec![theme::sunk()]) } else {
-                    d.bg(t.face()).text_color(t.ink).shadow(theme::raised().into_iter().take(1).collect()).when(may_now, |d| d.cursor_pointer().hover(move |s| s.bg(t.face_hover())))
+                    d.bg(t.face()).text_color(t.ink).shadow(theme::raised().into_iter().take(1).collect()).when(may, |d| d.cursor_pointer().hover(move |s| s.bg(t.face_hover())))
                 })
-                .when(!may_now && !on, |d| d.opacity(0.55))
+                .when(!may && !on, |d| d.opacity(0.55))
                 .focus_visible(move |s| s.shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), if on { t.text } else { t.ink }).spread_radius(px(2.)).inset()]))
-                .when(may_now && !on, |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                .when(may && !(on && plays), |d| d.on_click(cx.listener(move |this, _, _, cx| {
                     let form = match lines {
                         0 => Form::Original,
                         720 if ready => Form::Copy,
@@ -491,14 +548,11 @@ impl Drive {
                     let at = this.place_of(&path);
                     this.play_from(&path, form, at, cx);
                 })))
-                .child(label), may_now, if online { NO_COPY } else { AWAY })
+                .child(label), may, why)
         }).collect::<Vec<_>>();
-        Some(div().h(em(QUALITY)).flex_none().px(em(12.)).pb(em(8.)).flex().items_center().gap(em(12.)).bg(t.stage).overflow_hidden()
-            // One alone is no choice.
-            .when(last > 0, |d| d.child(div().id("quality").role(Role::RadioGroup).aria_label("Quality").flex_none().h(em(26.)).flex().rounded(em(4.)).border_1().border_color(t.edge)
-                .shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), theme::black(0.32)).blur_radius(px(3.))]).children(keys)))
-            .children(words.map(|w| map::spot(div().id("quality-words"), "quality-words", w.clone()).role(Role::Status).aria_label(w.clone()).flex_1().min_w(em(0.)).line_clamp(2).text_size(em(12.)).line_height(em(15.)).text_color(t.soft).child(w)))
-            .into_any_element())
+        let row = div().id("quality").role(Role::RadioGroup).aria_label("Quality").flex_none().h(em(28.)).flex().rounded(em(4.)).border_1().border_color(t.edge)
+            .shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), theme::black(0.32)).blur_radius(px(3.))]).children(keys);
+        (row.into_any_element(), words)
     }
 
     pub(super) fn ask_lend(&mut self, path: &str, lines: u64, cx: &mut Context<Self>) {
@@ -516,9 +570,9 @@ impl Drive {
 
     pub(super) fn lend_dialog(&self, t: Theme, path: &str, lines: u64, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
         let p = |s: &'static str| div().child(s).into_any_element();
-        let first = format!("This video has no {lines}p copy yet. The server can make it smaller while you watch, and saves nothing. For that it gets the key of this one video, and no other key.");
+        let first = format!("This video has no {lines}p copy. The server can make it smaller while you watch, and saves nothing. For that it gets the key of this one video, and no other key.");
         let body = vec![div().child(first).into_any_element(),
-            p("It forgets the key when you stop, choose Original or lock, or after 3 minutes without a player."),
+            p("It forgets the key when you choose Original, open another file or lock, or after 3 minutes without a player."),
             p("Whoever controls the server can read the video meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else.")];
         let path = path.to_string();
         ("Let the server convert it while you watch?".into(), body, vec![
@@ -583,46 +637,131 @@ impl Drive {
             .into_any_element())
     }
 
-    /// The bar below: pause, the place, and how loud it is.
-    pub(super) fn controls(&self, t: Theme, e: &Value, cx: &mut Context<Self>) -> Option<El> {
-        let now = self.player.now.as_ref().filter(|n| n.key == key(e))?;
-        let facts = now.reel.as_ref().map(|r| r.facts());
-        let all = facts.map_or(0., |f| f.seconds);
-        let at = now.aim.unwrap_or_else(|| now.clock.now()).min(if all > 0. { all } else { f64::MAX });
-        let part = if all > 0. { (at / all) as f32 } else { 0. };
-        let (sign, words) = if now.on { ("pause", "Pause") } else { ("play", "Go on") };
-        let time = |id: &'static str, s: f64| { let s = spoken(s as u64); map::spot(div().id(id), id, s.clone()).flex_none().min_w(em(34.)).text_center().text_size(em(12.)).child(s) };
-        let loud = self.player.volume.load(Ordering::Relaxed);
-        let place = format!("Place in the video. {} of {}", spoken(at as u64), spoken(all as u64));
-        let sound = facts.is_none_or(|f| f.sound);
-        Some(div().track_focus(&self.player.bar).h(em(CONTROLS)).flex_none().px(em(12.)).flex().items_center().gap(em(8.)).bg(t.bar()).border_t_1().border_color(t.seam)
-            .child(ui::square(t, "video-pause", sign, words, true, cx.listener(|this, _, _, cx| this.play_or_pause(cx))))
-            .child(time("video-at", at))
-            .child(self.knob(t, "video-place", place, Knob::Place, part, cx).flex_1())
-            .child(time("video-length", all))
-            .map(|d| if !sound || now.silent {
-                let why = if sound { "No device for sound" } else { "No sound" };
-                d.child(map::spot(div().id("video-silent"), "video-silent", why).flex_none().text_size(em(12.)).text_color(t.soft).child(why))
-            } else {
-                d.child(ui::square(t, "video-mute", if loud == 0 { "mute" } else { "loud" }, if loud == 0 { "Sound on" } else { "Mute" }, true, cx.listener(|this, _, _, cx| this.mute(cx))))
-                    .child(self.knob(t, "video-volume", format!("Volume. {loud} percent"), Knob::Volume, loud as f32 / 100., cx).w(em(72.)).flex_none())
-            })
-            .into_any_element())
+    /// How high the deck is in a room.
+    pub(super) fn deck_height(&self, e: &Value, room: Size<f32>) -> f32 {
+        KEYS + if self.film_shows(e, room) { FILM } else { LINE } + if room.width < BESIDE { WORDS } else { 0. }
     }
 
-    /// A line with a knob that the pointer and the arrow keys move.
-    fn knob(&self, t: Theme, id: &'static str, words: String, knob: Knob, part: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn film_shows(&self, e: &Value, room: Size<f32>) -> bool {
+        room.height >= LOW && self.film(e).is_some()
+    }
+
+    /// The deck below the pictures: the time, play and pause, how loud it is,
+    /// what plays, the quality and the whole screen. It is the same before
+    /// and while the video plays.
+    pub(super) fn deck(&mut self, t: Theme, e: &Value, room: Size<f32>, cx: &mut Context<Self>) -> El {
+        self.want_picture(e, scrub::ROLE, cx);
+        let (seg, words) = self.quality(t, e, cx);
+        let film = if self.film_shows(e, room) { self.film(e) } else { None };
+        let now = self.player.now.as_ref().filter(|n| n.key == key(e));
+        let facts = now.and_then(|n| n.reel.as_ref()).map(|r| r.facts());
+        let all = facts.map_or_else(|| self.film(e).map_or(0., |f| f.seconds()), |f| f.seconds);
+        let (on, plays) = (now.is_some_and(|n| n.on), now.is_some());
+        let lent = now.is_some_and(Playing::lent);
+        let silent = now.is_some_and(|n| n.silent);
+        let at = self.player.aim.or(now.map(|n| n.clock.now())).unwrap_or(0.).min(if all > 0. { all } else { f64::MAX });
+        self.player.long = all;
+        let part = if all > 0. { (at / all) as f32 } else { 0. };
+        let inside = self.plays_inside();
+        let time = |id: &'static str, s: String| map::spot(div().id(id), id, s.clone()).flex_none().text_size(em(12.)).child(s);
+        let loud = self.player.volume.load(Ordering::Relaxed);
+        let sound = facts.is_none_or(|f| f.sound);
+        let narrow = room.width < 520.;
+        let beside = room.width >= BESIDE;
+        let place = format!("Place in the video. {} of {}", spoken(at as u64), spoken(all as u64));
+        let line = self.time_line(t, place, film, part, room.width, cx);
+        let says = (!words.is_empty()).then(|| map::spot(div().id("quality-words"), "quality-words", words.clone()).role(Role::Status).aria_label(words.clone())
+            .flex_1().min_w(em(0.)).px(em(4.)).flex().items_center().gap(em(8.))
+            .child(if lent { ui::lamp(t.pending) } else { div().size(em(8.)).flex_none().rounded_full().bg(t.text) })
+            .child(div().flex_1().min_w(em(0.)).line_clamp(2).text_size(em(12.)).line_height(em(15.)).text_color(t.soft).child(words)));
+        let may = self.online || plays;
+        let (sign, label) = if on { ("pause", "Pause") } else { ("play", if inside { "Play" } else { "Play in another program" }) };
+        let (says, below) = if beside { (says, None) } else { (None, says) };
+        let full = self.full && self.player.whole;
+        div().track_focus(&self.player.bar).flex_none().flex().flex_col().bg(t.bar()).border_t_1().border_color(t.seam)
+            .child(line)
+            .child(div().h(em(KEYS - 1.)).flex_none().px(em(12.)).flex().items_center().gap(em(8.))
+                .child(ui::unless(ui::square(t, "play", sign, label, may, cx.listener(|this, _, _, cx| this.play_or_pause(cx))), may, AWAY))
+                .map(|d| if !inside { d } else if !sound || silent {
+                    let why = if sound { "No device for sound" } else { "No sound" };
+                    d.child(map::spot(div().id("video-silent"), "video-silent", why).flex_none().text_size(em(12.)).text_color(t.soft).child(why))
+                } else {
+                    d.child(ui::square(t, "video-mute", if loud == 0 { "mute" } else { "loud" }, if loud == 0 { "Sound on" } else { "Mute" }, true, cx.listener(|this, _, _, cx| this.mute(cx))))
+                        .when(!narrow, |d| d.child(self.volume(t, loud, cx)))
+                })
+                .child(div().flex_none().flex().gap(em(4.)).text_color(t.soft)
+                    .child(time("video-at", spoken(at as u64)).font_weight(FontWeight::SEMIBOLD).text_color(t.text))
+                    .when(all > 0. && room.width >= 440., |d| d.child(div().text_size(em(12.)).child("/")).child(time("video-length", spoken(all as u64)))))
+                .map(|d| match says { Some(w) => d.child(w), None => d.child(div().flex_1()) })
+                .child(seg)
+                .child(ui::square(t, "video-full", if full { "shrink" } else { "full" }, if full { "Leave full screen" } else { "Full screen" }, true, cx.listener(|this, _, w, cx| this.whole_screen(w, cx)))))
+            .children(below.map(|w| div().h(em(WORDS)).flex_none().px(em(8.)).pb(em(6.)).flex().items_center().child(w)))
+            .into_any_element()
+    }
+
+    /// The time of the video: a row of its own pictures, or a line while there
+    /// are none. The place under the pointer shows larger above it.
+    fn time_line(&self, t: Theme, words: String, film: Option<scrub::Film>, part: f32, wide: f32, cx: &mut Context<Self>) -> El {
+        let place = self.player.places[Knob::Place as usize].clone();
+        let long = self.player.long;
+        let over = self.player.held.is_some_and(|k| k == Knob::Place).then_some(self.player.aim).flatten().or(self.player.over).filter(|_| long > 0.);
+        let sheet = film.clone().or_else(|| self.shown_file().and_then(|e| self.film(&e)));
+        let peek = over.map(|at| {
+            let (w, words) = (sheet.as_ref().map_or(56., |f| f.width), spoken(at as u64));
+            let box_ = place.get();
+            let line = f32::from(box_.size.width);
+            let x = (line * (at / long) as f32).clamp(w / 2. + 4., (line - w / 2. - 4.).max(w / 2. + 4.));
+            div().absolute().bottom(gpui::relative(1.)).mb(em(8.)).left(px(x - w / 2.)).w(px(w)).flex().flex_col().overflow_hidden().rounded(em(4.)).border_1().border_color(t.edge).bg(gpui::rgb(0x333333))
+                .shadow(vec![gpui::BoxShadow::new(px(0.), px(6.), theme::black(0.45)).blur_radius(px(18.))])
+                .children(sheet.as_ref().map(|f| f.at(at)))
+                .child(map::spot(div().id("moment"), "moment", words.clone()).py(em(1.)).text_center().text_size(em(12.)).child(words))
+        });
+        let base = self.slider("video-place", words, Knob::Place, cx)
+            .on_mouse_move(cx.listener(move |this, m: &MouseMoveEvent, _, cx| {
+                this.player.over = Some(along(place.get(), m.position.x) * this.player.long);
+                cx.notify();
+            }))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| if !*on { this.player.over = None; cx.notify() }));
+        let edge = theme::black(0.5);
+        match film {
+            Some(f) => {
+                let all = f.cells(wide, FILM);
+                let each = wide / all as f32;
+                map::spot(base, "video-film", "The pictures of the video").h(em(FILM)).w_full().flex_none()
+                    .child(div().absolute().inset_0().flex().overflow_hidden().bg(gpui::rgb(0x333333))
+                        .children((0..all).map(|i| div().w(em(each)).h_full().flex_none().relative().overflow_hidden().when(i + 1 < all, |d| d.border_r_1().border_color(gpui::rgb(0x2b2b2b)))
+                            .child(f.frame((i as f64 + 0.5) / all as f64 * f.seconds(), each, FILM))))
+                        .child(div().absolute().top_0().bottom_0().right_0().left(gpui::relative(part)).bg(gpui::hsla(0., 0., 0.157, 0.55))))
+                    .child(div().absolute().top(em(-3.)).bottom(em(-3.)).left(gpui::relative(part)).ml(em(-1.)).w(em(3.)).rounded(em(2.)).bg(t.text).shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), edge).spread_radius(px(1.))]))
+                    .child(div().absolute().top(em(-6.)).left(gpui::relative(part)).ml(em(-6.)).w(em(13.)).h(em(9.)).rounded(em(3.)).bg(t.face()).border_1().border_color(t.edge))
+                    .children(peek).into_any_element()
+            }
+            None => div().h(em(LINE)).flex_none().px(em(12.)).pt(em(6.)).child(base.h(em(20.)).child(rail(t, part)).child(ball(t, part)).children(peek)).into_any_element(),
+        }
+    }
+
+    fn volume(&self, t: Theme, loud: u32, cx: &mut Context<Self>) -> El {
+        let part = loud as f32 / 100.;
+        self.slider("video-volume", format!("Volume. {loud} percent"), Knob::Volume, cx).h(em(24.)).w(em(72.)).mx(em(6.)).flex_none().child(rail(t, part)).child(ball(t, part)).into_any_element()
+    }
+
+    /// What the pointer and the arrow keys move.
+    fn slider(&self, id: &'static str, words: String, knob: Knob, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let place = self.player.places[knob as usize].clone();
         let seen = place.clone();
         let me = cx.entity().downgrade();
-        map::spot(div().id(id), id, words.clone()).role(Role::Slider).aria_label(words).tab_index(0).relative().h(em(24.)).flex().items_center().cursor_pointer().rounded(em(4.))
-            .border_1().border_color(gpui::transparent_black()).focus_visible(move |s| ui::ring(s, t.text))
+        let t = Theme::now();
+        map::spot(div().id(id), id, words.clone()).role(Role::Slider).aria_label(words).tab_index(0).relative().flex().items_center().cursor_pointer().rounded(em(4.))
+            .focus_visible(move |s| ui::ring(s, t.text))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, m: &gpui::MouseDownEvent, _, cx| {
                 this.player.held = Some(knob);
                 this.turn(knob, along(place.get(), m.position.x), cx);
             }))
             .on_key_down(cx.listener(move |this, k: &KeyDownEvent, _, cx| {
-                let by = match k.keystroke.key.as_str() { "left" | "down" => -1., "right" | "up" => 1., _ => return };
+                let by = match k.keystroke.key.as_str() { "left" | "down" => -1., "right" | "up" => 1., "enter" if knob == Knob::Place && this.player.now.is_none() => {
+                    this.play_or_pause(cx);
+                    return cx.stop_propagation();
+                } _ => return };
                 match knob {
                     Knob::Place => this.go_by(by * 5., cx),
                     Knob::Volume => {
@@ -632,8 +771,6 @@ impl Drive {
                 }
                 cx.stop_propagation();
             }))
-            .child(div().w_full().h(em(4.)).rounded(em(2.)).bg(t.well).child(div().h_full().w(gpui::relative(part)).rounded(em(2.)).bg(t.text)))
-            .child(div().absolute().left(gpui::relative(part)).ml(em(-6.)).size(em(12.)).rounded_full().bg(t.text).border_1().border_color(t.edge))
             .child(canvas(move |b, _, _| seen.set(b), move |_, _, window, _| {
                 // The pointer may leave the line while it holds the knob. A
                 // short press ends before the next frame, so this listens
@@ -651,12 +788,50 @@ impl Drive {
             }).absolute().inset_0())
     }
 
+    // -- over the whole screen -----------------------------------------------------------
+
+    fn whole_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.player.whole = !self.player.whole;
+        self.stir();
+        if self.player.whole && !self.full {
+            self.show_full(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The window follows what the person asked for. What closes the view,
+    /// and a file that is no video, leave the whole screen too.
+    pub(super) fn fit_screen(&mut self, window: &mut Window) {
+        if !self.player.whole {
+            return;
+        }
+        if !self.full || !self.shown_file().is_some_and(|e| self.has_deck(&e)) {
+            self.player.whole = false;
+        }
+        if self.player.whole != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+    }
+
+    pub(super) fn on_whole_screen(&self) -> bool {
+        self.full && self.player.whole
+    }
+
+    pub(super) fn stir(&mut self) {
+        self.player.stirred = Some(Instant::now());
+    }
+
+    /// Nothing moved for a while, so only the pictures show.
+    pub(super) fn still(&self) -> bool {
+        self.on_whole_screen() && self.player.now.as_ref().is_some_and(|n| n.on) && self.player.stirred.is_none_or(|s| s.elapsed() > STILL)
+    }
+
     /// The knob goes to a part of its line.
     fn turn(&mut self, knob: Knob, part: f64, cx: &mut Context<Self>) {
         match knob {
             Knob::Volume => self.set_volume((part * 100.).round() as u32, cx),
-            Knob::Place => if let Some(now) = &mut self.player.now {
-                now.aim = now.reel.as_ref().map(|r| part * r.facts().seconds);
+            Knob::Place => if self.player.long > 0. {
+                self.player.aim = Some(part * self.player.long);
                 cx.notify();
             },
         }
@@ -665,12 +840,31 @@ impl Drive {
     /// A video goes to the place only now, so that it is not opened anew at
     /// every place on the way.
     fn let_go(&mut self, cx: &mut Context<Self>) {
-        self.player.held = None;
-        if let Some(at) = self.player.now.as_mut().and_then(|n| n.aim.take()) {
-            self.go_to(at, cx);
+        if self.player.held.take() == Some(Knob::Place) && let Some(at) = self.player.aim {
+            if self.player.now.is_some() {
+                self.player.aim = None;
+                self.go_to(at, cx);
+            } else {
+                self.play_or_pause(cx);
+            }
         }
         cx.notify();
     }
+}
+
+fn rail(t: Theme, part: f32) -> gpui::Div {
+    div().w_full().h(em(6.)).rounded(em(3.)).bg(t.well).child(div().h_full().w(gpui::relative(part)).rounded(em(3.)).bg(t.text))
+}
+
+fn ball(t: Theme, part: f32) -> gpui::Div {
+    div().absolute().left(gpui::relative(part)).ml(em(-7.)).size(em(14.)).rounded_full().bg(t.face()).border_1().border_color(t.edge)
+}
+
+/// The round key on a video that does not play yet.
+pub(super) fn round_key(t: Theme) -> gpui::Div {
+    div().size(em(64.)).flex_none().rounded_full().flex().items_center().justify_center().bg(t.face()).border_1().border_color(t.edge)
+        .shadow(vec![gpui::BoxShadow::new(px(0.), px(6.), theme::black(0.35)).blur_radius(px(20.))])
+        .child(gpui::svg().path("play").size(em(26.)).ml(em(2.)).text_color(t.ink))
 }
 
 fn ask_for(path: &str, form: Form) -> Value {
@@ -682,7 +876,7 @@ fn ask_for(path: &str, form: Form) -> Value {
 
 fn form_words(v: &Value) -> String {
     if v["playing"] == "server" {
-        return format!("Converted live by the server, {} by {}. It can read this video until you stop or choose Original.", v["width"], v["height"]);
+        return format!("Converted live by the server, {} by {}. It can read this video until you choose Original or leave it.", v["width"], v["height"]);
     }
     let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
     if v["playing"] == "copy" {

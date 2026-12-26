@@ -2175,24 +2175,31 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
     drive.update(cx, |d, _| d.program = "/nowhere/drive".into());
     press("row-0", cx);
     until("the sheet", &drive, cx, |d| !d.sheets.is_empty());
-    let at = spot("place-3", cx).at.center();
+    // Every quality is there before anything plays.
+    until("the copies", &drive, cx, |d| d.player.has_copies());
+    assert!(spot("quality-original", cx).on && !spot("quality-720", cx).on && spot("quality-360", cx).on);
+    let line = spot("video-place", cx).at;
+    let at = gpui::point(line.origin.x + line.size.width * 0.751, line.center().y);
     cx.simulate_mouse_move(at, None, Modifiers::default());
     assert_eq!(spot("moment", cx).label, "1:00");
-    press("place-3", cx);
+    cx.simulate_click(at, Modifiers::default());
     until("the player", &drive, cx, |_| !asks(&fake, "play").is_empty());
     until("the address", &drive, cx, |d| says(d, "Smaller copy, 1 by 1, 1 B."));
     assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t#t=60"));
     // Another program cannot play what the server sends, so what has no copy
     // does nothing here.
-    until("the copies", &drive, cx, |d| d.player.has_copies());
-    assert!(!spot("quality-720", cx).on && spot("quality-360", cx).on);
+    press("quality-720", cx);
     press("quality-360", cx);
     until("the low copy", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["low"] == true));
     assert_eq!(asks(&fake, "play").len(), 2);
-    // A video without a sheet has no track.
+    // A video without a sheet has a plain line, and no picture of a place.
     press("row-1", cx);
     until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));
-    assert!(spots("track", cx).is_empty() && spots("moment", cx).is_empty());
+    assert!(drive.read_with(cx, |d, _| d.film(&d.list.rows[1]).is_none()));
+    let line = spot("video-place", cx).at.center();
+    cx.simulate_mouse_move(line, None, Modifiers::default());
+    assert!(spots("moment", cx).is_empty());
+    assert!(!spots("play", cx).is_empty() && !spots("quality-720", cx).is_empty());
 }
 
 #[gpui::test]

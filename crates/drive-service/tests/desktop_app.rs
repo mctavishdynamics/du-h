@@ -202,14 +202,21 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         v.press("film.mp4");
         v.find("panel-name").is_some_and(|c| c.label == "film.mp4") && v.find("play").is_some()
     });
+    // Everything is there before it plays.
+    v.wait_for("quality-720");
+    v.wait_for("video-place");
+    v.picture("05-video-before");
     v.press("play");
-    v.wait_for("video-pause");
+    v.wait_for("Pause");
     v.wait_for("video");
     until("the video", || {
         v.find("video-at").is_some_and(|c| c.label != "0:00")
     });
     v.picture("05-video");
-    v.press("video-pause");
+    v.press("play");
+    until("the pause", || {
+        v.find("play").is_some_and(|c| c.label == "Play")
+    });
     v.picture("05-video-paused");
     let film = v.wait_for("video");
     let (x, y) = (film.x as u32 - 40, film.y as u32 - 40);
@@ -222,8 +229,8 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     until("the picture of the middle", || v.has_color(x, y, 80, 80));
     v.picture("05-video-middle");
     // Over the whole window the keys work, and closing it stops nothing.
-    v.press("full-screen");
-    v.wait_for("Go on");
+    v.press("video-full");
+    v.wait_for("Leave full screen");
     v.keys(&["space"]);
     v.wait_for("Pause");
     v.picture("05-video-whole");
@@ -241,7 +248,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     assert!(!v.wait_for("quality-360").on);
     let _converter = Converter::start(&w.service.url, convert, &scratch, "600000");
     v.press("photo.png");
-    v.wait_gone("video-pause");
+    v.wait_gone("video-place");
     until("the video again", || {
         v.press("film.mp4");
         v.find("panel-name").is_some_and(|c| c.label == "film.mp4") && v.find("play").is_some()
@@ -280,10 +287,13 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
             && v.find("video-at")
                 .is_some_and(|c| c.label.starts_with("2:"))
     });
-    v.press("stop");
-    v.wait_gone("video-pause");
+    // The time is a row of pictures once they are made. The one under the
+    // pointer shows with its time.
+    let film = v.wait_for("video-film");
+    let moment = v.point(&film, "moment", "05-video-film").label;
+    assert!(moment.starts_with("2:"), "{moment}");
     ok(&["trash", "/film.mp4"]);
-    v.wait_gone("video-pause");
+    v.wait_gone("video-place");
 
     // A photo that comes while the window is open gets its picture there.
     let late = files.join("late.png");

@@ -106,7 +106,6 @@ await steps("still", {}, async (p) => {
     if (!(await p.evaluate((w) => document.querySelector(`.panel ${w}`)?.same === true, what))) throw new Error(`${name} started again when ${other} came`);
   };
   await open("film.webm", "video", "Play");
-  await press(p, "Stop");
   await open("m-12.txt", "pre");
   await open("leaf.pdf", "canvas");
   step("a video, a text and a PDF stayed open while the vault changed");

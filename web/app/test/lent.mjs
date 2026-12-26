@@ -33,14 +33,32 @@ await steps("lent", {}, async (p) => {
   await choose(p, ["film.mp4", "old.avi"]);
   await row(p, "old.avi");
   await pick(p, "film.mp4");
+  // The choice is there before anything plays.
+  await shows(p, "Original on, 720p off, 360p off");
+  await see(p, "Plays the original.");
+  await shot(p, "player-before");
   await press(p, "Play");
   await see(p, "Original, ");
+  await until("it plays by itself", () => p.$eval(".panel video", (v) => v.currentTime > 0.5 && !v.paused));
   await new Promise((r) => setTimeout(r, 1000));
   await shows(p, "Original on, 720p off, 360p off");
-  await press(p, "Stop");
+  await press(p, "Pause");
+  await until("it stands", () => p.$eval(".panel video", (v) => v.paused));
+  await press(p, "Mute");
+  await until("no sound", () => p.$eval(".panel video", (v) => v.muted));
+  await press(p, "Sound on");
+  // The keys, once the picture was pressed.
+  await (await p.$(".show.plays")).click();
+  await until("it goes on", () => p.$eval(".panel video", (v) => !v.paused));
+  await p.keyboard.press("Space");
+  const was = await until("the pause", () => p.$eval(".panel video", (v) => v.paused && v.currentTime));
+  await p.keyboard.press("ArrowRight");
+  await until("5 seconds on", () => p.$eval(".panel video", (v, w) => v.currentTime > w + 4 && v.currentTime < w + 6, was));
+  await pick(p, "old.avi");
   step("a server without a converter offers nothing");
 
   await help("start");
+  await pick(p, "film.mp4");
   await press(p, "Play");
   await shows(p, "Original on, 720p, 360p");
   await at(p, 50);
@@ -80,16 +98,17 @@ await steps("lent", {}, async (p) => {
   await help("idle");
   step("stopped, the server holds nothing and the original plays");
 
-  // A file that this browser cannot decode itself.
-  await press(p, "Stop");
+  // A file that this browser cannot decode itself, and a quality that is
+  // chosen before it plays.
   await pick(p, "old.avi");
-  await press(p, "Play");
+  await shows(p, "Original on, 720p, 360p");
   await lend(p, 720);
   await press(p, "Play in 720p");
   await see(p, `${SAYS}, 1280 by 720`);
   await seen(p, [[12, true], [2, false]], 1280, 20);
-  await press(p, "Stop");
+  await pick(p, "film.mp4");
   await help("idle");
+  await pick(p, "old.avi");
   await press(p, "Play");
   await shows(p, "Original on, 720p, 360p");
   await gone(p, SAYS);
@@ -102,6 +121,20 @@ await steps("lent", {}, async (p) => {
   await see(p, "The server no longer sends this video");
   await shows(p, "Original on, 720p, 360p");
   step("a converter that started anew forgot the video, and the page says so");
+
+  // The widths of two telephones: every key in one row, and inside the page.
+  for (const width of [390, 360]) {
+    await p.setViewport({ width, height: 780 });
+    // An open file covers the list there.
+    if (width === 390) await pick(p, "old.avi");
+    await shows(p, "Original on, 720p, 360p");
+    const row = await p.$$eval(".deck .keys button", (all) => all.map((b) => b.getBoundingClientRect()).map((r) => [Math.round(r.top + r.height / 2), Math.round(r.right)]));
+    if (row.length !== 6 || new Set(row.map((r) => r[0])).size > 1 || row.some((r) => r[1] > width)) throw new Error(`the keys at ${width}: ${JSON.stringify(row)}`);
+    await shot(p, `player-${width}`);
+  }
+  await p.setViewport({ width: 1280, height: 800 });
+  await pick(p, "old.avi");
+  step("all keys fit a telephone");
 
   await lend(p, 720);
   await press(p, "Play in 720p");

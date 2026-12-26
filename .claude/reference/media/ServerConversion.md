@@ -24,7 +24,7 @@ How a person lets the server convert one video while they watch it on a slow con
 - The quality is a height of 720 or 360 lines, and no more than the source has. A change between the two needs no second permission while the server converts this version. After the original was chosen, the client asks again. The bitrates are those of the streaming copies.
 - The client asks for one piece after the other from a place on. A jump starts the conversion anew at that place. The converter works only a few pieces ahead and then waits.
 - The client keeps up to about half a minute ready ahead, so that a slow answer does not interrupt the sound. When nothing is ready any more, a desktop collects a few pieces before it goes on.
-- The player shows all the time that the server converts and can read the video. It ends when the person stops or chooses the original.
+- The player shows all the time that the server converts and can read the video. It ends when the person leaves the video or chooses the original.
 
 ## End
 

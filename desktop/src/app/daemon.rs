@@ -340,7 +340,6 @@ impl Drive {
         self.unpictured.clear();
         self.sheets.clear();
         self.stop_playing(cx);
-        self.moment = None;
         self.checked.clear();
         self.recovery = Value::Null;
         self.index = Value::Null;

@@ -133,7 +133,6 @@ try {
   );
   if (played.w !== 480 || Math.abs(played.at - 4) > 0.5) throw new Error(`playback: ${JSON.stringify(played)}`);
   await shot(p, "07-player");
-  await press(p, "Stop");
   step("played and sought a video from verified segments");
 
   // A collision asks, and a new version keeps the old one.
@@ -429,13 +428,10 @@ try {
   await pick(p, "tour.mkv");
   // The other computer makes the poster; the open panel shows it by itself.
   await until("the poster without another click", () => p.$(".show img"), 60000);
-  await until("the streaming copy", async () => {
-    await press(p, "Play");
-    await p.waitForFunction(() => /Smaller copy|converts it/.test(document.querySelector(".panel").innerText));
-    if (await p.evaluate(() => document.body.innerText.includes("Smaller copy, 1280 by 720"))) return true;
-    await press(p, "Stop");
-    await sleep(500);
-  }, 60000);
+  // So do its copy and its filmstrip.
+  await until("the streaming copy", () => p.evaluate(() => document.body.innerText.includes("Plays the smaller copy")), 60000);
+  await press(p, "Play");
+  await see(p, "Smaller copy, 1280 by 720");
   const copy = await until("the copy to play", () =>
     p.evaluate(async () => {
       const v = document.querySelector("video");
@@ -447,7 +443,8 @@ try {
   );
   if (copy.w !== 1280 || Math.abs(copy.at - 15) > 0.5) throw new Error(`the copy: ${JSON.stringify(copy)}`);
   // The scrub sheet shows the place under the pointer; a press goes there.
-  const track = await until("the scrub sheet", () => p.$(".scrub input"));
+  const frames = await until("the filmstrip", () => p.$$eval(".film .frame", (all) => all.length > 3 && all.length));
+  const track = await p.$(".film input");
   const line = await track.boundingBox();
   await p.mouse.move(line.x + line.width * 0.52, line.y + line.height / 2);
   const moment = await until("the picture of the place", () => p.$eval(".scrub .moment", (e) => e.textContent).catch(() => null));
@@ -455,14 +452,13 @@ try {
   await p.mouse.click(line.x + line.width * 0.26, line.y + line.height / 2);
   const there = await until("the player to go there", () => p.$eval("video", (v) => (v.currentTime < 10 && !v.seeking ? v.currentTime : null)));
   if (there < 3 || there > 8) throw new Error(`the press went to ${there}`);
-  const cut = await p.$eval(".panel .show", (e) => e.scrollHeight > e.clientHeight + 1);
-  if (cut) throw new Error("the player or the line that says what plays is cut off");
+  const cut = await p.$eval(".panel .deck", (e) => e.getBoundingClientRect().bottom > e.closest(".panel").getBoundingClientRect().bottom + 1);
+  if (cut) throw new Error(`the deck with ${frames} pictures is cut off`);
   await shot(p, "20-streaming-copy");
   await press(p, "Original");
   await see(p, "converts it while it plays");
   await press(p, "720p");
   await until("the copy again", () => p.$(".show video"));
-  await press(p, "Stop");
   step("played and sought the streaming copy that another computer made");
 
   // The other computer also reads what a text says; the search here finds

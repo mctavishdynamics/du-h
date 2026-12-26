@@ -9,10 +9,12 @@ export anchor PreviewPanel extends Surface:
         actions.
     entry: An item is selected, or a folder is open.
     shows:
-        - The large preview, or the player of @{VideoPlayback} with quality and
-            source or proxy shown.
-        - Below a video, the choice of quality of @{VideoPlayback} with one line
-            that says what plays. Where a server has the converter of
+        - The large preview, or for a video the player of @{VideoPlayback} with
+            its deck, also before it plays: the time as a row of pictures, the
+            controls, the choice of quality and one line that says what plays.
+            There is no button that ends the player: pause and another file do
+            that.
+        - In the choice of quality every quality is always there. Where a server has the converter of
             @{ServerConversion}, it also reaches the qualities without a stored
             copy, after a question that says what the server can read and for how
             long.
@@ -35,11 +37,13 @@ export anchor PreviewPanel extends Surface:
         - Full screen, a click on the preview or Space shows it over the whole
             window, with download, Enlarge, the previous and the next file and
             Close. The arrow keys go to the previous and the next file; Escape
-            and Back close it.
+            and Back close it. A press on a video plays it, and the key in its
+            deck shows it over the whole screen.
         - It shows the large preview, never the original, and loads the
             neighbours ahead. A video that plays goes on there.
-        - While a video plays in the desktop window, Space pauses it, the left
-            and right arrows go five seconds back and on, M mutes it, and Escape
+        - With a video, Space plays and pauses it and F is the key for the
+            whole screen. While it plays, the left and right arrows go five
+            seconds back and on and M mutes it. In the desktop window, Escape
             closes the view while the video goes on in the panel.
     actions:
         - Download as the first one, then the version history of a file, rename,

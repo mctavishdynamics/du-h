@@ -32,8 +32,13 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - The page keeps at most about half a minute ready ahead, starts anew at the key picture before a place that is not ready, and keeps nothing of what it made. FFmpeg loads only when a file needs it. The service sees only requests for encrypted ranges, as for every original.
 - The page says what it does: that it repacks, that it converts the pictures or only the sound, and that a sound cannot play. When the computer converts more slowly than the video plays, the page says so and names the smaller copy.
 - The loopback address of a desktop serves only programs of the same user of the computer, since others can read the address in the arguments of the player. It closes after 30 minutes without a request, and a connection ends after 10 minutes in which the player takes nothing.
-- Below a video is one choice of quality in every client: the original, 720 lines and 360 lines. The one that plays is marked, and one line beside it says what plays, from where, and whether the server can read it. The person chooses only the quality, and the client finds the way to it: a stored copy plays when there is one, and otherwise the client asks whether the server may convert the video under [ServerConversion](./ServerConversion.md#server-conversion).
-- A quality that cannot be had now is shown and cannot be chosen, with the reason. One that would be no smaller than the original is left out. A change of the quality goes on at the same place.
+- Every client has the same player. A deck lies below the pictures and covers nothing of them. It holds the time of the video, play and pause, mute and the volume, the place and the length, what plays, the quality, and the whole screen. It is the same before a video plays and while it plays, and nothing in it comes or goes.
+- The time of the video is a row of its own small pictures, from the scrub sheet. What is over is bright and what is to come is darker. The place under the pointer shows larger with its time. A press goes there, and starts the video there when it does not play yet. While there is no sheet, or too little room, the time is a plain line that works the same way.
+- Over the whole screen the deck lies on the pictures, and goes away while the video plays and nothing moves for three seconds.
+- In the deck is one choice of quality in every client: the original, 720 lines and 360 lines. The one that plays is marked, and one line beside it says what plays, from where, and whether the server can read it. The person chooses only the quality, and the client finds the way to it: a stored copy plays when there is one, and otherwise the client asks whether the server may convert the video under [ServerConversion](./ServerConversion.md#server-conversion).
+- All three are there for every video, also before it plays. A quality that cannot be had now is shown and cannot be chosen, with the
+- reason: there is no copy yet and no server converts, or the original
+- is as small already. A change of the quality goes on at the same place.
 - A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
 
 ## Desktop Player
@@ -42,7 +47,6 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - FFmpeg decodes in the sandbox of [DecoderIsolation](./DecoderIsolation.md#decoder-isolation). It has no
 - network: a bridge in the sandbox passes its requests to the window,
 - which passes them to that one address. It hands out raw pictures and sound, and the window draws and plays them.
-- The person can pause, go to any place, change the volume, mute, and choose the quality.
 - The time of the pictures leads and the sound follows it. When the connection is too slow, both wait, and the player says that it loads. Without a device for sound the pictures play alone, and the player says so.
 - Pictures are decoded no larger than 1920 by 1080 pixels, and only a few are held ahead.
 - It stops when another item is selected, another page opens, the window closes or the device locks.

@@ -300,6 +300,21 @@ impl Screen {
         self.settled();
     }
 
+    /// Points at a place, and looks at the window while the pointer is there.
+    /// The key that `settled` sends would end what shows under it.
+    #[allow(dead_code)]
+    #[track_caller]
+    pub fn point(&self, at: &Control, shows: &str, picture: &str) -> Control {
+        // A pointer that is there already moves nothing.
+        for by in [3, 0] {
+            let (x, y) = (at.x - by, at.y);
+            self.tool(&["mousemove", &x.to_string(), &y.to_string()]);
+        }
+        let seen = self.wait_for(shows);
+        self.save(picture);
+        seen
+    }
+
     fn tool(&self, args: &[&str]) {
         let st = Command::new(&self.tool)
             .env("DISPLAY", &self.display)

@@ -14,8 +14,8 @@ An item is selected, or a folder is open.
 
 ## Shows
 
-- The large preview, or the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with quality and source or proxy shown.
-- Below a video, the choice of quality of [VideoPlayback](../media/VideoPlayback.md#video-playback) with one line that says what plays. Where a server has the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), it also reaches the qualities without a stored copy, after a question that says what the server can read and for how long.
+- The large preview, or for a video the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with its deck, also before it plays: the time as a row of pictures, the controls, the choice of quality and one line that says what plays. There is no button that ends the player: pause and another file do that.
+- In the choice of quality every quality is always there. Where a server has the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), it also reaches the qualities without a stored copy, after a question that says what the server can read and for how long.
 - The full evidence strip under the name.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
@@ -26,9 +26,9 @@ An item is selected, or a folder is open.
 
 ## Viewer
 
-- Full screen, a click on the preview or Space shows it over the whole window, with download, Enlarge, the previous and the next file and Close. The arrow keys go to the previous and the next file; Escape and Back close it.
+- Full screen, a click on the preview or Space shows it over the whole window, with download, Enlarge, the previous and the next file and Close. The arrow keys go to the previous and the next file; Escape and Back close it. A press on a video plays it, and the key in its deck shows it over the whole screen.
 - It shows the large preview, never the original, and loads the neighbours ahead. A video that plays goes on there.
-- While a video plays in the desktop window, Space pauses it, the left and right arrows go five seconds back and on, M mutes it, and Escape closes the view while the video goes on in the panel.
+- With a video, Space plays and pauses it and F is the key for the whole screen. While it plays, the left and right arrows go five seconds back and on and M mutes it. In the desktop window, Escape closes the view while the video goes on in the panel.
 
 ## Actions
 

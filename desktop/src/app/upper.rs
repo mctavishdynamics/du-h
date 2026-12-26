@@ -433,7 +433,8 @@ impl Drive {
     fn stage(&mut self, t: Theme, e: &Value, room: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> El {
         let trash = self.view == View::Trash;
         let role = Self::role(e);
-        let video = role == "poster" && !trash;
+        let video = self.has_deck(e);
+        let whole = self.on_whole_screen();
         if !e["media"].is_null() && !trash {
             self.want_picture(e, role, cx);
             if self.full {
@@ -450,16 +451,17 @@ impl Drive {
         }
         let picture = if trash { None } else { self.picture_of(e, role).or_else(|| self.picture_of(e, "thumbnail")) };
         let plays = video && self.plays(e);
-        let track = if video && !plays { self.track(t, e, cx) } else { None };
-        let moment = if video && !plays { self.moment(e) } else { None };
-        let row = if video && (plays || !self.plays_inside()) { play::QUALITY } else { 0. };
-        let left = row + if plays { play::CONTROLS } else if track.is_some() { 34. } else { 0. };
-        let inner = size(room.width - 2. * ROOM, room.height - 2. * ROOM - left);
+        let left = if video && !whole { self.deck_height(e, room) } else { 0. };
+        // A video has the whole room to itself.
+        let edge = if video { 0. } else { ROOM };
+        let inner = size(room.width - 2. * edge, (room.height - 2. * edge - left).max(1.));
         let open = e.clone();
         let screen = if plays { self.screen(e, inner, cx) } else { None };
-        let bar = if plays { self.controls(t, e, cx) } else { None };
-        let quality = if video { self.quality(t, e, cx) } else { None };
-        let body: El = match (screen.or(moment), picture) {
+        let still = self.still();
+        let deck = if video && !still { Some(self.deck(t, e, room, cx)) } else { None };
+        let starts = video && !plays;
+        let shows_picture = picture.is_some();
+        let body: El = match (screen, picture) {
             (Some(m), _) => m,
             (_, Some(p)) => {
                 let own = p.clone().get_render_image(window, cx).map(|r| r.size(0).map(|n| i32::from(n) as f32 / self.scale / window.scale_factor()));
@@ -467,7 +469,9 @@ impl Drive {
                 let base = map::spot(div().id("preview"), "preview", format!("Preview of {}", text(e, "name"))).role(Role::Image).aria_label(format!("Preview of {}", text(e, "name"))).flex_none().cursor_pointer()
                     .on_click(cx.listener(move |this, c: &gpui::ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        if c.click_count() > 1 {
+                        if video {
+                            if c.click_count() == 1 { this.play_or_pause(cx) }
+                        } else if c.click_count() > 1 {
                             if this.clicked == text(&open, "id") && !this.full { this.open(&open, w, cx) }
                         } else if !this.full {
                             this.clicked.clear();
@@ -484,19 +488,19 @@ impl Drive {
                 let makes = !trash && !e["media"].is_null() && !self.unpictured.contains_key(&pictures::name(&key(e), role)) && self.can_write();
                 let of = self.list.path_of(e);
                 div().max_w(em(380.)).flex().flex_col().items_center().gap(em(12.))
-                    .child(gpui::svg().path(ui::kind_icon(e)).size(em(48.)).text_color(t.mark))
+                    .map(|d| if video { d.child(play::round_key(t).id("go").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.play_or_pause(cx)))) } else { d.child(gpui::svg().path(ui::kind_icon(e)).size(em(48.)).text_color(t.mark)) })
                     .child(map::spot(div().id("no-picture"), "no-picture", why.clone()).role(Role::Label).aria_label(why.clone()).w_full().text_center().text_color(t.soft).child(why))
                     .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
                     .into_any_element()
             }
         };
         let enlarged = self.enlarged;
-        div().relative().flex_1().min_h(em(0.)).flex().flex_col().bg(t.stage)
+        div().relative().flex_1().min_h(em(0.)).flex().flex_col().bg(if whole { gpui::black() } else if video { gpui::rgb(0x2b2b2b).into() } else { t.stage })
             .child(div().id("stage-room").flex_1().min_h(em(0.)).when(enlarged, |d| d.overflow_scroll())
-                .child(div().min_w_full().min_h_full().map(|d| if enlarged { d.w_auto() } else { d.size_full() }).p(em(ROOM)).flex().items_center().justify_center().child(body)))
-            .when_some(track, |d, track| d.child(div().flex_none().px(em(ROOM)).pb(em(16.)).child(track)))
-            .children(bar)
-            .children(quality)
+                .child(div().min_w_full().min_h_full().map(|d| if enlarged { d.w_auto() } else { d.size_full() }).p(em(edge)).flex().items_center().justify_center().relative().child(body)
+                    // The press goes through it to the picture below.
+                    .when(starts && shows_picture, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().child(play::round_key(t))))))
+            .children(deck.map(|deck| if whole { div().absolute().bottom_0().left_0().right_0().child(deck).into_any_element() } else { deck }))
             .child(shade())
             .into_any_element()
     }
@@ -506,15 +510,8 @@ impl Drive {
         let all = self.files_here();
         let at = all.iter().position(|i| text(&self.list.rows[*i], "id") == text(e, "id"));
         let mut out = Vec::new();
-        if e["media"] == "video-poster" && self.view != View::Trash {
-            let path = self.list.path_of(e);
-            out.push(if self.plays(e) {
-                button(t, "stop", "Stop", Kind::Plain, true, cx.listener(|this, _, _, cx| this.stop_playing(cx)))
-            } else {
-                ui::unless(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| this.play_from(&path, play::Form::Copy, 0., cx))), self.online, AWAY)
-            }.w(em(76.)).px(em(0.)).into_any_element());
-        }
-        if self.has_picture(e) && !self.plays(e) && (self.full || self.width >= 640.) {
+        let video = self.has_deck(e);
+        if self.has_picture(e) && !video && (self.full || self.width >= 640.) {
             out.push(button(t, "enlarge", if self.enlarged { "Fit" } else { "Enlarge" }, Kind::Plain, true, cx.listener(|this, _, _, cx| {
                 this.enlarged = !this.enlarged;
                 cx.notify();
@@ -528,6 +525,10 @@ impl Drive {
                     .map(|d| if on { d.rounded_l(em(0.)).border_l_0().w(em(27.)) } else { d.rounded_r(em(0.)) })
             };
             out.push(div().flex_none().flex().child(half("step-back", "left", "The file before", false, at > 0, cx)).child(half("step-on", "right", "The next file", true, at + 1 < all.len(), cx)).into_any_element());
+        }
+        // The deck of a video has its own key for the whole screen.
+        if video && !self.full {
+            return out;
         }
         out.push(if self.full {
             button(t, "viewer-close", "Close", Kind::Plain, true, cx.listener(|this, _, _, cx| this.close_full(cx))).w(em(96.)).px(em(0.))
@@ -549,11 +550,16 @@ impl Drive {
         };
         let narrow = self.slim();
         let (wide, high) = (self.width, self.height);
-        let stage = self.stage(t, &e, size(wide, high - parts::BAR), window, cx);
+        let whole = self.on_whole_screen();
+        let stage = self.stage(t, &e, size(wide, if whole { high } else { high - parts::BAR }), window, cx);
         let buttons = self.stage_buttons(t, &e, true, cx);
         let title = columns::shorten(text(&e, "name"), wide - if narrow { 464. } else { 564. }, |s| self.wide(s, true, window));
         Some(div().id("viewer").role(Role::Dialog).aria_label(format!("Preview of {}", text(&e, "name"))).occlude().absolute().inset_0().flex().flex_col().bg(t.stage)
             .track_focus(&self.full_focus)
+            .when(whole, |d| d.bg(gpui::black()).on_mouse_move(cx.listener(|this, _, _, cx| {
+                if this.still() { cx.notify() }
+                this.stir();
+            })))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // On a button the keys are the button's.
                 let own = this.full_focus.is_focused(window);
@@ -568,13 +574,13 @@ impl Drive {
                 }
                 cx.stop_propagation();
             }))
-            .child(bar(t).child(div().flex_1().min_w(em(0.)).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(!whole, |d| d.child(bar(t).child(div().flex_1().min_w(em(0.)).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .when(self.view != View::Trash, |d| d.child(ui::unless(if narrow {
                     ui::square(t, "viewer-download", "download", "Download", self.online, cx.listener(|this, _, _, cx| this.download(cx)))
                 } else {
                     ui::frame(t, "viewer-download", "Download".into(), Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))).child(icon("download", t.ink)).child("Download")
                 }, self.online, AWAY)))
-                .children(buttons))
+                .children(buttons)))
             .child(stage)
             .into_any_element())
     }
@@ -811,7 +817,7 @@ impl Drive {
         let high = (self.height - self.bars.get() - BAR - FOOT - line).max(120.);
         if let Some(e) = self.large() {
             let title = columns::shorten(text(&e, "name"), self.width - 384., |s| self.wide(s, true, window));
-            let part = (high * 0.45).clamp(130., 420.);
+            let part = (high * 0.45).clamp(130., 420.) + if self.has_deck(&e) { 60. } else { 0. };
             let stage = self.stage(t, &e, size(self.width, part), window, cx);
             let buttons = self.stage_buttons(t, &e, true, cx);
             let side = self.details(t, 0., cx);

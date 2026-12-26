@@ -56,7 +56,8 @@ export anchor ServerConversion:
             answer does not interrupt the sound. When nothing is ready any more, a
             desktop collects a few pieces before it goes on.
         - The player shows all the time that the server converts and can read
-            the video. It ends when the person stops or chooses the original.
+            the video. It ends when the person leaves the video or chooses the
+            original.
     end:
         - The converter forgets the key and all that it made when the player
             stops, another video starts, the device locks, no request comes for

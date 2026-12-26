@@ -51,7 +51,6 @@ await steps("repack", {}, async (p) => {
       });
     }));
   if (ended < 119) throw new Error(`it ended at ${ended}`);
-  await press(p, "Stop");
   step("it played on over what was ready, to its end");
 
   // The page converts what has no decoder here, and only that.
@@ -83,8 +82,7 @@ await steps("repack", {}, async (p) => {
     });
     if (heard.on < 1.5 || heard.most < 0.02) throw new Error(`${name}: ${JSON.stringify(heard)}`);
     await shot(p, `repack-${name}`);
-    await press(p, "Stop");
-    step(`${name} played with its sound at three places`);
+      step(`${name} played with its sound at three places`);
   }
 
   await pick(p, "broken.avi");

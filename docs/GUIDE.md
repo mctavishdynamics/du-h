@@ -262,21 +262,26 @@ What is in a bucket of yours stays there.
 A computer with FFmpeg and bubblewrap makes the previews of your files. The service never does it, since it
 cannot read them.
 
-- **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
-  what is there. A press goes to that place. The bar comes once a computer has made the small pictures for it.
+- **Watch a video.** Press the picture or the play key. The controls below it are the same in the browser and in
+  the desktop app, and stand there before the video plays too. Space pauses, the left and right keys go 5 seconds,
+  **M** mutes. The key at the right end shows the video over the whole screen; there the controls go away after
+  3 seconds and come back when you move the pointer.
+- **Find a place in a video.** The time of the video is a row of small pictures from it. Point at one to see it
+  larger with its time, and press to go there. Until a computer has made these pictures, a plain line stands there
+  and works the same way.
 - **Watch without a copy.** The desktop app on Linux plays nearly every video itself, straight from the original.
   A browser plays what it can decode. The page repacks or converts the rest while it plays, such as the recording
   of a camera (`.mts`), an old `.avi`, `.wmv` or `.flv`, and Dolby or DTS sound. That is work for the computer in
   front of you: when it is too slow for a very large video, the page says so, and a copy that another computer
   makes plays without that.
-- **Watch on a slow connection.** Below a video you choose its quality: Original, 720p or 360p. The pressed-in one
-  is what plays, and the line beside it says where it comes from. A computer of yours with FFmpeg makes both
+- **Watch on a slow connection.** Below every video you choose its quality: Original, 720p or 360p, also before it
+  plays. The pressed-in one is what plays, and the line beside it says where it comes from. A computer of yours with FFmpeg makes both
   smaller copies by itself; the original stays as it is, and the copies count in the space of your vault. A quality
-  that is gray cannot be had yet. The command line has `drive play <file> --low`.
+  that is gray cannot be had now; point at it to see why. The command line has `drive play <file> --low`.
 - **Let the server convert one video.** Where the operator switched it on, 720p and 360p also work before such a
   copy exists; in the desktop app this is for Linux. The app asks first, and the server then converts the video
   live while you watch and saves nothing. For that it gets the key of this one video. It keeps the key only in
-  memory and forgets it when you press Stop, choose Original, lock, or leave the video for 3 minutes, and the next
+  memory and forgets it when you choose Original, open another file, lock, or leave the video for 3 minutes, and the next
   time the app asks again. Meanwhile whoever controls the server can read the video, and could copy its key, which
   goes on opening this version of the file. When that is not all right for a video, wait for the copies above:
   they are made at home, and the server reads nothing.

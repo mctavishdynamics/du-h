@@ -322,8 +322,6 @@ pub struct Drive {
     unpictured: HashMap<String, String>,
     /// The measures of the scrub sheets among the pictures.
     sheets: HashMap<String, Value>,
-    /// The place in a video that the pointer is on.
-    moment: Option<(String, u64)>,
     /// The video that plays in the window.
     player: play::Player,
     /// The one column of a narrow window shows tiles.
@@ -665,7 +663,6 @@ impl Drive {
             pictures: Pictures::new(),
             unpictured: HashMap::new(),
             sheets: HashMap::new(),
-            moment: None,
             player: play::Player::new(cx),
             grid: kept.grid,
             tiles: kept.tiles,
@@ -1004,6 +1001,7 @@ impl Render for Drive {
         self.settle_focus(window, cx);
         self.keep_keyboard(window, cx);
         self.pictures.frame();
+        self.fit_screen(window);
         let viewer = if open { self.viewer(t, window, cx) } else { None };
         // Nothing behind a preview over the whole window is drawn.
         let body: El = if viewer.is_some() {
