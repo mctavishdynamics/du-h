@@ -1,3 +1,4 @@
+from ../media/ServerConversion import ServerConversion
 from ./DatabaseOperations import DatabaseOperations
 from ./Installation import Installation
 from ./PublishedVersions import PublishedVersions
@@ -40,8 +41,9 @@ export anchor ServerUpdate:
             files through the proxy, and the way back from an update that fails.
             In an emergency the operator can leave this out.
     images:
-        - A version has two images: the image of the service, and the image of
-            the container of the backups of @{DatabaseOperations}. Each image is
+        - A version has the image of the service and the image of the container
+            of the backups of @{DatabaseOperations}. A server that has switched
+            on @{ServerConversion} also takes the image of the converter. Each image is
             named by the version.
         - The server pulls the images that @{PublishedVersions} describes. They
             passed every check and the trial of the update, so the task neither

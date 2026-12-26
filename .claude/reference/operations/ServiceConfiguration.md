@@ -34,6 +34,10 @@ The PostgreSQL connection string.
 - For a directory on the server, the bytes that permanent data, staging ciphertext and previews may each take, as [Placement](../storage/Placement.md#placement) describes.
 - The state of a target, as [StorageTargets](../storage/StorageTargets.md#storage-targets) describes it.
 
+### Converter
+
+- The address of the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), inside the network of the deployment. Without this setting the server converts nothing and offers nothing.
+
 ### Placement
 
 - Whether the objects are spread over the targets, and how many targets keep each object, as [Placement](../storage/Placement.md#placement) describes. Without these every target holds everything.

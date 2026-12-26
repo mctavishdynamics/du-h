@@ -2188,6 +2188,46 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_server_converts_only_after_the_question(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("view", "folder") => {
+            let mut all = vault(r)?;
+            all["entries"] = json!([
+                {"id": "v.mp4", "name": "v.mp4", "kind": "file", "media": "video-poster", "version": "v", "revision": 1, "versions": 1},
+                {"id": "w.mp4", "name": "w.mp4", "kind": "file", "media": "video-poster", "version": "w", "revision": 1, "versions": 1},
+            ]);
+            Ok(all)
+        }
+        ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
+        ("convertible", _) => Ok(json!({"convertible": true})),
+        ("play", _) if r["server"].is_u64() => Ok(json!({"playing": "server", "url": "http://127.0.0.1:1/t", "width": 640, "height": 360, "seconds": 60, "rate": 25, "sound": false})),
+        ("stop-playing", _) => Ok(json!({"stopped": true})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 2);
+    // Only a computer that plays in the window offers it.
+    drive.update(cx, |d, _| d.program = "/usr/bin/true".into());
+    if !drive_daemon::reel::ready("/usr/bin/true".as_ref()) {
+        return;
+    }
+    press("row-0", cx);
+    until("the offer", &drive, cx, |_| !asks(&fake, "convertible").is_empty());
+    until("the key", &drive, cx, |d| d.list.picked().len() == 1);
+    press("lend", cx);
+    press("lines-360", cx);
+    press("modal-cancel", cx);
+    assert!(asks(&fake, "play").is_empty());
+    press("lend", cx);
+    press("lines-360", cx);
+    press("modal-ok", cx);
+    until("the converter", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["server"] == 360));
+    // Another video ends it, and only it.
+    press("row-1", cx);
+    until("the end", &drive, cx, |_| asks(&fake, "stop-playing").iter().any(|r| r["url"] == "http://127.0.0.1:1/t"));
+}
+
+#[gpui::test]
 fn an_owner_orders_a_worker(cx: &mut TestAppContext) {
     let fake = Fake::start(move |r| match text(r, "op") {
         "devices" => Ok(json!({"devices": [

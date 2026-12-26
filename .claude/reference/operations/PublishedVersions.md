@@ -13,7 +13,7 @@ What GitHub builds and publishes for each push to the main branch, so that a ser
 
 ## Images
 
-- The image of the service and the image of the backups go to the registry of GitHub. Each is named by the first 12 characters of the identifier of its commit, by its version, and by `latest`.
+- The images of the service, of the backups and of the converter of [ServerConversion](../media/ServerConversion.md#server-conversion) go to the registry of GitHub. Each is named by the first 12 characters of the identifier of its commit, by its version, and by `latest`.
 - They are the images that the checks tried, and not a second build of them. The trial updates the version that was published before.
 - They hold no key, no secret and no setting of a deployment.
 

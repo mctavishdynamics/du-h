@@ -44,6 +44,10 @@ Whoever controls a storage target, such as an S3-compatible provider, the owner 
 
 An enrolled device that runs unattended on a machine that the owner controls, with a narrow grant for media, index or verification work.
 
+## Converter
+
+A program beside the service that converts one video at a time while a person watches it. It acts only with the permission of that person, and whoever runs the server can see what it sees.
+
 ## Recovery Holder
 
 Whoever holds a recovery key file of the vault. With read access to the archive this person can read every recoverable version.

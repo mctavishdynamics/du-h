@@ -4,6 +4,11 @@
 #
 #   docker build -f deploy/worker/Containerfile -t drive-worker .
 #
+# The stage `converter` is the program beside a service that converts one video
+# at a time for a person who allows it. It has no volume and keeps nothing:
+#
+#   docker build -f deploy/worker/Containerfile --target converter -t drive-converter .
+#
 # Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 
 FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
@@ -21,15 +26,22 @@ RUN --mount=type=cache,id=drive-worker-registry,target=/usr/local/cargo/registry
  && DRIVE_COMMIT="$DRIVE_COMMIT" cargo build --release --locked ${JOBS:+--jobs "$JOBS"} -p drive-daemon --bin drive \
  && install -D target/release/drive /out/drive
 
-FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tools
 # The decoders, and the sandbox that each of them runs in.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bubblewrap ca-certificates ffmpeg poppler-utils tzdata \
- && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 10002 --no-create-home --home-dir /var/lib/drive-worker --shell /usr/sbin/nologin drive-worker \
- && install -d -m 700 -o drive-worker -g drive-worker /var/lib/drive-worker
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/drive /usr/local/bin/drive
 COPY LICENSE /usr/share/doc/drive/LICENSE
+
+FROM tools AS converter
+USER 10003:10003
+WORKDIR /tmp
+ENTRYPOINT ["drive", "convert"]
+
+FROM tools
+RUN useradd --uid 10002 --no-create-home --home-dir /var/lib/drive-worker --shell /usr/sbin/nologin drive-worker \
+ && install -d -m 700 -o drive-worker -g drive-worker /var/lib/drive-worker
 USER drive-worker
 ENV DRIVE_HOME=/var/lib/drive-worker
 VOLUME /var/lib/drive-worker

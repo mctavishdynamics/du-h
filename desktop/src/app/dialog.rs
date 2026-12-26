@@ -464,6 +464,7 @@ impl Drive {
                 self.field(t, "Repeat it", &self.fields.repeat),
                 dim("It is for this computer only. Your other devices keep theirs."),
             ], vec![cancel("Cancel", cx), ok(if busy { "Changing…" } else { "Change it" }, cx)]),
+            Modal::Lend { path, lines } => self.lend_dialog(t, path, *lines, cx),
             Modal::Lock => {
                 let names = self.unfinished();
                 let mut body = vec![p(match names.len() {

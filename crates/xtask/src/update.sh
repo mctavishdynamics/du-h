@@ -151,14 +151,14 @@ main() {
     upgraded=yes
   fi
   rm -rf .old && mkdir .old
-  for f in compose.yaml restore.sh upgrade-database.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
+  for f in compose.yaml seccomp.json restore.sh upgrade-database.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
   mv "$files"/* . && rmdir "$files"
   version "$new"
   if [ -n "$upgraded" ] && ! ./upgrade-database.sh; then upgraded=; back; fi
   start || back
   rm -rf .old
   # The version before stays for a return by hand; older ones go.
-  for image in ${images}drive-service ${images}drive-backup drive-service drive-backup; do
+  for image in ${images}drive-service ${images}drive-backup ${images}drive-converter drive-service drive-backup; do
     docker images --format '{{.Tag}}' "$image" | grep -xE '[0-9a-f]{7,40}' | grep -vxF -e "$new" -e "$old" | while read -r t; do
       docker rmi "$image:$t" >/dev/null || true
     done

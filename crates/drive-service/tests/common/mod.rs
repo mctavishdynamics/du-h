@@ -1609,3 +1609,34 @@ pub fn vault_of(w: &World, subject: &str) -> (Session, drive_archive::kit::Kit, 
     s.segment_bytes = 1024 * 1024;
     (s, made.kit, vault)
 }
+
+/// The program that converts videos beside a service. It ends with this.
+pub struct Converter(Child);
+
+impl Drop for Converter {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Converter {
+    /// Each video that it holds has a folder in `scratch`.
+    pub fn start(service: &str, port: u16, scratch: &Path, idle_ms: &str) -> Self {
+        let child = Command::new(workspace_bin("drive-daemon", "drive"))
+            .args(["convert", "--service", service, "--listen"])
+            .arg(format!("127.0.0.1:{port}"))
+            .env("TMPDIR", scratch)
+            .env("DRIVE_TEST_CONVERT_IDLE_MS", idle_ms)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let this = Self(child);
+        let end = Instant::now() + Duration::from_secs(20);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < end, "the converter never listened");
+            lasts(Duration::from_millis(50));
+        }
+        this
+    }
+}

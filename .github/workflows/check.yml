@@ -59,8 +59,10 @@ jobs:
           [ -e $icd/lvp_icd.json ] || sudo ln -s "$(ls $icd/lvp_icd*.json | head -1)" $icd/lvp_icd.json
       - run: cargo xtask test-setup
       - name: The image of a worker, for its test
-        run: docker build -q -f deploy/worker/Containerfile -t drive-worker-test .
-      - env: { DRIVE_TEST_WORKER_IMAGE: drive-worker-test }
+        run: |
+          docker build -q -f deploy/worker/Containerfile -t drive-worker-test .
+          docker build -q -f deploy/worker/Containerfile --target converter -t drive-converter-test .
+      - env: { DRIVE_TEST_WORKER_IMAGE: drive-worker-test, DRIVE_TEST_CONVERTER_IMAGE: drive-converter-test }
         run: |
           . target/test-env.sh
           scripts/conformance.sh
@@ -86,7 +88,7 @@ jobs:
             before=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' $image:latest)
             docker tag $image:latest $image:$before
           done
-      # Builds both images and tries them as they go to a server.
+      # Builds the images and tries them as they go to a server.
       - run: cargo xtask test-deploy
       - run: deploy/backup/test.sh
       - run: deploy/backup/upgrade-test.sh
@@ -96,7 +98,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           v=$(git rev-parse --short=12 HEAD)
-          docker save ghcr.io/mctavishdynamics/drive-service:$v ghcr.io/mctavishdynamics/drive-backup:$v | zstd -T0 -q >images.tar.zst
+          docker save ghcr.io/mctavishdynamics/drive-service:$v ghcr.io/mctavishdynamics/drive-backup:$v ghcr.io/mctavishdynamics/drive-converter:$v | zstd -T0 -q >images.tar.zst
           ls -l images.tar.zst
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -127,7 +129,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           zstd -dc artifacts/images/images.tar.zst | docker load
           commit=${GITHUB_SHA::12}
-          for i in service backup; do
+          for i in service backup converter; do
             image=ghcr.io/mctavishdynamics/drive-$i
             for tag in "$commit" "$VERSION" latest; do
               docker tag $image:$commit $image:$tag
@@ -146,6 +148,6 @@ jobs:
 
           Linux is supported. **On Windows and macOS the drive is new and little tried:** keep a copy of your files there. Those packages have no signature, so the system warns at the first start.
 
-          The images of the service: \`ghcr.io/mctavishdynamics/drive-service:$VERSION\` and \`drive-backup:$VERSION\`.
+          The images of the service: \`ghcr.io/mctavishdynamics/drive-service:$VERSION\`, \`drive-backup:$VERSION\` and \`drive-converter:$VERSION\`.
           TEXT
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Drive $VERSION" --notes-file ../notes.md ./*

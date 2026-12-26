@@ -33,6 +33,7 @@ use drive_client::view::{
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, Store};
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
+use drive_remote::conversion::Lent;
 use drive_remote::http::Http;
 use drive_remote::{media_job, profile, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
@@ -281,6 +282,8 @@ pub struct Service {
     fragments: ContentIndex,
     fragments_after: String,
     fragments_asked: HashSet<Id>,
+    /// The video that the server converts now.
+    lent: Option<Lent>,
     counter: u64,
 }
 
@@ -298,6 +301,7 @@ impl Service {
             fragments: ContentIndex::default(),
             fragments_after: String::new(),
             fragments_asked: HashSet::new(),
+            lent: None,
             counter: 0,
         })
     }
@@ -326,6 +330,12 @@ impl Service {
     }
 
     /// A signed request that the page sends itself.
+    fn lent(&mut self) -> Result<&mut Lent> {
+        self.lent
+            .as_mut()
+            .ok_or_else(|| ArchiveError::missing("the server converts nothing for this page"))
+    }
+
     fn signed(&self, method: &str, path: &str, digest: &Digest) -> Value {
         let (url, head) = self.remote.prepare(method, path, digest);
         let head: serde_json::Map<String, Value> = head
@@ -839,6 +849,38 @@ pub fn dispatch(
         }
         // The plan of the streaming copy, in the form of `readPlan`; the
         // attachment is the answer to `sidecarsRequest`.
+        // The server converts one video while the person watches: whether it
+        // can, what lends it the version, and the pieces that come back.
+        "converterRequest" => svc.signed("GET", &Lent::start_path(vault), &Digest::of(&[])),
+        "lend" => {
+            let (_, v) = version(s, req)?;
+            let (lent, start) = Lent::new(s, &v, text(req, "converter")?, number(req, "lines")?)?;
+            svc.lent = Some(lent);
+            *output = serde_json::to_vec(&start).expect("a request serializes");
+            svc.signed("POST", &Lent::start_path(vault), &Digest::of(output))
+        }
+        "lendOpen" => {
+            let f = svc.lent()?.began(input)?;
+            json!({ "seconds": f.milliseconds as f64 / 1000., "width": f.width, "height": f.height,
+                    "type": f.content_type })
+        }
+        "convertedRequest" => {
+            let n = |k| number(req, k);
+            let path = svc.lent()?.piece_path(n("run")?, n("piece")?, n("at")?);
+            svc.signed("GET", &path, &Digest::of(&[]))
+        }
+        "convertedOpen" => {
+            *output = svc.lent()?.open(input)?;
+            json!({})
+        }
+        "takeBackRequest" => {
+            let path = svc.lent()?.path();
+            svc.signed("DELETE", &path, &Digest::of(&[]))
+        }
+        "lentForget" => {
+            svc.lent = None;
+            json!({})
+        }
         "proxyPlan" => {
             let (n, v) = version(s, req)?;
             let list: wire::Sidecars = serde_json::from_slice(input)

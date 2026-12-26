@@ -27,6 +27,7 @@ observes: The visible fields of [ObservableMetadata](./ObservableMetadata.md#obs
 suppresses: Requests, jobs, pairings and the newest revisions. A client that saw a newer head detects the suppression.
 modifies: Nothing undetected. A changed byte fails authentication; a substituted key fails pairing verification.
 retains: All ciphertext ever uploaded, including versions that the owner purged.
+conversion: Where a person let the server convert a video under [ServerConversion](../media/ServerConversion.md#server-conversion), a hostile server learns the version key of that version and can keep it. It learns nothing of any other version.
 ```
 
 ## Hostile Storage

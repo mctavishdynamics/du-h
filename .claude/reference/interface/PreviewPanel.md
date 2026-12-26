@@ -15,6 +15,7 @@ An item is selected, or a folder is open.
 ## Shows
 
 - The large preview, or the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with quality and source or proxy shown.
+- Where a server has the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), a way to let it convert this video. A question says before what the server can read and for how long. While it converts, the player says so and has a way to stop it.
 - The full evidence strip under the name.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.

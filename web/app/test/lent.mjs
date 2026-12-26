@@ -1,0 +1,104 @@
+// The server converts a video that the person lent it, and forgets it. The
+// caller starts, restarts and looks at the converter.
+//
+//   node test/lent.mjs <page url> <work folder>
+
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { at, choose, files, gone, help, newVault, pick, press, row, see, shot, step, steps, until } from "./lib.mjs";
+
+// Gray for 40 seconds, then red.
+execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i",
+  "color=gray:size=1920x1080:rate=25:duration=40[a];color=red:size=1920x1080:rate=25:duration=30[b];[a][b]concat,noise=alls=4:allf=t",
+  "-f", "lavfi", "-i", "sine=duration=70", "-t", "70", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "34", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "aac", join(files, "film.mp4")]);
+execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-ss", "35", "-i", join(files, "film.mp4"), "-t", "20", "-c:v", "mpeg4", "-c:a", "ac3", join(files, "old.avi")]);
+
+const OFFER = "Let the server convert it…";
+const SAYS = "The server converts this video for you";
+const lend = async (p, lines) => {
+  await press(p, OFFER);
+  await see(p, "could copy its key");
+  if (lines) await p.click(`::-p-xpath(//label[contains(., "${lines} lines")])`);
+};
+const seen = async (p, places, wide, long) => {
+  for (const [t, red] of places) {
+    const s = await at(p, t);
+    if (Math.abs(s.at - t) > 0.5 || s.red !== red || s.wide !== wide || Math.abs(s.long - long) > 0.5) throw new Error(`at ${t}: ${JSON.stringify(s)}`);
+  }
+};
+
+await steps("lent", {}, async (p) => {
+  await newVault(p);
+  await choose(p, ["film.mp4", "old.avi"]);
+  await row(p, "old.avi");
+  await pick(p, "film.mp4");
+  await press(p, "Play");
+  await see(p, "Playing the original");
+  await new Promise((r) => setTimeout(r, 1000));
+  await gone(p, OFFER);
+  await press(p, "Stop");
+  step("a server without a converter offers nothing");
+
+  await help("start");
+  await press(p, "Play");
+  await see(p, OFFER);
+  await at(p, 50);
+  await lend(p, 360);
+  await shot(p, "lent-question");
+  await press(p, "Cancel");
+  await see(p, "Playing the original");
+  await help("idle");
+  step("the question alone gives nothing");
+
+  await lend(p, 360);
+  await press(p, "Let it convert");
+  await see(p, `${SAYS}, 640 by 360`);
+  await until("the place where the original was", () => p.$eval(".panel video", (v) => v.readyState > 1 && v.currentTime >= 50 && v.currentTime < 60));
+  await shot(p, "lent");
+  await seen(p, [[45, true], [5, false], [60, true], [20, false], [66, true]], 640, 70);
+  const ended = await until("the end", () =>
+    p.$eval(".panel video", async (v) => {
+      v.muted = true;
+      await v.play();
+      return new Promise((r) => (v.addEventListener("ended", () => r(v.currentTime), { once: true }), setTimeout(() => r(null), 20000)));
+    }));
+  if (ended < 69) throw new Error(`it ended at ${ended}`);
+  step("the server sent it smaller, from the same place, at five places and to the end");
+
+  await press(p, "Stop converting");
+  await see(p, "Playing the original");
+  await gone(p, SAYS);
+  await help("idle");
+  step("stopped, the server holds nothing and the original plays");
+
+  // A file that this browser cannot decode itself.
+  await press(p, "Stop");
+  await pick(p, "old.avi");
+  await press(p, "Play");
+  await lend(p);
+  await press(p, "Let it convert");
+  await see(p, `${SAYS}, 1280 by 720`);
+  await seen(p, [[12, true], [2, false]], 1280, 20);
+  await press(p, "Stop");
+  await help("idle");
+  await press(p, "Play");
+  await see(p, OFFER);
+  await gone(p, SAYS);
+  step("the next look at a video asks again");
+
+  await lend(p);
+  await press(p, "Let it convert");
+  await see(p, SAYS);
+  await help("start");
+  await see(p, "The server no longer sends this video");
+  await see(p, OFFER);
+  step("a converter that started anew forgot the video, and the page says so");
+
+  await lend(p);
+  await press(p, "Let it convert");
+  await see(p, SAYS);
+  await press(p, "Lock");
+  await see(p, "Unlock");
+  await help("idle");
+  step("locked, the server holds nothing");
+});

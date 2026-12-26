@@ -20,7 +20,7 @@ export test BrowserVideoGetsItsProxyFromAWorkerOnce:
         authorized worker later publishes one encrypted proxy bound to that
         version, and a second worker's result with a stale lease or an older
         recipe is refused, so the pending preview resolves once. No server
-        decodes the video.
+        decodes the video, since nobody allowed it.
     against: spec
     tags: [media, worker]
 

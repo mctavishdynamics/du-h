@@ -4,6 +4,7 @@ from ./DecoderIsolation import DecoderIsolation
 from ./DerivativeRecipes import DerivativeRecipes
 from ./MediaDefaults import MediaDefaults
 from ./ProcessingJobs import ProcessingJobs
+from ./ServerConversion import ServerConversion
 
 export anchor VideoPlayback:
     description:
@@ -150,7 +151,8 @@ export anchor VideoPlayback:
     fallback:
         When no client can decode the format, the upload still completes, the
         processing waits for an authorized endpoint, and the original can be
-        downloaded. No server ever decodes plaintext.
+        downloaded. No server decodes plaintext, except one video at a time that a
+        person lets it convert under @{ServerConversion}.
     whileUploading:
         - While a desktop uploads a picture, a video or a PDF for longer than a
             few seconds, and it can make previews, it makes one small picture of

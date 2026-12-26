@@ -26,7 +26,13 @@ pub(super) enum Form {
     Copy,
     Original,
     Low,
+    /// The server converts it, to so many lines. The person agreed to it for
+    /// this one video.
+    Server(u64),
 }
+
+/// What the window says when a video that the server converts ends early.
+const LOST: &str = "The server no longer sends this video. It forgets a video after a pause of a few minutes.";
 
 /// Which knob of the bar the pointer holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -41,6 +47,8 @@ pub(super) struct Playing {
     run: u64,
     key: String,
     path: String,
+    /// Where the daemon serves it.
+    url: String,
     pub(super) form: Form,
     clock: Arc<Clock>,
     reel: Option<Arc<Reel>>,
@@ -67,11 +75,14 @@ pub(super) struct Player {
     held: Option<Knob>,
     places: [Rc<Cell<Bounds<Pixels>>>; 2],
     bar: FocusHandle,
+    /// The video for which that was asked last, and whether the server has a
+    /// converter.
+    able: Option<(String, bool)>,
 }
 
 impl Player {
     pub(super) fn new(cx: &mut Context<Drive>) -> Self {
-        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default() }
+        Self { bar: cx.focus_handle(), now: None, runs: 0, volume: Arc::new(AtomicU32::new(100)), muted: None, held: None, places: Default::default(), able: None }
     }
 }
 
@@ -90,6 +101,12 @@ impl Playing {
     /// The place in the video, in seconds.
     pub(super) fn at(&self) -> f64 {
         self.clock.now()
+    }
+
+    /// The server has the key of it now, and forgets it by itself after a
+    /// while. The person is asked before it gets the key again.
+    pub(super) fn lent(&self) -> bool {
+        matches!(self.form, Form::Server(_))
     }
 }
 
@@ -111,7 +128,7 @@ impl Drive {
         let clock = Arc::<Clock>::default();
         clock.set(seconds);
         self.player.now = Some(Playing {
-            run, key: key(&e), path: path.into(), form, clock, reel: None, take: None, speaker: None, picture: before,
+            run, key: key(&e), path: path.into(), url: String::new(), form, clock, reel: None, take: None, speaker: None, picture: before,
             on: true, waits: Some(Instant::now()), rests: None, ended: false, silent: false, aim: None,
         });
         self.moment = None;
@@ -119,6 +136,10 @@ impl Drive {
         let (program, folder) = (self.program.clone(), self.paths.runtime.clone());
         self.ask(ask_for(path, form), cx, move |this, r, cx| {
             if this.playing(run).is_none() {
+                // The person left it while the server opened it.
+                if let (Ok(v), Form::Server(_)) = (&r, form) {
+                    this.end_serving(text(v, "url"), cx);
+                }
                 return;
             }
             let facts = match r {
@@ -129,7 +150,16 @@ impl Drive {
                 }
             };
             let url = text(&facts, "url").to_string();
-            let opened = cx.background_spawn(async move { Reel::open(&program, &folder, &url, (1920, 1080)) });
+            if let Some(now) = this.playing(run) {
+                now.url = url.clone();
+            }
+            let told = matches!(form, Form::Server(_)).then(|| reel::Facts::told(&facts));
+            let opened = cx.background_spawn(async move {
+                match told {
+                    Some(told) => Reel::lent(&program, &folder, &url, told?),
+                    None => Reel::open(&program, &folder, &url, (1920, 1080)),
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let opened = opened.await;
                 let _ = this.update(cx, |this, cx| this.opened(run, facts, opened, cx));
@@ -144,8 +174,12 @@ impl Drive {
 
     fn opened(&mut self, run: u64, facts: Value, opened: Result<Reel, String>, cx: &mut Context<Self>) {
         let Some(now) = self.playing(run) else { return };
-        let at = now.clock.now();
+        let (at, now_form) = (now.clock.now(), now.form);
         let started = opened.map(|r| now.reel = Some(Arc::new(r))).and_then(|()| self.decode(at, cx));
+        if let (Err(_), Form::Server(_)) = (&started, now_form) {
+            self.stop_playing(cx);
+            return self.fail(LOST, cx);
+        }
         if started.is_err() {
             // The address is good; only this window cannot read the file.
             self.stop_playing(cx);
@@ -217,9 +251,15 @@ impl Drive {
         } else if now.waits.is_some_and(|w| w.elapsed() > PATIENCE) != late {
             cx.notify();
         }
+        let lost = look.ended && now.lent() && now.clock.now() < facts.seconds - 3.;
         let failed = look.ended && now.picture.is_none();
         if let Some(old) = old {
             cx.drop_image(old, None);
+        }
+        if lost {
+            self.stop_playing(cx);
+            self.fail(LOST, cx);
+            return None;
         }
         if failed {
             let (path, form) = (now.path.clone(), now.form);
@@ -234,6 +274,9 @@ impl Drive {
     pub(super) fn stop_playing(&mut self, cx: &mut Context<Self>) {
         self.player.held = None;
         if let Some(now) = self.player.now.take() {
+            if now.lent() && !now.url.is_empty() {
+                self.end_serving(&now.url, cx);
+            }
             if let Some(p) = now.picture {
                 cx.drop_image(p, None);
             }
@@ -265,8 +308,11 @@ impl Drive {
             now.clock.stop();
             return cx.notify();
         }
-        let rested = now.rests.take().is_some_and(|r| r.elapsed() > RESTED);
+        let rested = now.rests.take().is_some_and(|r| r.elapsed() > RESTED) && !now.lent();
         let at = if now.ended { 0. } else { now.clock.now() };
+        if now.ended && now.lent() {
+            return self.go_to(at, cx);
+        }
         if now.ended || rested {
             let (path, form) = (now.path.clone(), now.form);
             return self.play_from(&path, form, at, cx);
@@ -282,7 +328,7 @@ impl Drive {
         let Some(now) = &mut self.player.now else { return };
         let Some(f) = now.reel.as_ref().map(|r| r.facts()) else { return };
         let at = at.clamp(0., (f.seconds - 0.1).max(0.));
-        let rested = now.rests.is_some_and(|r| r.elapsed() > RESTED);
+        let rested = now.rests.is_some_and(|r| r.elapsed() > RESTED) && !now.lent();
         if rested {
             let (path, form) = (now.path.clone(), now.form);
             return self.play_from(&path, form, at, cx);
@@ -327,6 +373,73 @@ impl Drive {
             _ => return false,
         }
         true
+    }
+
+    // -- the server converts it ----------------------------------------------------------
+
+    /// The server forgets the video now, and not when it notices.
+    fn end_serving(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.ask_across(json!({"op": "stop-playing", "url": url}), cx, |_, _, _| {});
+    }
+
+    /// Whether the server has a converter for this video; that is asked once
+    /// for each that is chosen. Only this window can play what it sends.
+    pub(super) fn converter_for(&mut self, e: &Value, cx: &mut Context<Self>) -> bool {
+        let key = key(e);
+        if let Some((_, able)) = self.player.able.as_ref().filter(|(k, _)| *k == key) {
+            return *able;
+        }
+        if !self.online || !reel::ready(&self.program) {
+            return false;
+        }
+        self.player.able = Some((key.clone(), false));
+        self.ask(json!({"op": "convertible"}), cx, move |this, r, cx| {
+            let able = r.is_ok_and(|v| v["convertible"] == true);
+            if let Some(known) = this.player.able.as_mut().filter(|(k, _)| *k == key) {
+                known.1 = able;
+                cx.notify();
+            }
+        });
+        false
+    }
+
+    /// Another file shows, so the next video asks anew.
+    pub(super) fn other_shows(&mut self, e: &Value) {
+        let key = key(e);
+        self.player.able.take_if(|(k, _)| *k != key);
+    }
+
+    pub(super) fn ask_lend(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.dialogs.show(Modal::Lend { path: path.into(), lines: 720 });
+        cx.notify();
+    }
+
+    fn lend(&mut self, path: &str, lines: u64, cx: &mut Context<Self>) {
+        if let Some(number) = self.dialogs.open().map(|o| o.number) {
+            self.dialogs.close(number);
+        }
+        let at = self.place_of(path);
+        self.play_from(path, Form::Server(lines), at, cx);
+    }
+
+    pub(super) fn lend_dialog(&self, t: Theme, path: &str, lines: u64, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
+        let p = |s: &'static str| div().child(s).into_any_element();
+        let mut body = vec![p("The server gets the key of this one video, makes the video smaller, and sends it to you while you watch. It gets no other key.")];
+        for (id, n, words) in [("lines-720", 720, "720 lines, at most about 2 megabits per second"), ("lines-360", 360, "360 lines, at most about half a megabit per second")] {
+            body.push(ui::choice(t, id, words, lines == n, cx.listener(move |this, _, _, cx| {
+                if let Some(dialogs::Open { modal: Modal::Lend { lines, .. }, .. }) = this.dialogs.open_mut() {
+                    *lines = n;
+                }
+                cx.notify();
+            })).into_any_element());
+        }
+        body.push(p("It keeps the key and the video only in memory. It forgets both when you stop, when you lock, or after 3 minutes without a player."));
+        body.push(p("Whoever controls the server can read the video meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else."));
+        let path = path.to_string();
+        ("Let the server convert this video?".into(), body, vec![
+            button(t, "modal-cancel", "Cancel", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element(),
+            button(t, "modal-ok", "Let it convert", Kind::Primary, true, cx.listener(move |this, _, _, cx| this.lend(&path, lines, cx))).into_any_element(),
+        ])
     }
 
     // -- another program ---------------------------------------------------------------
@@ -388,11 +501,13 @@ impl Drive {
         let loud = self.player.volume.load(Ordering::Relaxed);
         let place = format!("Place in the video. {} of {}", spoken(at as u64), spoken(all as u64));
         let sound = facts.is_none_or(|f| f.sound);
+        let lent = now.lent();
         Some(div().track_focus(&self.player.bar).h(em(CONTROLS)).flex_none().px(em(12.)).flex().items_center().gap(em(8.)).bg(t.bar()).border_t_1().border_color(t.seam)
             .child(ui::square(t, "video-pause", sign, words, true, cx.listener(|this, _, _, cx| this.play_or_pause(cx))))
             .child(time("video-at", at))
             .child(self.knob(t, "video-place", place, Knob::Place, part, cx).flex_1())
             .child(time("video-length", all))
+            .when(lent, |d| d.child(button(t, "lend-stop", "Stop converting", Kind::Plain, true, cx.listener(|this, _, _, cx| this.stop_playing(cx))).flex_none()))
             .map(|d| if !sound || now.silent {
                 let why = if sound { "No device for sound" } else { "No sound" };
                 d.child(map::spot(div().id("video-silent"), "video-silent", why).flex_none().text_size(em(12.)).text_color(t.soft).child(why))
@@ -467,10 +582,16 @@ impl Drive {
 }
 
 fn ask_for(path: &str, form: Form) -> Value {
+    if let Form::Server(lines) = form {
+        return json!({"op": "play", "path": path, "server": lines});
+    }
     json!({"op": "play", "path": path, "original": form == Form::Original, "low": form == Form::Low})
 }
 
 fn form_words(v: &Value) -> String {
+    if v["playing"] == "server" {
+        return format!("The server converts this video for you, {} by {}, and can read it meanwhile.", v["width"], v["height"]);
+    }
     let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
     if v["playing"] == "copy" {
         let form = if v["low"] == true { "copy for a slow connection" } else { "streaming copy" };

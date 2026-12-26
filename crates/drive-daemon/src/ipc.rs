@@ -362,6 +362,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.view(text(req, "view")?, &req["params"])
             }
             "refresh" => daemon.refresh(),
+            "convertible" => daemon.convertible(),
+            "play" if !req["server"].is_null() => daemon.play_converted(
+                text(req, "path")?,
+                req["server"]
+                    .as_u64()
+                    .ok_or("server is a number of lines")?,
+            ),
             "play" => daemon.play(
                 text(req, "path")?,
                 req["original"] == true,
@@ -400,7 +407,10 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.sync_answer(text(req, "sync")?, answer, req["question"].as_str())
             }
             "stop-playing" => {
-                daemon.stop_playing();
+                match req["url"].as_str() {
+                    Some(url) => daemon.stop_playing_at(url),
+                    None => daemon.stop_playing(),
+                }
                 Ok(serde_json::json!({ "stopped": true }))
             }
             "index" if req["rebuild"] == true => daemon.rebuild_index(),

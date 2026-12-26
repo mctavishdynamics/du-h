@@ -132,7 +132,7 @@ anchor R13 extends AcceptanceScenario:
         revoke it.
     requiredResult:
         The original completes independently, the pending preview resolves once,
-        stale results never replace newer media, and no server decoder appears.
+        stale results never replace newer media, and no server decoder appears without the permission of a person.
     owners: [@{ProcessingJobs}]
 
 anchor R14 extends AcceptanceScenario:

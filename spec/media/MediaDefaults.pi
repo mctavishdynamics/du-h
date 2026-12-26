@@ -24,6 +24,9 @@ export anchor MediaDefaults:
     playerMaxHeight: 1080
     browserConvertMaxWidth: 1280
     browserConvertMaxMegapixels: 36
+    serverConversions: 2
+    serverConversionIdleMinutes: 3
+    serverConversionHours: 6
     browserPreviewCacheEntries: 4000
     desktopDerivativeCacheMiB: 2048
     browserDerivativeCacheMiB: 256

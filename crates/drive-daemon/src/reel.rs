@@ -192,22 +192,47 @@ fn facts(described: &Value, room: (u32, u32)) -> Result<Facts, String> {
     })
 }
 
-/// What FFmpeg does from a place on. `sound` names the socket for it.
+impl Facts {
+    /// Those of a video that the server converts, as the daemon tells them.
+    pub fn told(v: &Value) -> Result<Self, String> {
+        let edge = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
+        let (Some(width), Some(height)) = (edge("width"), edge("height")) else {
+            return Err("the measures of the video".into());
+        };
+        crate::media::within(width.into(), height.into())?;
+        Ok(Self {
+            seconds: v["seconds"].as_f64().unwrap_or(0.),
+            width,
+            height,
+            rate: v["rate"].as_f64().unwrap_or(25.).clamp(1., 60.),
+            sound: v["sound"] == true,
+            hdr: false,
+        })
+    }
+}
+
+/// What FFmpeg does from a place on. `sound` names the socket for it. With
+/// `there` the address itself starts at the place.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn args(f: &Facts, at: f64, sound: &str) -> Vec<String> {
+fn args(f: &Facts, at: f64, there: bool, sound: &str) -> Vec<String> {
     let rate = format!("{:.6}", f.rate);
     let mut filter = String::new();
     if f.hdr {
-        filter += "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
-                   tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,";
+        filter += TONE;
     }
     filter += &format!(
         "scale={}:{}:flags=bilinear,setsar=1,format=bgra",
         f.width, f.height
     );
-    let at = format!("{at:.3}");
     let mut a: Vec<&str> = vec!["-loglevel", "error", "-nostdin", "-threads", "8"];
-    a.extend(["-ss", &at, "-i", SOURCE, "-map", "0:V:0", "-vf", &filter]);
+    let source = format!("{SOURCE}/{}", (at * 1000.).round() as u64);
+    let seek = format!("{at:.3}");
+    if there {
+        a.extend(["-seekable", "0", "-i", &source]);
+    } else {
+        a.extend(["-ss", &seek, "-i", SOURCE]);
+    }
+    a.extend(["-map", "0:V:0", "-vf", &filter]);
     a.extend(["-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "pipe:1"]);
     let rates = RATE.to_string();
     if f.sound {
@@ -215,6 +240,87 @@ fn args(f: &Facts, at: f64, sound: &str) -> Vec<String> {
         a.extend(["-ac", "2", "-ar", &rates, "-f", "s16le", sound]);
     }
     a.into_iter().map(String::from).collect()
+}
+
+/// The measures and rates of a stream for a slow connection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Form {
+    pub width: u32,
+    pub height: u32,
+    pub bitrate: u64,
+    pub audio: u64,
+}
+
+const TONE: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+                    tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,";
+
+/// What FFmpeg does to make fragments from a place on, whose time starts at
+/// zero. Each begins with a key picture.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
+    let text = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    // As many threads as the container may use at once. By itself FFmpeg counts
+    // the processors of the whole computer, and is a third slower with that.
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+    let threads = threads.to_string();
+    let mut a = text(&["-loglevel", "error", "-nostdin"]);
+    a.extend(text(&["-filter_threads", &threads, "-threads", &threads]));
+    a.extend(text(&["-ss", &format!("{at:.3}")]));
+    a.extend(text(&["-i", SOURCE, "-map", "0:V:0", "-map", "0:a:0?"]));
+    a.extend(text(&[
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]));
+    let filter = format!(
+        "{}scale={}:{}:flags=bilinear,setsar=1,format=yuv420p",
+        if f.hdr { TONE } else { "" },
+        to.width,
+        to.height
+    );
+    a.extend(text(&["-vf", &filter, "-fpsmax", "30", "-c:v", "libx264"]));
+    a.extend(text(&["-threads", &threads]));
+    a.extend(text(&[
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        "high",
+        "-level",
+        "4.0",
+    ]));
+    let (rate, buffer) = (to.bitrate.to_string(), (2 * to.bitrate).to_string());
+    a.extend(text(&[
+        "-crf", "24", "-maxrate", &rate, "-bufsize", &buffer,
+    ]));
+    a.extend(text(&[
+        "-force_key_frames",
+        &crate::proxy::key_frames(),
+        "-bf",
+        "0",
+    ]));
+    a.extend(text(&[
+        "-c:a",
+        "aac",
+        "-b:a",
+        &to.audio.to_string(),
+        "-ac",
+        "2",
+    ]));
+    a.extend(text(&[
+        "-ar",
+        "48000",
+        "-af",
+        "aresample=async=1:first_pts=0",
+    ]));
+    a.extend(text(&[
+        "-movflags",
+        "empty_moov+default_base_moof+frag_keyframe",
+    ]));
+    a.extend(text(&["-f", "mp4", "pipe:1"]));
+    a
 }
 
 pub use system::{bridge, ready, Reel, Take};
@@ -251,6 +357,9 @@ mod system {
     pub struct Reel(Facts);
 
     impl Reel {
+        pub fn lent(_: &Path, _: &Path, _: &str, facts: Facts) -> Result<Self, String> {
+            Ok(Self(facts))
+        }
         pub fn open(_: &Path, _: &Path, _: &str, room: (u32, u32)) -> Result<Self, String> {
             facts(&Value::Null, room).map(Self)
         }

@@ -105,6 +105,8 @@ pub struct Reel {
     /// What follows the address, which the player checks.
     path: String,
     facts: Facts,
+    /// The address takes a place behind it, and cannot be read around in.
+    there: bool,
     stop: Arc<AtomicBool>,
     takes: std::sync::atomic::AtomicUsize,
 }
@@ -132,6 +134,20 @@ impl Reel {
     /// Opens the video at `url`, an address of [`crate::player`]. Its folder
     /// is made in `at`, and its pictures fit into `room`.
     pub fn open(program: &Path, at: &Path, url: &str, room: (u32, u32)) -> Result<Self, String> {
+        let mut reel = Self::at(program, at, url)?;
+        reel.facts = facts(&reel.describe()?, room)?;
+        Ok(reel)
+    }
+
+    /// The same for a video that the server converts, at an address of
+    /// [`crate::lent`].
+    pub fn lent(program: &Path, at: &Path, url: &str, facts: Facts) -> Result<Self, String> {
+        let mut reel = Self::at(program, at, url)?;
+        (reel.facts, reel.there) = (facts, true);
+        Ok(reel)
+    }
+
+    fn at(program: &Path, at: &Path, url: &str) -> Result<Self, String> {
         let rest = url.strip_prefix("http://").ok_or("no local address")?;
         let (host, path) = rest.split_once('/').ok_or("no local address")?;
         let host: std::net::SocketAddr = host.parse().map_err(|_| "no local address")?;
@@ -146,7 +162,7 @@ impl Reel {
             .create(&work)
             .map_err(say)?;
         let stop = Arc::<AtomicBool>::default();
-        let mut reel = Reel {
+        let reel = Reel {
             program: found(program).ok_or("the drive command is missing")?,
             work: work.clone(),
             path: format!("/{path}"),
@@ -158,6 +174,7 @@ impl Reel {
                 sound: false,
                 hdr: false,
             },
+            there: false,
             stop: stop.clone(),
             takes: Default::default(),
         };
@@ -172,7 +189,6 @@ impl Reel {
                 }
             }
         });
-        reel.facts = facts(&reel.describe()?, room)?;
         Ok(reel)
     }
 
@@ -181,17 +197,23 @@ impl Reel {
     }
 
     fn run(&self, tool: &str, args: Vec<String>, limits: Limits) -> Result<Child, String> {
-        let source = |a: String| {
-            if a == SOURCE {
-                format!("{SOURCE}{}", self.path)
-            } else {
-                a
-            }
+        let source = |a: String| match a.strip_prefix(SOURCE) {
+            Some(place) => format!("{SOURCE}{}{place}", self.path),
+            None => a,
         };
         let mut all = vec!["play-bridge".to_string(), decoder::tool(tool), "--".into()];
         all.extend(args.into_iter().map(source));
         let program = self.program.to_string_lossy();
         decoder::start(&self.work, &program, &all, limits, None, Stdio::null())
+    }
+
+    /// Makes a stream of fragmented MP4 from a place on, on its output.
+    pub(crate) fn encode(&self, at: f64, to: &super::Form) -> Result<Child, String> {
+        self.run(
+            "ffmpeg",
+            super::form_args(&self.facts, at.max(0.), to),
+            PLAY,
+        )
     }
 
     fn describe(&self) -> Result<Value, String> {
@@ -225,7 +247,7 @@ impl Reel {
                 let _ = std::fs::remove_file(place);
             });
         }
-        let args = args(&f, at.max(0.), &format!("unix:/work/{name}"));
+        let args = args(&f, at.max(0.), self.there, &format!("unix:/work/{name}"));
         let mut child = self.run("ffmpeg", args, PLAY).inspect_err(|_| {
             gate.stop.store(true, Ordering::Relaxed);
         })?;

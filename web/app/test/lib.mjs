@@ -462,3 +462,29 @@ export async function revision(p) {
   const n = await until("the revision", () => p.evaluate(() => Number(/Verified history\s*Revision (\d+)/.exec(document.body.innerText)?.[1])));
   return n;
 }
+
+/** Goes to a place in the video that plays and tells what is seen there. */
+export const at = async (p, t) => {
+  try {
+    return await there(p, t);
+  } catch (e) {
+    const v = await p.evaluate(() => {
+      const v = document.querySelector(".panel video");
+      return v && { at: v.currentTime, ready: v.readyState, seeking: v.seeking, error: v.error?.message, has: [...Array(v.buffered.length)].map((_, i) => [v.buffered.start(i), v.buffered.end(i)]) };
+    });
+    throw new Error(`${e.message}: ${JSON.stringify(v)}`);
+  }
+};
+const there = (p, t) =>
+  until(`the picture at ${t}`, () =>
+    p.evaluate(async (t) => {
+      const v = document.querySelector(".panel video");
+      if (!(v?.readyState > 1)) return null;
+      const there = new Promise((r) => v.addEventListener("seeked", () => r(true), { once: true }));
+      v.currentTime = t;
+      if (!(await Promise.race([there, new Promise((r) => setTimeout(r, 10000))]))) return null;
+      const c = Object.assign(document.createElement("canvas"), { width: 8, height: 8 }).getContext("2d");
+      c.drawImage(v, 0, 0, 8, 8);
+      const [r, g] = c.getImageData(4, 4, 1, 1).data;
+      return { at: v.currentTime, long: v.duration, wide: v.videoWidth, red: r - g > 100 };
+    }, t));

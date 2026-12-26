@@ -50,6 +50,14 @@ root = "/var/lib/drive/objects"
 # How much the bucket may hold, for the alert before it is full.
 # capacity_bytes = 1099511627776
 
+# The program that converts one video at a time for a person who allows it, so
+# that it plays on a slow connection. While a person watches, this server can
+# read that video. Without this table no program here ever gets a key. Read
+# "Convert videos on the server" in README.md first; in the setup of
+# deploy/shared the address is http://duh-converter:8090.
+# [converter]
+# url = "http://converter:8090"
+
 # Accounts of other people with storage of their own at this service. Without
 # this table only the owner of [identity] has storage here, and nobody is an
 # administrator. An administrator opens the console at /console: it shows

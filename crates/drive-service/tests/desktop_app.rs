@@ -29,8 +29,12 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         skip("DRIVE_TEST_S3FS is not set");
         return;
     };
+    let convert = free_port();
     let mirror = s3.target("s3-mirror", "mirror", "root", true);
-    let Some(w) = World::configured(&mirror, "pairing_seconds = 600\n") else {
+    let Some(w) = World::configured(
+        &mirror,
+        &format!("pairing_seconds = 600\n\n[converter]\nurl = \"http://127.0.0.1:{convert}\"\n"),
+    ) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -228,6 +232,47 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.wait_for("Pause");
     let at = v.wait_for("video-at").label;
     assert!(at.starts_with("2:") || at.starts_with("3:"), "{at}");
+    // The server converts it, from the same place, after the question.
+    let scratch = w.dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let held = || fs::read_dir(&scratch).unwrap().count();
+    assert!(v.find("lend").is_none());
+    let _converter = Converter::start(&w.service.url, convert, &scratch, "600000");
+    v.press("photo.png");
+    v.wait_gone("video-pause");
+    until("the video again", || {
+        v.press("film.mp4");
+        v.find("panel-name").is_some_and(|c| c.label == "film.mp4") && v.find("play").is_some()
+    });
+    v.press("play");
+    until("the video goes on", || {
+        v.find("video-at").is_some_and(|c| c.label != "0:00")
+    });
+    v.press("video-place");
+    until("the middle again", || v.has_color(x, y, 80, 80));
+    // The keys of the panel go on below its edge in a low window.
+    let side = v.wait_for("play");
+    until("the offer", || {
+        v.wheel(side.x, side.y, 1);
+        v.find("lend").is_some()
+    });
+    v.press("lend");
+    v.wait_for("lines-360");
+    v.press("lines-360");
+    v.picture("05-video-question");
+    assert_eq!(held(), 0);
+    v.press("modal-ok");
+    v.wait_for("lend-stop");
+    until("the place in what the server sends", || {
+        v.find("video-at")
+            .is_some_and(|c| c.label.starts_with("2:"))
+    });
+    until("its picture", || v.has_color(x, y, 80, 80));
+    v.picture("05-video-lent");
+    assert_eq!(held(), 1);
+    v.press("lend-stop");
+    v.wait_gone("video-pause");
+    until("an empty converter", || held() == 0);
     ok(&["trash", "/film.mp4"]);
     v.wait_gone("video-pause");
 

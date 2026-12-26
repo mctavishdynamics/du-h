@@ -955,6 +955,19 @@ impl Archive {
         len: u64,
         fetch: &dyn Fn(&SegmentRef) -> Result<Arc<Vec<u8>>>,
     ) -> Result<Vec<u8>> {
+        Self::read_opened_range(m, secret, key, offset, len, fetch)
+    }
+
+    /// As [`Self::read_range_with`], for whoever has one opened manifest and
+    /// no archive around it.
+    pub fn read_opened_range(
+        m: &OpenedManifest,
+        secret: &ManifestSecret,
+        key: &Identity,
+        offset: u64,
+        len: u64,
+        fetch: &dyn Fn(&SegmentRef) -> Result<Arc<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
         let end = offset
             .checked_add(len)
             .ok_or_else(|| ArchiveError::invalid("range overflows"))?;

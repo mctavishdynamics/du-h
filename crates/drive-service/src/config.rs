@@ -34,6 +34,17 @@ pub struct Config {
     /// deployment has one owner.
     #[serde(default)]
     pub accounts: Option<Accounts>,
+    /// The program that converts one video at a time for a person who allows
+    /// it. Without this table no program of the server ever gets a key.
+    #[serde(default)]
+    pub converter: Option<Converter>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Converter {
+    /// Its address inside the deployment.
+    pub url: String,
 }
 
 /// A deployment for several accounts.

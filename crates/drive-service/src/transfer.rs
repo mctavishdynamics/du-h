@@ -974,6 +974,72 @@ fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
     (start < end && end <= len).then_some((start, end))
 }
 
+/// The length of an object of a visible version, and the targets that are
+/// known to have it.
+async fn where_is(
+    state: &AppState,
+    vault: Id,
+    version: Id,
+    object: Id,
+) -> Result<(u64, Vec<String>)> {
+    let (length, holders): (i64, Vec<String>) = sqlx::query_as(
+        "SELECT c.length, ARRAY(SELECT target_id FROM replicas r WHERE r.key = $4) \
+         FROM receipts c JOIN manifests m ON m.session_id = c.session_id \
+         WHERE c.object_id = $3 AND m.vault_id = $1 AND m.version_id = $2 AND m.visible LIMIT 1",
+    )
+    .bind(vault.0.as_slice())
+    .bind(version.0.as_slice())
+    .bind(object.0.as_slice())
+    .bind(layout::object_key(&vault, &object))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(Problem::not_found)?;
+    Ok((length as u64, holders))
+}
+
+/// Reads from the first target in the configuration that is known to have the
+/// object, and else from any other.
+async fn read_held(
+    state: &AppState,
+    vault: &Id,
+    key: &str,
+    length: u64,
+    range: std::ops::Range<u64>,
+    holders: &[String],
+    pin: Option<&str>,
+) -> Result<Bytes> {
+    let holder = state
+        .targets
+        .iter()
+        .find(|t| holders.iter().any(|h| h == t.target_id()));
+    let first = holder
+        .unwrap_or(state.primary())
+        .range_read(key, range.clone(), pin)
+        .await;
+    match first {
+        Ok(b) if b.len() as u64 == range.end - range.start => Ok(b),
+        // It is away, lost the object or holds a damaged one.
+        _ => read_elsewhere(state, vault, key, length, range).await,
+    }
+}
+
+/// A whole object of a visible version, for a caller that was allowed it.
+pub(crate) async fn whole_object(
+    state: &AppState,
+    vault: Id,
+    version: Id,
+    object: Id,
+) -> Result<Response> {
+    let (length, holders) = where_is(state, vault, version, object).await?;
+    let share = share(state, length).await?;
+    let key = layout::object_key(&vault, &object);
+    let bytes = read_held(state, &vault, &key, length, 0..length, &holders, None).await?;
+    Response::builder()
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .body(body_within(bytes, share))
+        .map_err(|e| Problem::internal(e.to_string()))
+}
+
 pub async fn read_range(
     State(state): State<SharedState>,
     Path((vault, object)): Path<(String, String)>,
@@ -998,19 +1064,7 @@ pub async fn read_range(
     .await?;
     // Only objects of a visible version are readable. The database knows the
     // length, so the storage is asked once, for the bytes.
-    let (length, holders): (i64, Vec<String>) = sqlx::query_as(
-        "SELECT c.length, ARRAY(SELECT target_id FROM replicas r WHERE r.key = $4) \
-         FROM receipts c JOIN manifests m ON m.session_id = c.session_id \
-         WHERE c.object_id = $3 AND m.vault_id = $1 AND m.version_id = $2 AND m.visible LIMIT 1",
-    )
-    .bind(vault.0.as_slice())
-    .bind(version.0.as_slice())
-    .bind(object.0.as_slice())
-    .bind(layout::object_key(&vault, &object))
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(Problem::not_found)?;
-    let length = length as u64;
+    let (length, holders) = where_is(&state, vault, version, object).await?;
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let (start, end, partial) = match range {
         None => (0, length, false),
@@ -1035,20 +1089,17 @@ pub async fn read_range(
     let bytes = if let Some(n) = q.replica {
         read_replica(&state, &vault, &key, length, start..end, n).await?
     } else {
-        // The first in the configuration that is known to have it.
-        let holder = state
-            .targets
-            .iter()
-            .find(|t| holders.iter().any(|h| h == t.target_id()));
-        let first = holder
-            .unwrap_or(state.primary())
-            .range_read(&key, start..end, q.pin.as_deref())
-            .await;
-        match first {
-            Ok(b) if b.len() as u64 == end - start => b,
-            // It is away, lost the object or holds a damaged one.
-            _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
-        }
+        let range = start..end;
+        read_held(
+            &state,
+            &vault,
+            &key,
+            length,
+            range,
+            &holders,
+            q.pin.as_deref(),
+        )
+        .await?
     };
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")

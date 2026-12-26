@@ -1,3 +1,4 @@
+from ../media/ServerConversion import ServerConversion
 from ../publication/HistoryVerification import HistoryVerification
 from ./Actors import Actors
 from ./ObservableMetadata import ObservableMetadata
@@ -41,6 +42,10 @@ export anchor ThreatModel:
         retains:
             All ciphertext ever uploaded, including versions that the owner
             purged.
+        conversion:
+            Where a person let the server convert a video under
+            @{ServerConversion}, a hostile server learns the version key of that
+            version and can keep it. It learns nothing of any other version.
     hostileStorage:
         observes: Object keys, sizes and times.
         suppresses:

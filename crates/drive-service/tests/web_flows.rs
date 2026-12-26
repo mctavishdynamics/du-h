@@ -445,6 +445,41 @@ fn a_video_in_a_strange_container_plays_without_a_copy() {
     run("repack.mjs", false);
 }
 
+/// The page asks for a converter that starts, or for one that holds nothing.
+#[test]
+fn a_person_lets_the_server_convert_one_video() {
+    if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
+        return skip("bubblewrap or FFmpeg is missing");
+    }
+    let port = free_port();
+    let table = format!("\n[converter]\nurl = \"http://127.0.0.1:{port}\"\n");
+    let scratch = tempfile::tempdir().unwrap();
+    let mut now = None;
+    run_with("lent.mjs", false, &table, |w, what| match what {
+        "start" => {
+            now = None;
+            for e in std::fs::read_dir(scratch.path()).unwrap().flatten() {
+                std::fs::remove_dir_all(e.path()).unwrap();
+            }
+            let c = Converter::start(&w.service.url, port, scratch.path(), "600000");
+            now = Some(c);
+        }
+        // Each video that it holds has a folder for its decoder.
+        "idle" => {
+            assert!(now.is_some());
+            until_within(Duration::from_secs(10), "an empty converter", || {
+                let left = std::fs::read_dir(scratch.path()).unwrap().count();
+                if left == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("{left} videos"))
+                }
+            });
+        }
+        other => panic!("{other}"),
+    });
+}
+
 /// The recovery storage takes nothing until it is let go.
 #[test]
 fn what_is_not_stored_yet_is_not_called_saved() {

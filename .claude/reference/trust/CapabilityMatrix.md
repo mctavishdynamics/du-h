@@ -43,6 +43,17 @@ maintain: The jobs of its grant, within its resource budgets.
 delete: Nothing. It cannot sign a deletion plan.
 ```
 
+## Converter
+
+```
+read: One version that a person lent it the version key of, until the conversion ends.
+change: Nothing.
+grant: Nothing.
+recover: Nothing.
+maintain: Nothing.
+delete: Nothing.
+```
+
 ## Contributor
 
 ```

@@ -59,6 +59,8 @@ pub enum Modal {
     AddSync,
     /// A new unlock passphrase.
     Passphrase,
+    /// Whether the server may convert one video, to so many lines.
+    Lend { path: String, lines: u64 },
     /// A lock would stop work that goes on.
     Lock,
     /// The unlock passphrase is forgotten.

@@ -1,0 +1,37 @@
+# Server Conversion
+
+## Description
+
+How a person lets the server convert one video while they watch it on a slow connection. It is the only case in which a program of the server holds a key of a vault, it needs the permission of the person for each video, and nothing of it is kept.
+
+## Permission
+
+- It is off on every server until its operator switches it on. A deployment without a converter behaves as if this did not exist, and the clients offer nothing.
+- The player offers it for one version of one video. The person agrees in words that say that the server can read this video meanwhile. No setting, no device and no server agrees for them, and the next video asks again.
+- The grant holds the version key of that version, as [KeyRoles](../keys/KeyRoles.md#key-roles) names it, the digest of the manifest of that version, and a fresh public key for the answers. It never holds a scope access key, a catalog key, a signing key or a name of a folder.
+- A device that may read the version under [CapabilityMatrix](../trust/CapabilityMatrix.md#capability-matrix) can give it. The service checks this before it passes the grant on.
+
+## Converter
+
+- The converter is a program and a container of its own. It has no database, no credential of a storage, no volume and no way to the internet. It reaches the service only.
+- It makes a key pair in memory when it starts, and a grant is encrypted for it. The service relays the grant, the pieces and the encrypted records, and can open none of them.
+- It reads the manifest and the encrypted objects of that one version through a ticket of the service that ends with the conversion, and verifies each range as every reader does before FFmpeg gets it. FFmpeg runs under [DecoderIsolation](./DecoderIsolation.md#decoder-isolation) and never sees the key.
+- The key, the video and the result exist only in memory. The container has no swap, writes no core dump, and keeps its scratch folder in memory. No log names a key, a file or what is in it.
+- The result is a stream of pieces of fragmented MP4 with H.264 and AAC, each encrypted for the client that asked. It is no derivative: it is never stored and has no signature.
+
+## Playing
+
+- The person chooses a height of 720 or 360 lines, and no more than the source has. The bitrates are those of the streaming copies.
+- The client asks for one piece after the other from a place on. A jump starts the conversion anew at that place. The converter works only a few pieces ahead and then waits.
+- The player shows all the time that the server converts, with a way to stop it.
+
+## End
+
+- The converter forgets the key and all that it made when the player stops, another video starts, the device locks, no request comes for 3 minutes, or 6 hours have passed. A restart forgets everything.
+- A server converts at most 2 videos at a time, and one for each device. One more is refused with converterBusy, and nothing waits.
+
+## Limits
+
+- Whoever controls the server while it converts can read the key and the video. That the key is forgotten is a property of this program, which nobody can prove from outside.
+- A version key never changes. Someone who copied it can open the encrypted objects of that version for as long as they have them, also after the permission ended. It opens no other version and no other file.
+- The clients say this in plain words before the person agrees.

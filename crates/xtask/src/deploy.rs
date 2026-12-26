@@ -24,6 +24,17 @@ const IMAGES: [(&str, &str, &str); 2] = [
     ),
 ];
 
+/// The image that only a server with the profile `convert` runs, and the stage
+/// of its Containerfile.
+const CONVERTER: (&str, &str, &str) = (
+    "ghcr.io/mctavishdynamics/drive-converter",
+    "deploy/worker/Containerfile",
+    "converter",
+);
+
+/// Succeeds in the folder of a server that has the profile.
+const CONVERTS: &str = "grep -qE '^COMPOSE_PROFILES=.*convert' .env";
+
 /// The labels that name the commit of an image and, for the registry, its
 /// repository.
 const REVISION: &str = "org.opencontainers.image.revision";
@@ -31,8 +42,9 @@ const SOURCE: &str = "org.opencontainers.image.source=https://github.com/mctavis
 
 /// The files that the repository owns on the server. Its .env, service.toml,
 /// Caddyfile and secrets stay as they are.
-const FILES: [&str; 3] = [
+const FILES: [&str; 4] = [
     "deploy/shared/compose.yaml",
+    "deploy/worker/seccomp.json",
     "deploy/restore.sh",
     "deploy/upgrade-database.sh",
 ];
@@ -129,7 +141,10 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         format!("{to} is not a folder with .env and service.toml, as deploy/shared/README.md describes, or has no Docker: {e}")
     })?;
 
-    let pulled = !options.build && pull(server, &version);
+    let converts = ssh(server, &format!("cd {} && {CONVERTS}", quote(folder)))
+        .status()
+        .is_ok_and(|s| s.success());
+    let pulled = !options.build && pull(server, &version, converts);
     if !pulled {
         build(&source, &version)?;
         if options.skip_test {
@@ -138,7 +153,8 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
             try_out(root, &source, &version, options)?;
         }
     }
-    for (image, _, _) in IMAGES {
+    let extra = converts.then_some(CONVERTER.0);
+    for image in IMAGES.iter().map(|i| i.0).chain(extra) {
         if pulled {
             break;
         }
@@ -268,10 +284,12 @@ fn verdict(commit: &str, answer: Result<String, String>) -> Option<String> {
 /// Whether the server has the published images of a commit now. They are
 /// published only after every check of that commit passed, also the trial of
 /// the update, so nothing is built or tried again.
-fn pull(server: &str, version: &str) -> bool {
+fn pull(server: &str, version: &str, converts: bool) -> bool {
     let names: Vec<String> = IMAGES
         .iter()
-        .map(|(image, _, _)| format!("{image}:{version}"))
+        .map(|i| i.0)
+        .chain(converts.then_some(CONVERTER.0))
+        .map(|image| format!("{image}:{version}"))
         .collect();
     println!("Pulling {} on the server", names.join(" and "));
     let command: Vec<String> = names
@@ -298,7 +316,9 @@ fn build(source: &Source, version: &str) -> Result<(), String> {
             BUILDER.into()
         }
     };
-    for (image, file, context) in IMAGES {
+    let converter = (CONVERTER.0, CONVERTER.1, ".", CONVERTER.2);
+    let all = IMAGES.map(|(image, file, context)| (image, file, context, ""));
+    for (image, file, context, stage) in all.into_iter().chain([converter]) {
         let tag = format!("{image}:{version}");
         println!("Building {tag}");
         run(Command::new("docker")
@@ -307,6 +327,7 @@ fn build(source: &Source, version: &str) -> Result<(), String> {
             .args(["--build-arg", &format!("DRIVE_COMMIT={version}")])
             .args(["--label", &format!("{REVISION}={version}")])
             .args(["--label", SOURCE])
+            .args((!stage.is_empty()).then(|| format!("--target={stage}")))
             .args(["--quiet", "-f", file, "-t", &tag, context]))?;
     }
     Ok(())
@@ -524,7 +545,7 @@ fn builder() -> Result<(), String> {
 /// Keeps the images of the two newest versions on this computer and a build
 /// cache of bounded size. The update is done, so a failure here is a note.
 fn clean_up(version: &str) {
-    for (image, _, _) in IMAGES {
+    for image in IMAGES.iter().map(|i| i.0).chain([CONVERTER.0]) {
         for tag in old_tags(&tags(image), version) {
             // One of the two names is not there.
             for name in [image, short(image)] {

@@ -1,7 +1,9 @@
+from ../media/ServerConversion import ServerConversion
 from ../operations/DatabaseOperations import DatabaseOperations
 from ../operations/Installation import Installation
 from ../operations/Observability import Observability
 from ../protocol/CatalogProtocol import CatalogProtocol
+from ../protocol/ConversionProtocol import ConversionProtocol
 from ../protocol/DeviceProtocol import DeviceProtocol
 from ../protocol/JobProtocol import JobProtocol
 from ../protocol/StorageAdapter import StorageAdapter
@@ -16,7 +18,8 @@ export anchor Service:
     description:
         The one deployable application that manages ciphertext, quotas,
         authorization and coordination for clients. It never holds a key that
-        decrypts content, names or previews.
+        decrypts content, names or previews. The converter of
+        @{ServerConversion} is a program apart from it.
     technology:
         language: Rust
         runtime: Tokio
@@ -26,8 +29,8 @@ export anchor Service:
         proxy: Caddy
         packaging: Docker Compose
     provides:
-        - @{CatalogProtocol}, @{TransferProtocol}, @{DeviceProtocol} and
-            @{JobProtocol}, authenticated as @{AccessControl} describes.
+        - @{CatalogProtocol}, @{TransferProtocol}, @{DeviceProtocol},
+            @{JobProtocol} and @{ConversionProtocol}, authenticated as @{AccessControl} describes.
     responsibilities:
         - @{Publication} and its export jobs.
         - Relay of ciphertext and receipts through @{StorageAdapter}.

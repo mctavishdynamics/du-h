@@ -75,7 +75,12 @@ const SILENCE = 60_000;
 
 /** One request beside the core. Data may take as long as it moves; only
  *  silence ends the request. */
-async function exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal, silence = SILENCE) {
+async function exchange(...a: Parameters<typeof ask>) {
+  return (await ask(...a)).bytes;
+}
+
+/** The same, with the status of a good answer. */
+async function ask(s: Signed, body: Uint8Array | null, signal?: AbortSignal, silence = SILENCE) {
   const { status, bytes } = body ? await send(s, body, signal, silence) : await receive(s, signal, silence);
   if (status < 200 || status > 299) {
     let p: { code?: string; title?: string } = {};
@@ -86,7 +91,7 @@ async function exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal
     }
     throw new Refused(status, p.code ?? "http", p.title ?? `status ${status}`);
   }
-  return bytes;
+  return { status, bytes };
 }
 
 async function receive(s: Signed, signal: AbortSignal | undefined, silence: number) {
@@ -505,6 +510,37 @@ async function copyPlan(item: string, version: string, copy: Copy, signal: Abort
   return { ok: core.callWith({ op: "proxyPlan", id: item, version, copy }, list).ok };
 }
 
+/** Lends one version of a video to the converter of the server. */
+async function lend(item: string, version: string, lines: number) {
+  for (let again = true; ; again = false) {
+    const { publicKey } = JSON.parse(new TextDecoder().decode(await exchange(core.call({ op: "converterRequest" }), null)));
+    const { ok, data } = core.callWith({ op: "lend", id: item, version, converter: publicKey, lines }, new Uint8Array(0));
+    try {
+      const answer = await exchange(ok as Signed, data!);
+      const facts = core.callWith({ op: "lendOpen" }, answer).ok;
+      return { ...facts, back: core.call({ op: "takeBackRequest" }) };
+    } catch (e) {
+      // A converter that started anew has another key.
+      if (!again || !(e instanceof Refused) || e.code !== "converterRestarted") throw e;
+    }
+  }
+}
+
+/** The next piece from the converter. */
+async function converted(run: number, piece: number, at: number) {
+  for (let attempt = 0; ; ) {
+    try {
+      const { status, bytes } = await ask(core.call({ op: "convertedRequest", run, piece, at }), null);
+      if (status === 202) continue;
+      const data = status === 204 ? undefined : core.callWith({ op: "convertedOpen" }, bytes).data;
+      return { ok: { back: core.call({ op: "takeBackRequest" }) }, data };
+    } catch (e) {
+      if (!transient(e) || attempt >= 4) throw e;
+      await pause(500 * 2 ** attempt++);
+    }
+  }
+}
+
 /** Reads the whole version back from the storage and compares its whole-file digest. */
 async function verify(item: string, version: string) {
   const plan = core.call({ op: "readPlan", id: item, version });
@@ -612,6 +648,20 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       });
     case "copyPlan":
       return answer(m.id, () => copyPlan(m.item, m.version, m.copy, abortable(m.id)));
+    case "convertible":
+      return answer(m.id, async () => {
+        try {
+          await exchange(core.call({ op: "converterRequest" }), null);
+          return { ok: { yes: true } };
+        } catch (e) {
+          if (e instanceof Refused) return { ok: { yes: false } };
+          throw e;
+        }
+      });
+    case "lend":
+      return answer(m.id, async () => ({ ok: await lend(m.item, m.version, m.lines) }));
+    case "converted":
+      return answer(m.id, () => converted(m.run, m.piece, m.at));
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":

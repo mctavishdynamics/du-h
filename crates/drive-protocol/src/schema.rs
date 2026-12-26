@@ -192,6 +192,10 @@ fn current() -> Value {
         post "/jobs/{job}/release" (), Of<LeaseRef> => Of<JobInfo>, "Let another device do a job";
         get "/vaults/{vault}/workers" (), Nothing => Of<Workers>, "The orders to headless workers and their reports";
         put "/vaults/{vault}/workers/{device}/{kind}" (), Of<SignedNote> => Nothing, "Store the order to a worker or the report of one: the kind is order or report";
+        get "/vaults/{vault}/conversions" (), Nothing => Of<ConverterInfo>, "The converter of the server, where there is one";
+        post "/vaults/{vault}/conversions" (), Of<StartConversion> => Of<Conversion>, "Let the server convert one video";
+        get "/vaults/{vault}/conversions/{conversion}/runs/{run}/pieces/{piece}" PieceQuery, Nothing => Raw, "The next piece of a conversion";
+        delete "/vaults/{vault}/conversions/{conversion}" (), Nothing => Nothing, "End a conversion";
         get "/vaults/{vault}/fragments" FragmentQuery, Nothing => Of<Fragments>, "The fragments of the content index";
         get "/vaults/{vault}/sidecars" SidecarQuery, Nothing => Of<Sidecars>, "The derivatives of a version";
         post "/vaults/{vault}/sidecars" (), Of<PublishSidecars> => Of<Sidecars>, "Store derivatives";

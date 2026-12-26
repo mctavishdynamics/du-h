@@ -1,5 +1,6 @@
 from ../keys/DevicePairing import DevicePairing
 from ../media/ProcessingJobs import ProcessingJobs
+from ../media/ServerConversion import ServerConversion
 from ../protocol/StorageAdapter import StorageAdapter
 from ../storage/CustomerStorage import CustomerStorage
 from ../storage/Placement import Placement
@@ -53,6 +54,10 @@ export anchor ServiceConfiguration:
                 staging ciphertext and previews may each take, as @{Placement}
                 describes.
             - The state of a target, as @{StorageTargets} describes it.
+        converter:
+            - The address of the converter of @{ServerConversion}, inside the
+                network of the deployment. Without this setting the server
+                converts nothing and offers nothing.
         placement:
             - Whether the objects are spread over the targets, and how many
                 targets keep each object, as @{Placement} describes. Without

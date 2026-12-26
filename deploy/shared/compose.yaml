@@ -34,11 +34,41 @@ services:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
     secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, s3-delete-access-key, s3-delete-secret-key, alerts-url, heartbeat-url, customer-storage-key]
-    networks: [edge, internal]
+    networks: [edge, internal, convert]
     # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
     extra_hosts: ["${ID_HOST}:host-gateway"]
     depends_on:
       duh-database: { condition: service_healthy }
+
+  # Makes one video smaller for a person who allows it, while they watch: the
+  # only program of the server that ever holds a key of a vault, and only in
+  # memory. It is off: "Convert videos on the server" in deploy/README.md
+  # says what it can read, and how to switch it on.
+  duh-converter:
+    <<: *contained
+    profiles: [convert]
+    image: ghcr.io/mctavishdynamics/drive-converter:${DRIVE_VERSION}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10003:10003"
+    command: ["--service", "http://duh-service:8080"]
+    security_opt:
+      - no-new-privileges:true
+      # What bubblewrap needs to put each decoder into a sandbox without a
+      # privilege, as in deploy/worker/compose.yaml.
+      - seccomp=./seccomp.json
+      - apparmor=unconfined
+    # In memory, which never goes to a disk: no swap and no core dump.
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    mem_limit: ${CONVERTER_MEMORY:-2g}
+    memswap_limit: ${CONVERTER_MEMORY:-2g}
+    ulimits: { core: 0 }
+    cpus: ${CONVERTER_CPUS:-2}
+    # The service comes first when both want the processor.
+    cpu_shares: 256
+    # It reaches the service, and nothing else.
+    networks: [convert]
 
   duh-database:
     <<: *contained
@@ -172,6 +202,7 @@ services:
 networks:
   edge: { external: true }
   internal: { internal: true }
+  convert: { internal: true }
   # The way of the backup to its copy; it reaches the database by its socket.
   out:
 

@@ -111,6 +111,118 @@ fn parse_range(v: &str, size: u64) -> Option<(u64, u64)> {
     (start < end && end <= size).then_some((start, end))
 }
 
+/// Bytes that programs of this computer read in ranges over HTTP, below an
+/// address that nobody can guess.
+pub(crate) struct Ranges<'a> {
+    pub token: &'a str,
+    pub size: u64,
+    pub content_type: &'a str,
+    pub stop: &'a AtomicBool,
+    /// When somebody last got something.
+    pub last: &'a Mutex<Instant>,
+}
+
+impl Ranges<'_> {
+    /// Answers one connection. `read` gives up to that many bytes at a place.
+    pub(crate) fn serve(
+        &self,
+        mut conn: TcpStream,
+        read: &dyn Fn(u64, u64) -> Result<Vec<u8>, String>,
+    ) -> std::io::Result<()> {
+        let Ranges {
+            token,
+            size,
+            content_type: ctype,
+            stop,
+            last,
+        } = *self;
+        conn.set_nonblocking(false)?;
+        conn.set_write_timeout(Some(PAUSED))?;
+        conn.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut reader = BufReader::new(conn.try_clone()?);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let target = parts.next().unwrap_or("").to_string();
+            let mut range = None;
+            let mut close = false;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':') {
+                    let k = k.trim().to_ascii_lowercase();
+                    if k == "range" {
+                        range = Some(v.trim().to_string());
+                    } else if k == "connection" && v.trim().eq_ignore_ascii_case("close") {
+                        close = true;
+                    }
+                }
+            }
+            let reply = |conn: &mut TcpStream, status: &str, headers: &str| {
+                conn.write_all(
+                    format!("HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\n\r\n").as_bytes(),
+                )
+            };
+            if stop.load(Ordering::Relaxed) || target.trim_start_matches('/') != token {
+                reply(&mut conn, "404 Not Found", "")?;
+                return Ok(());
+            }
+            *last.lock().expect("last") = Instant::now();
+            if method != "GET" && method != "HEAD" {
+                reply(&mut conn, "405 Method Not Allowed", "Allow: GET, HEAD\r\n")?;
+                continue;
+            }
+            let (start, end, partial) = match &range {
+                Some(r) => match parse_range(r, size) {
+                    Some((s, e)) => (s, e, true),
+                    None => {
+                        reply(
+                            &mut conn,
+                            "416 Range Not Satisfiable",
+                            &format!("Content-Range: bytes */{size}\r\n"),
+                        )?;
+                        continue;
+                    }
+                },
+                None => (0, size, false),
+            };
+            let head = format!(
+                "HTTP/1.1 {}\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\n\r\n",
+                if partial { "206 Partial Content" } else { "200 OK" },
+                end - start,
+                if partial {
+                    format!("Content-Range: bytes {start}-{}/{size}\r\n", end - 1)
+                } else {
+                    String::new()
+                },
+            );
+            conn.write_all(head.as_bytes())?;
+            if method == "GET" {
+                let mut at = start;
+                while at < end {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let n = (end - at).min(CHUNK);
+                    let bytes = read(at, n).map_err(std::io::Error::other)?;
+                    conn.write_all(&bytes)?;
+                    *last.lock().expect("last") = Instant::now();
+                    at += bytes.len() as u64;
+                }
+            }
+            if close {
+                return Ok(());
+            }
+        }
+    }
+}
+
 impl Daemon {
     /// Serves the current version of a file to local players, until the
     /// device locks or `stop_playing` is called: its streaming copy when
@@ -229,115 +341,33 @@ impl Daemon {
         Ok(facts)
     }
 
+    /// Ends what is served at this address, and nothing that came after it.
+    pub fn stop_playing_at(&self, url: &str) {
+        let mut player = self.player.lock().expect("player");
+        if let Some(p) = player.take_if(|p| p.url == url) {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn stop_playing(&self) {
         if let Some(p) = self.player.lock().expect("player").take() {
             p.stop.store(true, Ordering::Relaxed);
         }
     }
 
-    fn serve(&self, mut conn: TcpStream, showing: &Showing) -> std::io::Result<()> {
-        let Showing {
-            token,
-            version,
-            media,
-            size,
-            content_type: ctype,
-            stop,
-            last,
-        } = showing;
-        let size = *size;
-        conn.set_nonblocking(false)?;
-        conn.set_write_timeout(Some(PAUSED))?;
-        conn.set_read_timeout(Some(Duration::from_secs(30)))?;
-        let mut reader = BufReader::new(conn.try_clone()?);
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line)? == 0 {
-                return Ok(());
-            }
-            let mut parts = line.split_whitespace();
-            let method = parts.next().unwrap_or("").to_string();
-            let target = parts.next().unwrap_or("").to_string();
-            let mut range = None;
-            let mut close = false;
-            loop {
-                let mut h = String::new();
-                if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
-                    break;
-                }
-                if let Some((k, v)) = h.split_once(':') {
-                    let k = k.trim().to_ascii_lowercase();
-                    if k == "range" {
-                        range = Some(v.trim().to_string());
-                    } else if k == "connection" && v.trim().eq_ignore_ascii_case("close") {
-                        close = true;
-                    }
-                }
-            }
-            let reply = |conn: &mut TcpStream, status: &str, headers: &str| {
-                conn.write_all(
-                    format!("HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\n\r\n").as_bytes(),
-                )
-            };
-            if stop.load(Ordering::Relaxed) || target.trim_start_matches('/') != token {
-                reply(&mut conn, "404 Not Found", "")?;
-                return Ok(());
-            }
-            *last.lock().expect("last") = Instant::now();
-            if method != "GET" && method != "HEAD" {
-                reply(&mut conn, "405 Method Not Allowed", "Allow: GET, HEAD\r\n")?;
-                continue;
-            }
-            let (start, end, partial) = match &range {
-                Some(r) => match parse_range(r, size) {
-                    Some((s, e)) => (s, e, true),
-                    None => {
-                        reply(
-                            &mut conn,
-                            "416 Range Not Satisfiable",
-                            &format!("Content-Range: bytes */{size}\r\n"),
-                        )?;
-                        continue;
-                    }
-                },
-                None => (0, size, false),
-            };
-            let head = format!(
-                "HTTP/1.1 {}\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\n\r\n",
-                if partial { "206 Partial Content" } else { "200 OK" },
-                end - start,
-                if partial {
-                    format!("Content-Range: bytes {start}-{}/{size}\r\n", end - 1)
-                } else {
-                    String::new()
-                },
-            );
-            conn.write_all(head.as_bytes())?;
-            if method == "GET" {
-                let mut at = start;
-                while at < end {
-                    if stop.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-                    let n = (end - at).min(CHUNK);
-                    let bytes = match media {
-                        Media::Original => {
-                            self.read_verified(version, at, n).map_err(|e| e.message)
-                        }
-                        Media::Proxy { index, opened } => {
-                            self.read_copy(version, index, opened, at, n)
-                        }
-                    }
-                    .map_err(std::io::Error::other)?;
-                    conn.write_all(&bytes)?;
-                    *last.lock().expect("last") = Instant::now();
-                    at += bytes.len() as u64;
-                }
-            }
-            if close {
-                return Ok(());
-            }
-        }
+    fn serve(&self, conn: TcpStream, showing: &Showing) -> std::io::Result<()> {
+        let version = &showing.version;
+        let ranges = Ranges {
+            token: &showing.token,
+            size: showing.size,
+            content_type: &showing.content_type,
+            stop: &showing.stop,
+            last: &showing.last,
+        };
+        ranges.serve(conn, &|at, n| match &showing.media {
+            Media::Original => self.read_verified(version, at, n).map_err(|e| e.message),
+            Media::Proxy { index, opened } => self.read_copy(version, index, opened, at, n),
+        })
     }
 
     /// Up to `len` bytes of a streaming copy at `offset`, from one piece,

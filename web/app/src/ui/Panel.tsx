@@ -5,6 +5,8 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import type { Entry } from "../core/types";
 import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
+import { convertible, type Lines } from "../core/lent";
+import { Lend } from "./Lend";
 import { Dialog, evidence, Glyph, Icon, IconButton, kindOf, kindWord, Loaded, Part, Strip, type Choice } from "./parts";
 import { Picture } from "./Picture";
 import { FolderStorage } from "./FolderStorage";
@@ -102,7 +104,16 @@ function Player(p: { entry: Entry }) {
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
   const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
-  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted, boolean>; plan: streams.Plan }>();
+  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted | "small", boolean>; plan: streams.Plan }>();
+  /** The person agreed that the server converts this version, from a place on. */
+  const [lent, setLent] = createSignal<{ version: string; lines: Lines; from: number }>();
+  const [asks, setAsks] = createSignal(false);
+  /** What the server sends, while it does. */
+  const [served, setServed] = createSignal<{ width: number; height: number }>();
+  /** Why the server stopped, beside the player that goes on without it. */
+  const [ended, setEnded] = createSignal("");
+  const [able] = createResource(() => p.entry.media === "video-poster" && !offline(), (yes) => yes && convertible(core));
+  let gone = false;
   let release = () => {};
   /** What the page does for a file that the browser does not play itself. */
   const [repacked, setRepacked] = createSignal<string>();
@@ -137,10 +148,27 @@ function Player(p: { entry: Entry }) {
     else bytes = undefined;
   };
   const version = createMemo(() => p.entry.version);
+  /** The server converts it. A video that was left meanwhile is taken back. */
+  const serve = async (to: NonNullable<ReturnType<typeof lent>>) => {
+    const failed = (why: string) => lent() === to && (setEnded(why), setLent());
+    try {
+      const [{ lend }, { roll }] = await Promise.all([import("../core/lent"), import("../core/repack")]);
+      const got = await lend(core, p.entry.id, to.version, to.lines);
+      if (gone || lent() !== to || version() !== to.version) return got.tape.close();
+      release = got.tape.close;
+      setServed(got);
+      const r = roll(got.tape, video!, { error: () => failed("The server no longer sends this video. It forgets a video after a pause of a few minutes.") }, to.from, true);
+      release = r.stop;
+      setSrc(r.url);
+    } catch (e) {
+      failed((e as Error).message);
+    }
+  };
   createEffect(
     on(
-      [version, wanted],
-      async ([version, whole]) => {
+      [version, wanted, lent],
+      async ([version, whole, to]) => {
+        setServed();
         setSrc("");
         release();
         release = () => {};
@@ -148,7 +176,9 @@ function Player(p: { entry: Entry }) {
         setRepacked();
         setError("");
         setPlaying();
+        if (to?.version === version) return serve(to!);
         const s = await attempt(() => streams.playable(core, p.entry.id, version!, whole));
+        if (gone || lent() !== to) return s?.release();
         if (!s) return setError("This browser cannot play from the vault. Download the file to play it.");
         release = s.release;
         if (s.playing === "original") bytes = s.bytes;
@@ -157,14 +187,14 @@ function Player(p: { entry: Entry }) {
       },
     ),
   );
-  onCleanup(() => release());
+  onCleanup(() => ((gone = true), release()));
   return (
     <>
     <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
-      <Show when={src()} fallback={<p class="dim">Opening…</p>}>
+      <Show when={src() || served()} fallback={<p class="dim">{lent() ? "The server opens the video…" : "Opening…"}</p>}>
         <video
           ref={video}
-          src={src()}
+          src={src() || undefined}
           controls
           preload="metadata"
           aria-label={p.entry.name}
@@ -175,6 +205,21 @@ function Player(p: { entry: Entry }) {
     </Show>
     <Show when={p.entry.media === "video-poster" && src() && !error()}>
       <Scrub entry={p.entry} onSeek={(t) => video && (video.currentTime = t)} />
+    </Show>
+    <Show when={served()}>
+      {(s) => (
+        <p class="small dim" role="status">
+          The server converts this video for you, {s().width} by {s().height}, and can read it meanwhile.{" "}
+          <button class="btn" onClick={() => setLent()}>Stop converting</button>
+        </p>
+      )}
+    </Show>
+    <Show when={ended() && !lent()}><p class="small" role="status">{ended()}</p></Show>
+    <Show when={asks()}>
+      <Lend onClose={() => setAsks(false)} onYes={(lines) => (setAsks(false), setEnded(""), setLent({ version: version()!, lines, from: video?.currentTime ?? 0 }))} />
+    </Show>
+    <Show when={able() && !lent() && !playing()?.has.low && !playing()?.has.small && (playing() || error())}>
+      <p class="small"><button class="btn" onClick={() => setAsks(true)}>Let the server convert it…</button></p>
     </Show>
     <Show when={playing()}>
       {(s) => (

@@ -82,7 +82,8 @@ fn the_service_has_the_operations_of_the_schema() {
             let Some((path, rest)) = route.strip_prefix('"').and_then(|r| r.split_once('"')) else {
                 continue;
             };
-            if ["/auth/", "/healthz", "/readyz"]
+            // The last is for the converter of the server and not for a client.
+            if ["/auth/", "/healthz", "/readyz", "/conversion-objects/"]
                 .iter()
                 .any(|p| path.starts_with(p))
             {

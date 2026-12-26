@@ -84,6 +84,18 @@ starting default
 
 36
 
+## Server Conversions
+
+2
+
+## Server Conversion Idle Minutes
+
+3
+
+## Server Conversion Hours
+
+6
+
 ## Browser Preview Cache Entries
 
 4000

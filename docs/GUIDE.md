@@ -272,6 +272,13 @@ cannot read them.
 - **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
   360. The app plays the first; choose the copy for a slow connection below the video, or run
   `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.
+- **Let the server convert one video.** Where the operator switched it on, the player offers "Let the server
+  convert it…" for a video without a copy for a slow connection. You choose up to 720 or 360 lines and it plays
+  within seconds, from where you are; in the desktop app this is for Linux. For that the server gets the key of
+  this one video. It keeps the key only in memory and forgets it when you press "Stop converting", close the
+  video, lock, or leave it for 3 minutes, and it asks again each time. Meanwhile whoever controls the server can
+  read the video, and could copy its key, which goes on opening this version of the file. When that is not all
+  right for a video, use the copies above: they are made at home, and the server reads nothing.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 

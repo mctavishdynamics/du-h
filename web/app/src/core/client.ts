@@ -1,6 +1,7 @@
 // The page's side of the core worker: requests with answers, transfer
 // events, and one worker per unlock.
 
+import type { Signed } from "./fault";
 import type { Collision, FromWorker, Job, Seen, ToWorker, Copy } from "./types";
 
 export class CoreError extends Error {
@@ -110,6 +111,20 @@ export class Core {
 
   copyPlan(item: string, version: string, copy: Copy): Promise<any> {
     return this.ask((id) => ({ t: "copyPlan", id, item, version, copy })).then((r) => r.ok);
+  }
+
+  convertible(): Promise<boolean> {
+    return this.ask((id) => ({ t: "convertible", id })).then((r) => r.ok.yes);
+  }
+
+  /** `back` is a request that takes the video back; it is good once. */
+  lend(item: string, version: string, lines: number): Promise<{ seconds: number; width: number; height: number; type: string; back: Signed }> {
+    return this.ask((id) => ({ t: "lend", id, item, version, lines })).then((r) => r.ok);
+  }
+
+  /** The next piece of a video that the server converts, or none at its end. */
+  converted(run: number, piece: number, at: number): Promise<{ data?: Uint8Array; back: Signed }> {
+    return this.ask((id) => ({ t: "converted", id, run, piece, at })).then((r) => ({ data: r.data, back: r.ok.back }));
   }
 
   sidecar(item: string, version: string, role: string, signal?: AbortSignal) {

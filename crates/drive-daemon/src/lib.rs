@@ -9,6 +9,8 @@ pub mod account;
 pub mod autostart;
 mod batch;
 mod compare;
+#[cfg(target_os = "linux")]
+pub mod convert;
 pub mod daemon;
 pub mod decoder;
 pub mod drill;
@@ -26,6 +28,7 @@ pub mod journal;
 pub mod kept;
 pub mod keyring;
 pub mod keystore;
+mod lent;
 pub mod maintenance;
 pub mod media;
 mod moves;

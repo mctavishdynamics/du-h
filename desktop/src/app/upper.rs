@@ -695,6 +695,7 @@ impl Drive {
         if files::conflicts(e) {
             top.push(div().px(em(12.)).pb(em(12.)).child(trouble(t.pending, files::CONFLICT)).into_any_element());
         }
+        self.other_shows(e);
         if e["media"] == "video-poster" {
             let on = self.online;
             let now = self.player.now.as_ref().filter(|_| self.plays(e)).map(|n| n.form);
@@ -708,14 +709,31 @@ impl Drive {
                 })), on, AWAY).w_full().px(em(4.)).into_any_element()
             };
             let (elsewhere, form) = (path.clone(), now.unwrap_or(play::Form::Copy));
+            let able = self.converter_for(e, cx);
+            let lent = matches!(now, Some(play::Form::Server(_)));
+            // Another program cannot jump in what the server sends.
+            let form = if lent { play::Form::Copy } else { form };
+            let lend = path.clone();
+            let server = if able && !lent {
+                Some(ui::unless(button(t, "lend", "Let the server convert it…", Kind::Plain, on, cx.listener(move |this, _, _, cx| this.ask_lend(&lend, cx))), on, AWAY))
+            } else { None };
             top.push(section_head(t, "Play", None));
-            top.push(div().p(em(12.)).pt(em(11.)).flex().flex_col().gap(em(8.)).children(pairs(vec![
+            if lent {
+                let words = "The server converts this video for you and can read it meanwhile.";
+                top.push(map::spot(div().id("lent"), "lent", words).role(Role::Status).aria_label(words).px(em(12.)).pt(em(11.)).child(words).into_any_element());
+            }
+            let mut plays = vec![
                 (false, play("play", "Play", play::Form::Copy, cx)), (false, play("play-original", "Play original", play::Form::Original, cx)), (true, play("play-low", "Play for a slow connection", play::Form::Low, cx)),
                 (true, ui::unless(button(t, "play-outside", "Play in another program", Kind::Plain, on, cx.listener(move |this, _, _, cx| {
                     let at = this.place_of(&elsewhere);
                     this.play_outside(&elsewhere, form, at as u64, cx);
                 })), on, AWAY).w_full().into_any_element()),
-            ])).into_any_element());
+            ];
+            if let Some(b) = server {
+                plays.insert(2, (true, b.w_full().into_any_element()));
+            }
+            let plays = pairs(plays);
+            top.push(div().p(em(12.)).pt(em(11.)).flex().flex_col().gap(em(8.)).children(plays).into_any_element());
         }
         let folder = path.strip_suffix(text(e, "name")).unwrap_or("/").trim_matches('/').to_string();
         top.push(section_head(t, "Properties", None));

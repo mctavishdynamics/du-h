@@ -28,6 +28,8 @@ export interface Tape {
    *  a sound that nothing here can play. */
   pictures: "same" | "made";
   sound: "same" | "made" | "none" | "lost";
+  /** The time of each run starts at zero, and not at its place. */
+  fresh?: boolean;
   /** The pieces of an MP4 from the key picture before a place on. */
   run(at: number): AsyncGenerator<Uint8Array<ArrayBuffer>>;
   close(): void;
@@ -348,10 +350,7 @@ export async function play(
   file: Bytes, video: HTMLVideoElement,
   on: { error(): void; words(w: string): void; silent?: boolean },
 ) {
-  // An iPhone has only the first.
-  const { ManagedMediaSource, MediaSource } = globalThis as Sources;
-  const Source = MediaSource ?? ManagedMediaSource;
-  if (!Source) throw new Error("no media source");
+  const Source = source();
   let said = "";
   const tape = await open(file, {
     supports: (t) => Source.isTypeSupported(t),
@@ -365,7 +364,22 @@ export async function play(
   said = words(tape);
   // What played already goes on where it is.
   const from = on.silent ? video.currentTime : 0;
-  const goes = on.silent && !video.paused;
+  const goes = !!on.silent && !video.paused;
+  return { words: said, ...roll(tape, video, on, from, goes) };
+}
+
+const source = () => {
+  // An iPhone has only the first.
+  const { ManagedMediaSource, MediaSource } = globalThis as Sources;
+  const Source = MediaSource ?? ManagedMediaSource;
+  if (!Source) throw new Error("no media source");
+  return Source;
+};
+
+/** Plays a tape in a media element, once that has the address. */
+export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void }, from = 0, goes = false) {
+  const Source = source();
+  if (tape.fresh && !Source.isTypeSupported(tape.type)) throw new Error("no decoder");
   const media = new Source();
   const url = URL.createObjectURL(media);
   let turn = 0;
@@ -391,6 +405,8 @@ export async function play(
       if (gone()) return;
       if (media.readyState === "open") buffer.abort();
       await done(() => buffer.remove(0, Infinity));
+      if (gone()) return;
+      if (tape.fresh) buffer.timestampOffset = at;
       for await (const piece of tape.run(at)) {
         while (!gone() && (ready() ?? 0) - video.currentTime > AHEAD) await sleep();
         for (;;) {
@@ -445,5 +461,5 @@ export async function play(
       video.currentTime = from;
       if (goes) void video.play().catch(() => {});
     }, { once: true });
-  return { url, words: said, stop };
+  return { url, stop };
 }

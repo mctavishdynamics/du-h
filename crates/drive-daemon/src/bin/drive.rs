@@ -75,6 +75,17 @@ enum Command {
         #[arg(long)]
         background: bool,
     },
+    /// Convert videos beside a service, each for a person who allowed it.
+    /// The container of the server runs this.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Convert {
+        /// The address of the service inside the deployment.
+        #[arg(long)]
+        service: String,
+        #[arg(long, default_value = "0.0.0.0:8090")]
+        listen: String,
+    },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
     /// The account at the service: its state, your own storage, an export of
@@ -1340,6 +1351,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     if let Command::PlayBridge { tool, args } = &cli.command {
         std::process::exit(drive_daemon::reel::bridge(tool, args)?);
     }
+    #[cfg(target_os = "linux")]
+    if let Command::Convert { service, listen } = &cli.command {
+        return drive_daemon::convert::run(service, listen).map(|()| ExitCode::SUCCESS);
+    }
     #[cfg(windows)]
     if let Command::SandboxLaunch {
         numbers,
@@ -1394,6 +1409,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Ok(ExitCode::SUCCESS)
     };
     match cli.command {
+        #[cfg(target_os = "linux")]
+        Command::Convert { .. } => unreachable!("it ran above"),
         Command::Daemon { worker, .. } => {
             // After a panic a lock can stay poisoned, and nothing would be
             // answered any more. Every job goes on after a new start.

@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { choose, files, newVault, pick, press, row, see, shot, step, steps, until } from "./lib.mjs";
+import { at, choose, files, newVault, pick, press, row, see, shot, step, steps, until } from "./lib.mjs";
 
 // Gray for 70 seconds, then red. Noise gives it some weight.
 const film = (name, seconds, ...sound) =>
@@ -23,32 +23,6 @@ other("clip.wmv", "-c:v", "wmv2", "-b:v", "1500k", "-c:a", "wmav2");
 other("web.flv", "-c:v", "copy", "-c:a", "libmp3lame", "-ar", "44100");
 other("mixed.mkv", "-c:v", "copy", "-c:a", "ac3");
 writeFileSync(join(files, "broken.avi"), "no video at all ".repeat(5000));
-
-/** Goes to a place and tells what is seen there. */
-const at = async (p, t) => {
-  try {
-    return await there(p, t);
-  } catch (e) {
-    const v = await p.evaluate(() => {
-      const v = document.querySelector(".panel video");
-      return v && { at: v.currentTime, ready: v.readyState, seeking: v.seeking, error: v.error?.message, has: [...Array(v.buffered.length)].map((_, i) => [v.buffered.start(i), v.buffered.end(i)]) };
-    });
-    throw new Error(`${e.message}: ${JSON.stringify(v)}`);
-  }
-};
-const there = (p, t) =>
-  until(`the picture at ${t}`, () =>
-    p.evaluate(async (t) => {
-      const v = document.querySelector(".panel video");
-      if (!(v?.readyState > 1)) return null;
-      const there = new Promise((r) => v.addEventListener("seeked", () => r(true), { once: true }));
-      v.currentTime = t;
-      if (!(await Promise.race([there, new Promise((r) => setTimeout(r, 10000))]))) return null;
-      const c = Object.assign(document.createElement("canvas"), { width: 8, height: 8 }).getContext("2d");
-      c.drawImage(v, 0, 0, 8, 8);
-      const [r, g] = c.getImageData(4, 4, 1, 1).data;
-      return { at: v.currentTime, long: v.duration, wide: v.videoWidth, red: r - g > 100 };
-    }, t));
 
 await steps("repack", {}, async (p) => {
   await newVault(p);

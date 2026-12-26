@@ -173,6 +173,11 @@ export type ToWorker =
   /** Whether what was read with this number is the whole file, and its CRC-32. */
   | { t: "checked"; id: number; item: string; version: string; verify: number }
   | { t: "copyPlan"; id: number; item: string; version: string; copy: Copy }
+  /** Whether the server has a converter for a video. */
+  | { t: "convertible"; id: number }
+  /** Lends one version of a video to it. */
+  | { t: "lend"; id: number; item: string; version: string; lines: number }
+  | { t: "converted"; id: number; run: number; piece: number; at: number }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
   | { t: "verify"; id: number; item: string; version: string };

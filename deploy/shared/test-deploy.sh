@@ -45,9 +45,9 @@ end() {
     tail -20 "$log" 2>/dev/null || true
   fi
   [ -z "${daemon:-}" ] || { kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; }
-  c --profile restore down -v -t 2 >/dev/null 2>&1
+  c --profile restore --profile convert down -v -t 2 >/dev/null 2>&1
   "$docker" network rm $name-edge >/dev/null 2>&1
-  "$docker" rmi "$images-service:$name-sick" "$images-backup:$name-sick" >/dev/null 2>&1
+  "$docker" rmi "$images-service:$name-sick" "$images-backup:$name-sick" "$images-converter:$name-sick" >/dev/null 2>&1
   rm -rf "$tmp"
   exit $code
 }
@@ -64,7 +64,7 @@ update() {
 says() { c exec -T duh-service curl -s http://127.0.0.1:8080/healthz | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p'; }
 
 mkdir "$tmp/files-new"
-cp -p shared/compose.yaml restore.sh upgrade-database.sh "$tmp/files-new/"
+cp -p shared/compose.yaml worker/seccomp.json restore.sh upgrade-database.sh "$tmp/files-new/"
 
 # -- a first installation, of the version before
 cp setup.sh service.toml.example "$server/"
@@ -171,7 +171,20 @@ curl -sf "http://localhost:$web/" | grep -qi "<script" || fail "the web app is m
 done && sha256sum --quiet -c recovery-reader.zip.sha256) || fail "the download of the recovery readers"
 ok "the web app and the recovery readers are there"
 
+# -- the converter, which is off until the operator wants it
+if c ps --services | grep -q converter; then fail "the converter runs and nobody asked for it"; fi
+echo "COMPOSE_PROFILES=convert" >>"$server/.env"
+printf '\n[converter]\nurl = "http://duh-converter:8090"\n' >>"$server/service.toml"
+c up -d --wait --force-recreate duh-service duh-converter >"$log" 2>&1 || fail "the converter does not start: $(cat "$log")"
+for _ in $(seq 25); do key="$(c exec -T duh-service curl -s http://duh-converter:8090/key || true)"; [ -z "$key" ] || break; sleep 0.2; done
+[[ "$key" = age1* ]] || fail "the converter gives no key: $key"
+if c exec -T duh-converter bash -c 'exec 3<>/dev/tcp/duh-database/5432' 2>/dev/null; then fail "the converter reaches the database"; fi
+c exec -T duh-converter bash -c 'exec 3<>/dev/tcp/duh-service/8080' || fail "the converter does not reach the service"
+[ -z "$("$docker" inspect -f '{{range .Mounts}}{{.Type}} {{end}}' "$(c ps -q duh-converter)")" ] || fail "the converter has a volume"
+ok "the converter is off at first, then runs, without a volume and without the database"
+
 # -- an update that does not work
+"$docker" tag "$images-converter:$new" "$images-converter:$name-sick"
 for i in service backup; do
   from="$([ $i = backup ] || echo 'HEALTHCHECK --interval=1s --timeout=1s --retries=2 --start-period=1s CMD false')"
   printf 'FROM %s-%s:%s\n%s\n' "$images" $i "$new" "$from" | "$docker" build -q -t "$images-$i:$name-sick" - >/dev/null

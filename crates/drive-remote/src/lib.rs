@@ -26,6 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub mod cleanup;
+pub mod conversion;
 pub mod hosting;
 pub mod http;
 pub mod imported;
@@ -313,6 +314,18 @@ impl RemoteStore {
         body: &[u8],
         limit: usize,
     ) -> std::result::Result<Vec<u8>, Failure> {
+        self.exchange_whole(method, path, body, limit)
+            .map(|(_, bytes)| bytes)
+    }
+
+    /// The same, with the status of a good answer.
+    fn exchange_whole(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        limit: usize,
+    ) -> std::result::Result<(u16, Vec<u8>), Failure> {
         self.http.allows(&self.base).map_err(|title| {
             Failure::Problem(ServiceProblem {
                 status: 0,
@@ -335,7 +348,7 @@ impl RemoteStore {
             .map_err(Failure::Transport)?;
         if (200..300).contains(&resp.status) {
             self.answered();
-            return Ok(resp.body);
+            return Ok((resp.status, resp.body));
         }
         let status = resp.status;
         Err(Failure::Problem(

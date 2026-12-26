@@ -520,6 +520,26 @@ pub async fn get_records(
 /// belongs to a file of many gigabytes, and its one read does not matter.
 pub(crate) const KEPT_BYTES: usize = 1 << 20;
 
+/// The bytes of one manifest, from the database or from the storage.
+pub(crate) async fn manifest_bytes(
+    state: &AppState,
+    vault: Id,
+    digest: &Digest,
+) -> Result<Vec<u8>> {
+    let (key, kept): (String, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT record_key, bytes FROM manifests WHERE vault_id = $1 AND digest = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(Problem::not_found)?;
+    match kept.filter(|b| Digest::of(b) == *digest) {
+        Some(b) => Ok(b),
+        None => keep_manifest(state, vault, digest, &key).await,
+    }
+}
+
 /// Reads a manifest from the primary target and keeps a copy of it.
 async fn keep_manifest(state: &AppState, vault: Id, digest: &Digest, key: &str) -> Result<Vec<u8>> {
     let bytes = state

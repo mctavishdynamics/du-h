@@ -48,7 +48,7 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 
 ## Fallback
 
-When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server ever decodes plaintext.
+When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server decodes plaintext, except one video at a time that a person lets it convert under [ServerConversion](./ServerConversion.md#server-conversion).
 
 ## While Uploading
 

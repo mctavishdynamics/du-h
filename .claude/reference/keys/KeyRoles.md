@@ -2,7 +2,7 @@
 
 ## Description
 
-The separate key roles of a vault, who generates and holds each, and what each can do. Every key is generated on a client by a maintained cryptographic library; no user chooses one and the service never generates or receives one.
+The separate key roles of a vault, who generates and holds each, and what each can do. Every key is generated on a client by a maintained cryptographic library; no user chooses one and the service never generates or receives one. A person can lend one version key to the converter of [ServerConversion](../media/ServerConversion.md#server-conversion).
 
 ## Roles
 

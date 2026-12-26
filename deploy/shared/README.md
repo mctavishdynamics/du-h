@@ -90,6 +90,22 @@ needs room for a second database. The old volume stays, and an update that fails
 Backups start at a new second place, as [the other guide](../README.md#the-next-version-of-postgresql)
 says.
 
+## Convert videos on the server
+
+[The other guide](../README.md#convert-videos-on-the-server) says what this is, what the server can
+then read, and how much processor it needs. It is off until you switch it on, and only after an update
+to a version that knows it: a version before refuses to start with the new table in `service.toml`.
+In the folder on the server:
+
+```sh
+echo 'COMPOSE_PROFILES=convert' >>.env
+printf '\n[converter]\nurl = "http://duh-converter:8090"\n' >>service.toml
+docker compose up -d --wait --force-recreate duh-service duh-converter
+```
+
+From then on an update brings the image of the converter too. Before you go back to a version that
+does not know it, take both out again, and run `docker compose rm -sf duh-converter`.
+
 ## Backups and restore
 
 `backup` is off, and shown as unhealthy, until `BACKUP_RECIPIENT` in `.env` is the public

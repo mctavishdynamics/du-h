@@ -388,6 +388,36 @@
         ],
         "type": "object"
       },
+      "Conversion": {
+        "properties": {
+          "conversionId": {
+            "type": "string"
+          },
+          "facts": {
+            "contentEncoding": "base64",
+            "description": "The [`conversion::Facts`], sealed for the client.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversionId",
+          "facts"
+        ],
+        "type": "object"
+      },
+      "ConverterInfo": {
+        "description": "The program of the deployment that converts one video at a time for a\nperson who allows it.",
+        "properties": {
+          "publicKey": {
+            "description": "The key for grants. The converter makes another at each start.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "publicKey"
+        ],
+        "type": "object"
+      },
       "Coverage": {
         "properties": {
           "databaseBackup": {
@@ -2182,6 +2212,23 @@
         "required": [
           "totalBytes",
           "freeBytes"
+        ],
+        "type": "object"
+      },
+      "StartConversion": {
+        "properties": {
+          "grant": {
+            "contentEncoding": "base64",
+            "description": "A [`conversion::Grant`], sealed for the converter.",
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "versionId",
+          "grant"
         ],
         "type": "object"
       },
@@ -4190,6 +4237,194 @@
           }
         },
         "summary": "What became of a commit"
+      }
+    },
+    "/v1/vaults/{vault}/conversions": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConverterInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The converter of the server, where there is one"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartConversion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversion"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Let the server convert one video"
+      }
+    },
+    "/v1/vaults/{vault}/conversions/{conversion}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "conversion",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "End a conversion"
+      }
+    },
+    "/v1/vaults/{vault}/conversions/{conversion}/runs/{run}/pieces/{piece}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "conversion",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "piece",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "description": "Where the run starts, in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The next piece of a conversion"
       }
     },
     "/v1/vaults/{vault}/coverage": {

@@ -853,6 +853,7 @@ pub struct RecordStored {
 }
 
 pub mod account;
+pub mod conversion;
 pub mod job;
 pub mod plan;
 pub mod worker;
@@ -1046,6 +1047,45 @@ pub struct Worker {
 #[serde(rename_all = "camelCase")]
 pub struct Workers {
     pub workers: Vec<Worker>,
+}
+
+/// The program of the deployment that converts one video at a time for a
+/// person who allows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ConverterInfo {
+    /// The key for grants. The converter makes another at each start.
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StartConversion {
+    pub version_id: String,
+    /// A [`conversion::Grant`], sealed for the converter.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub grant: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Conversion {
+    pub conversion_id: String,
+    /// The [`conversion::Facts`], sealed for the client.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub facts: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PieceQuery {
+    /// Where the run starts, in milliseconds.
+    pub at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

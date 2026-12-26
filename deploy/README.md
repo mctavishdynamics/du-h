@@ -289,6 +289,53 @@ one: a lost server is restored from the place that it names. Delete the old plac
 restore test in the new one has passed.
 `deploy/backup/upgrade-test.sh` tries this on a throwaway database.
 
+## Convert videos on the server
+
+A server keeps ciphertext and cannot make a video smaller for a slow connection. The converter
+changes that for one video at a time, and only for a person who allows it in the player: it gets the
+key of that one version, sends a stream of up to 720 or 360 lines while the person watches, and
+forgets the key at the end, on a lock, after 3 minutes without a player, and at a restart.
+
+Know what it means before you switch it on. While somebody watches, whoever controls this server can
+read that video and could copy its key. A copied key goes on opening that version of that file. The
+converter has no volume, no swap, no core dump, no way to the internet or the database, and writes no
+key or name into a log; but nobody can prove from outside that a server really forgets. Without it,
+a [worker](#a-worker) at home makes smaller copies, and the server never reads anything.
+
+It is off until you do two things. In `deploy/.env`:
+
+```sh
+COMPOSE_PROFILES=convert
+```
+
+And in `service.toml`; in the setup of `deploy/shared` the address is `http://duh-converter:8090`:
+
+```toml
+[converter]
+url = "http://converter:8090"
+```
+
+Then `docker compose -f deploy/compose.yaml up -d --build` and restart the service. Two videos
+convert at once, and one more is refused. `CONVERTER_MEMORY` (2g) and `CONVERTER_CPUS` (2) in `.env`
+bound it, and the service comes first when both want the processor.
+
+How much two processors do, measured on a fast laptop of 2024 with noisy pictures, which are harder
+than most films, at up to 720 lines. A video needs more than 1 to play without a pause:
+
+| Original | Speed |
+| --- | --- |
+| 1080p, H.264 | 2.5 times as fast as it plays |
+| 4K, H.264 | 2.0 |
+| 4K, HEVC with 10 bits | 0.9: it stops now and then |
+| Two of 1080p at once | 1.1 each |
+
+The processor of a small rented server is often half as fast, so give it four there if two videos
+or 4K should play. It used at most 530 MB of memory. To switch it off, take both
+lines out and run `docker compose -f deploy/compose.yaml rm -sf converter`.
+
+`compose.yaml` keeps this container out of the swap space of the server. When Docker says at the start
+that the kernel cannot limit swap, switch the swap off, or encrypt it.
+
 ## Alerts
 
 The service tells you when a storage target or the database fails, an object is damaged or the

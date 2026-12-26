@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod check;
 pub mod config;
 pub mod console;
+mod conversions;
 pub mod customer;
 pub mod dataexport;
 pub mod db;
@@ -46,7 +47,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use drive_archive::Id;
 use futures::StreamExt;
@@ -197,6 +198,7 @@ pub struct AppState {
     pub budget: Arc<Semaphore>,
     pub writes: Writes,
     pub alerts: Option<Alerts>,
+    pub converter: Option<conversions::Converter>,
 }
 
 /// Where alerts go, with the secret address read.
@@ -346,6 +348,10 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         check_notify: Notify::new(),
         limits: config.limits.clone(),
         web: config.web.clone(),
+        converter: match &config.converter {
+            Some(c) => Some(conversions::Converter::new(&c.url)?),
+            None => None,
+        },
         vaults: vaults::Vaults::default(),
         export_notify: Notify::new(),
         visible_notify: Notify::new(),
@@ -819,6 +825,18 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/jobs/{job}/fail", post(jobs::fail_job))
         .route("/jobs/{job}/release", post(jobs::release_lease))
+        .route(
+            "/vaults/{vault}/conversions",
+            get(conversions::describe).post(conversions::start),
+        )
+        .route(
+            "/vaults/{vault}/conversions/{conversion}/runs/{run}/pieces/{piece}",
+            get(conversions::piece),
+        )
+        .route(
+            "/vaults/{vault}/conversions/{conversion}",
+            delete(conversions::end),
+        )
         .route("/vaults/{vault}/workers", get(workers::list))
         .route(
             "/vaults/{vault}/workers/{device}/{kind}",
@@ -906,6 +924,10 @@ pub fn router(state: SharedState) -> Router {
         .merge(web::routes())
         .route("/protocol", get(protocol))
         .route("/schema", get(schema))
+        .route(
+            "/conversion-objects/{ticket}/{object}",
+            get(conversions::object),
+        )
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.
         .route("/storage", get(catalog::get_storage))

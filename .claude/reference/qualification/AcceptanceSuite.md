@@ -86,7 +86,7 @@ The acceptance tests R01 to R18 of the running product. They are qualification w
     - [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes)
 - description: One acceptance test of the running product, with the declarations it proves.
   exercise: Upload an unsupported video in a browser, then start a worker and later revoke it.
-  requiredResult: The original completes independently, the pending preview resolves once, stale results never replace newer media, and no server decoder appears.
+  requiredResult: The original completes independently, the pending preview resolves once, stale results never replace newer media, and no server decoder appears without the permission of a person.
   status: not run
   owners:
     - [ProcessingJobs](../media/ProcessingJobs.md#processing-jobs)

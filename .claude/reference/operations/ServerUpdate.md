@@ -23,7 +23,7 @@ How the task `cargo xtask deploy <server>:<folder>` brings the committed version
 
 ## Images
 
-- A version has two images: the image of the service, and the image of the container of the backups of [DatabaseOperations](./DatabaseOperations.md#database-operations). Each image is named by the version.
+- A version has the image of the service and the image of the container of the backups of [DatabaseOperations](./DatabaseOperations.md#database-operations). A server that has switched on [ServerConversion](../media/ServerConversion.md#server-conversion) also takes the image of the converter. Each image is named by the version.
 - The server pulls the images that [PublishedVersions](./PublishedVersions.md#published-versions) describes. They passed every check and the trial of the update, so the task neither builds nor tries them again, unless the operator asks for that.
 - When the server cannot pull them, the task says so, builds them on this computer under the same names, and tries them. It then asks the server which image it holds under each name, and sends the image over ssh only when the server holds another one. The server needs no source.
 - It names each image as it pulls, builds or sends it, and names the target before it updates it. A build or a check that fails leaves the server as it was.
