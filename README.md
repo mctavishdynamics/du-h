@@ -70,7 +70,8 @@ web app shows it under Help.
 - Install the desktop app: take the package of your system from the releases on GitHub, or
   build it here on Linux with `cargo xtask install-desktop`
 - Update a server: `cargo xtask deploy <server>:<folder>`. The server pulls the images that
-  GitHub publishes for each push to `main` that passed every check.
+  GitHub publishes for each push to `main` that passed its checks. The long conformance run
+  is only for a tagged release.
 
 ## Build and test
 

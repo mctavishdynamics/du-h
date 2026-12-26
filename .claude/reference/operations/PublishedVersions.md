@@ -6,7 +6,8 @@ What GitHub builds and publishes for each push to the main branch, so that a ser
 
 ## Rules
 
-- A version is published only when every check of its commit passed. When one check, one image or the package of one system fails, nothing of that version is published.
+- A version is published only when the checks of its commit passed. When one check, one image or the package of one system fails, nothing of that version is published.
+- The conformance of every reader with every version of the archive format takes about an hour. It runs for a tagged release and not for each push, so a published version of the main branch did not wait for it.
 - The version is `0.1` with the number of commits behind it, so a later push has a higher one.
 - A published version is never replaced by another one of the same name. Only the name `latest` moves.
 

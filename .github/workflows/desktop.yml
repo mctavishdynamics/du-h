@@ -54,7 +54,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libxcb1-dev \
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libxcb1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers xvfb
       - run: rustup toolchain install
       - run: scripts/package-desktop.sh "${{ needs.version.outputs.version }}" notices/THIRD-PARTY.txt
