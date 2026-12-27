@@ -3,6 +3,7 @@
 import { createEffect, createSignal, ErrorBoundary, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import type { Entry } from "../core/types";
 import { Files } from "./Files";
+import { fetchMoves, fetchTroubled } from "./FromLink";
 import { Console, CONSOLE } from "./Console";
 import { Launch } from "./Launch";
 import { Devices, Page, Settings, Storage, Transfers } from "./Pages";
@@ -124,7 +125,7 @@ function Tabs() {
     </>
   );
 }
-const troubled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
+const troubled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length + fetchTroubled();
 const more = (): Choice[] => [
   ...needs().map((n) => ({ id: `need-${n.id}`, label: n.label, icon: "warn" })),
   { id: "transfers", label: troubled() ? `Transfers, ${troubled()} need you` : "Transfers", icon: "transfers", rule: needs().length > 0 },
@@ -138,7 +139,10 @@ const more = (): Choice[] => [
 
 /** What moves, in the bar at the foot from the first moment of it. */
 function Moving() {
-  const list = () => active().filter((j) => j.state !== "blocked");
+  const list = (): { name: string; size: number; done: number }[] => [
+    ...active().filter((j) => j.state !== "blocked"),
+    ...fetchMoves().map((f) => ({ name: f.name ?? "A download from the web", size: f.size, done: Math.min(f.size, f.bytes) })),
+  ];
   const total = () => list().reduce((n, j) => n + j.size, 0);
   const done = () => list().reduce((n, j) => n + j.done, 0);
   const share = () => (total() ? Math.min(1, done() / total()) : 0);

@@ -34,7 +34,7 @@ services:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
     secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, s3-delete-access-key, s3-delete-secret-key, alerts-url, heartbeat-url, customer-storage-key]
-    networks: [edge, internal, convert]
+    networks: [edge, internal, convert, fetch]
     # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
     extra_hosts: ["${ID_HOST}:host-gateway"]
     depends_on:
@@ -69,6 +69,28 @@ services:
     cpu_shares: 256
     # It reaches the service, and nothing else.
     networks: [convert]
+
+  # Downloads a link from the web for a person who asks for it, and encrypts it
+  # as it comes with the public halves of the keys: it holds no key that opens
+  # a file. It is off: "Download links on the server" in deploy/README.md says
+  # what it can read, and how to switch it on.
+  duh-fetcher:
+    <<: *contained
+    profiles: [fetch]
+    image: ghcr.io/mctavishdynamics/drive-fetcher:${DRIVE_VERSION}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10004:10004"
+    command: ["--service", "http://duh-service:8080"]
+    # In memory, which never goes to a disk: no swap and no core dump.
+    mem_limit: ${FETCHER_MEMORY:-1536m}
+    memswap_limit: ${FETCHER_MEMORY:-1536m}
+    ulimits: { core: 0 }
+    cpu_shares: 256
+    # The service, and the web. It refuses every address that is not a public
+    # one, also behind a redirect; the database is on neither network.
+    networks: [fetch, web]
 
   duh-database:
     <<: *contained
@@ -203,6 +225,9 @@ networks:
   edge: { external: true }
   internal: { internal: true }
   convert: { internal: true }
+  fetch: { internal: true }
+  # The way of the fetcher to the web, which nothing else is on.
+  web:
   # The way of the backup to its copy; it reaches the database by its socket.
   out:
 

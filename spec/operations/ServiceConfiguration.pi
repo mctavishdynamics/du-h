@@ -7,6 +7,7 @@ from ../storage/Placement import Placement
 from ../storage/Replication import Replication
 from ../storage/RetentionDefaults import RetentionDefaults
 from ../storage/StorageTargets import StorageTargets
+from ../transfer/RemoteDownload import RemoteDownload
 from ../transfer/TransferDefaults import TransferDefaults
 from ../trust/AccessControl import AccessControl
 from ../trust/AccountLifecycle import AccountLifecycle
@@ -58,6 +59,10 @@ export anchor ServiceConfiguration:
             - The address of the converter of @{ServerConversion}, inside the
                 network of the deployment. Without this setting the server
                 converts nothing and offers nothing.
+        fetcher:
+            - The address of the fetcher of a @{RemoteDownload}, inside the
+                network of the deployment. Without this setting the server
+                downloads nothing from the web and offers nothing.
         placement:
             - Whether the objects are spread over the targets, and how many
                 targets keep each object, as @{Placement} describes. Without

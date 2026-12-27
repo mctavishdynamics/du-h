@@ -478,7 +478,7 @@ fn a_deployment_of_one_owner_stays_as_it_was() {
     w.service.stop();
     for sql in [
         "DROP TABLE accounts, account_invitations, administrators, account_audit, \
-         customer_targets, closure_keys",
+         customer_targets, closure_keys, fetch_files, fetches",
         "DROP FUNCTION keep_account_audit",
         "DROP INDEX vaults_by_account",
         "UPDATE service_state SET value = '18' WHERE name = 'schema_step'",

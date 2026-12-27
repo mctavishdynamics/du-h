@@ -155,6 +155,46 @@ export interface Seen {
   expects?: string;
 }
 
+/** A file that the server downloads from the web. */
+export interface Fetch {
+  id: string;
+  /** None of these when no key of this browser opens it. */
+  name?: string;
+  url?: string;
+  site?: string;
+  folder?: string;
+  unzip: boolean;
+  files: number;
+  leftOut: number;
+  size: number;
+  bytes: number;
+  state: "waiting" | "fetching" | "fetched" | "saving" | "lost" | "failed";
+  /** Why it failed, in words. */
+  reason?: string;
+  /** What went wrong when this browser tried to save or repeat it. */
+  trouble?: string;
+  /** It is not tried again by itself. */
+  stuck?: boolean;
+  /** What this browser does next for it. */
+  due?: "finish" | "again" | null;
+  /** When it began, in seconds. */
+  at: number;
+}
+
+/** What the server found at a link. */
+export interface Found {
+  look: number;
+  url: string;
+  site: string;
+  name: string;
+  size: number;
+  /** It is a page and no file. */
+  page: boolean;
+  zip: { files: number; size: number; name: string; leftOut: Record<string, number>; leftOutAll: number; some: { path: string; size: number }[] } | null;
+  /** Why a ZIP file cannot be unzipped. */
+  closed: string | null;
+}
+
 export type ToWorker =
   | { t: "call"; id: number; req: Record<string, unknown>; input?: Uint8Array }
   | { t: "upload"; job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array; seen?: Seen }
@@ -178,6 +218,11 @@ export type ToWorker =
   /** Lends one version of a video to it. */
   | { t: "lend"; id: number; item: string; version: string; lines: number }
   | { t: "converted"; id: number; run: number; piece: number; at: number }
+  /** The downloads of the server from the web; what is due is done. */
+  | { t: "fetches"; id: number }
+  | { t: "fetchLook"; id: number; url: string }
+  | { t: "fetchStart"; id: number; look: number; folder: string; name: string; unzip: boolean }
+  | { t: "fetchAgain" | "fetchEnd"; id: number; fetch: string }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
   | { t: "verify"; id: number; item: string; version: string };
@@ -196,4 +241,6 @@ export type FromWorker =
   | { t: "previews"; version: string }
   /** What the content index of the search is doing. */
   | { t: "index"; state: IndexState }
+  /** A download from the web is in the vault. */
+  | { t: "fetched"; name: string; files: number; node: string; folder: string }
   | { t: "changed" };

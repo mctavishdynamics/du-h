@@ -1,6 +1,6 @@
 //! Events of the daemon for a client that would otherwise ask again and
 //! again (DaemonIpc). A connection that sends `subscribe` gets one line for
-//! each change of the state or of the jobs, until either side ends. The first
+//! each change of the state, of the jobs or of the downloads from the web, until either side ends. The first
 //! lines hold everything, so a client that connects again has missed nothing.
 //! An event says nothing that the same client could not ask for.
 
@@ -91,6 +91,7 @@ pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: Stream, _place: Place) {
     let bell = daemon.bell();
     let (mut rung, mut change) = (0, Value::Null);
     let (mut state, mut jobs) = (Value::Null, HashMap::<i64, Value>::new());
+    let mut fetches = Value::Null;
     let mut first = true;
     let mut said = Instant::now();
     while !daemon.is_leaving() && !stream.is_closed() {
@@ -123,6 +124,13 @@ pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: Stream, _place: Place) {
                 jobs = there;
             }
             change = now["change"].clone();
+        }
+        let now = daemon.fetches_now();
+        if now != fetches {
+            events.push(
+                json!({ "event": "fetches", "able": now["able"], "fetches": now["fetches"] }),
+            );
+            fetches = now;
         }
         first = false;
         if events.is_empty() && said.elapsed() >= ALIVE {

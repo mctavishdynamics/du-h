@@ -71,6 +71,12 @@ export anchor ObservableMetadata:
             its signer device and its size, for delivery of the one that a
             client asks for. The role reveals whether a file is a picture or a
             video.
+        remoteDownloads:
+            That a device asked for a download by the server, its state, its
+            reason when it failed, the bytes that came, and the geometry of its
+            files, for the relay and the quota. The fetcher, a program apart
+            from the service, sees the link and the contents while they pass
+            through it.
         coverage:
             Which revisions each replica and each recovery root covers, for
             evidence and lag.

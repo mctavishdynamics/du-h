@@ -64,6 +64,40 @@ enum SyncCommand {
 }
 
 #[derive(Subcommand)]
+enum FetchCommand {
+    /// Begin one. The server sees the link and, while it passes through, the
+    /// file. What it stores is encrypted, and it keeps no key to it.
+    Start {
+        /// A direct link to a file: https:// or http://.
+        link: String,
+        /// The vault folder.
+        #[arg(default_value = "/")]
+        folder: String,
+        /// Another name than the website gives.
+        #[arg(long)]
+        name: Option<String>,
+        /// Unzip a ZIP file into a new folder.
+        #[arg(long)]
+        unzip: bool,
+        /// Keep a ZIP file as it is.
+        #[arg(long, conflicts_with = "unzip")]
+        keep_zip: bool,
+        /// Wait until the files are in the vault, with the exit status of
+        /// `drive wait`.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// List those that run, wait or failed, of every device.
+    List,
+    /// Cancel one, or take one that failed off the list.
+    Cancel { id: String },
+    /// Try one again from the beginning.
+    Again { id: String },
+    /// Wait until one is in the vault, with the exit status of `drive wait`.
+    Wait { id: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Run the daemon in the foreground.
     Daemon {
@@ -352,6 +386,10 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// Let the server download a link from the web straight into the vault,
+    /// also while this computer is off.
+    #[command(subcommand)]
+    Fetch(FetchCommand),
     /// Move in from another drive: bring what a local folder holds into a
     /// vault folder, which is made when it is missing. The folder can be a
     /// read-only mount. Only what is new or changed is sent, so that the same
@@ -859,6 +897,81 @@ fn wait(
             );
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Whether a person wants a ZIP file unzipped. A script has to say it.
+fn ask_unzip(look: &Value) -> Result<bool, String> {
+    let zip = &look["zip"];
+    if !zip.is_object() {
+        return Ok(false);
+    }
+    if !is_person() {
+        return Err("it is a ZIP file: give --unzip or --keep-zip".into());
+    }
+    let left = zip["leftOutAll"].as_u64().unwrap_or(0);
+    let but = match left {
+        0 => String::new(),
+        n => format!("; {n} entries that cannot be saved are left out"),
+    };
+    eprint!(
+        "{} is a ZIP file with {} files, {} unzipped{but}. Unzip it? [y/N] ",
+        text::clean(look["name"].as_str().unwrap_or("")),
+        zip["files"],
+        text::size(zip["size"].as_u64().unwrap_or(0)),
+    );
+    let answer = line()?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+/// Waits until a download of the server is in the vault or over.
+fn fetch_wait(paths: &Paths, id: &str, json_out: bool) -> Result<ExitCode, String> {
+    let mut id = id.to_string();
+    let show = !json_out && std::io::stderr().is_terminal();
+    let mut quiet = 0;
+    loop {
+        let all = ipc::call(paths, json!({"op": "fetches"}))?;
+        let find = |list: &str| {
+            let list = all[list].as_array().map_or(&[][..], Vec::as_slice);
+            let is = |v: &&Value| v["id"].as_str().is_some_and(|i| i.starts_with(&id));
+            list.iter().rev().find(is).cloned()
+        };
+        let end = |v: &Value, words: String, code: u8| {
+            if show {
+                eprint!("\r\x1b[K");
+            }
+            println!("{}", if json_out { v.to_string() } else { words });
+            Ok(ExitCode::from(code))
+        };
+        let name = |v: &Value| text::clean(v["name"].as_str().unwrap_or("the download"));
+        if let Some(one) = find("fetches") {
+            quiet = 0;
+            if one["state"] == "failed" || one["stuck"] == true {
+                let why = one["reason"].as_str().or(one["trouble"].as_str());
+                let words = format!("{} failed: {}", name(&one), text::clean(why.unwrap_or("")));
+                return end(&one, words, 3);
+            }
+            if show {
+                let n = |k: &str| text::size(one[k].as_u64().unwrap_or(0));
+                eprint!("\r\x1b[K{}: {} of {}", name(&one), n("bytes"), n("size"));
+            }
+        } else if let Some(over) = find("over") {
+            let how = &over["how"];
+            match how["state"].as_str() {
+                Some("replaced") => id = how["by"].as_str().unwrap_or("").to_string(),
+                Some("saved") => {
+                    let words = format!("{} is in the vault.", name(how));
+                    return end(how, words, 0);
+                }
+                _ => return end(how, "The download was canceled.".into(), 4),
+            }
+        } else {
+            quiet += 1;
+            if quiet > 5 {
+                return Err(format!("there is no download {}", text::clean(&id)));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -1679,6 +1792,35 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 eprintln!("left out {}: {}", text("path"), text("reason"));
             }
             wait_all(&paths, &r, cli.json)
+        }
+        Command::Fetch(what) => {
+            let ask = |op: &str, id: String| ipc::call(&paths, json!({"op": op, "id": id}));
+            match what {
+                FetchCommand::Start {
+                    link,
+                    folder,
+                    name,
+                    unzip,
+                    keep_zip,
+                    wait,
+                } => {
+                    let look = ipc::call(&paths, json!({"op": "fetch-look", "url": link}))?;
+                    let unzip = unzip || (!keep_zip && ask_unzip(&look)?);
+                    let r = ipc::call(
+                        &paths,
+                        json!({"op": "fetch-start", "look": look["look"], "dest": folder,
+                               "name": name, "unzip": unzip}),
+                    )?;
+                    if wait {
+                        return fetch_wait(&paths, r["id"].as_str().unwrap_or(""), cli.json);
+                    }
+                    out("fetch-start", r)
+                }
+                FetchCommand::List => tell(json!({"op": "fetches"})),
+                FetchCommand::Cancel { id } => out("fetch-end", ask("fetch-end", id)?),
+                FetchCommand::Again { id } => out("fetch-start", ask("fetch-again", id)?),
+                FetchCommand::Wait { id } => fetch_wait(&paths, &id, cli.json),
+            }
         }
         Command::Download {
             path,

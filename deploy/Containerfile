@@ -3,6 +3,11 @@
 #
 #   docker build -f deploy/Containerfile -t drive-service .
 #
+# The stage `fetcher` is the program beside the service that downloads links
+# from the web. It has no volume and keeps nothing:
+#
+#   docker build -f deploy/Containerfile --target fetcher -t drive-fetcher .
+#
 # The base images are named by their content, so a build gives the same
 # system each time. A new one renews every step below it, also the packages.
 # Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
@@ -35,9 +40,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir -p crates/drive-daemon/src/bin crates/xtask/src /out \
  && echo 'fn main() {}' | tee crates/drive-daemon/src/bin/drive.rs >crates/xtask/src/main.rs \
  && find crates -type f -exec touch {} + \
- && DRIVE_COMMIT="$DRIVE_COMMIT" cargo build --release --locked -p drive-service -p drive-recover \
+ && DRIVE_COMMIT="$DRIVE_COMMIT" cargo build --release --locked -p drive-service -p drive-recover -p drive-fetch \
  && cargo build --release --locked -p drive-web --target wasm32-unknown-unknown \
- && cp target/release/drive-service target/release/drive-recover target/wasm32-unknown-unknown/release/drive_web.wasm /out/ \
+ && cp target/release/drive-service target/release/drive-recover target/release/drive-fetch target/wasm32-unknown-unknown/release/drive_web.wasm /out/ \
  && cargo fetch --locked \
  && cargo about -L error generate --offline --workspace -c /licenses/about.toml -o /out/rust.txt /licenses/about.hbs
 
@@ -73,6 +78,14 @@ COPY --from=build /out/drive_web.wasm /src/web/drive_web.wasm
 RUN npm run build
 COPY deploy/licenses/web.mjs /licenses/
 RUN node /licenses/web.mjs /src/web/app >/licenses/web.txt
+
+# It brings the certificates of the web with it.
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS fetcher
+COPY --from=build /out/drive-fetch /usr/local/bin/
+COPY LICENSE /usr/share/doc/drive/LICENSE
+COPY --from=build /out/rust.txt /usr/share/doc/drive/THIRD-PARTY.txt
+USER 10004:10004
+ENTRYPOINT ["drive-fetch"]
 
 FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \

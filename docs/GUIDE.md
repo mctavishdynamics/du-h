@@ -285,6 +285,15 @@ cannot read them.
   time the app asks again. Meanwhile whoever controls the server can read the video, and could copy its key, which
   goes on opening this version of the file. When that is not all right for a video, wait for the copies above:
   they are made at home, and the server reads nothing.
+- **Download a link into the vault.** Where the operator switched it on, the Upload menu has From a link. Paste the
+  address of a file, and the server downloads it, encrypts it as it comes and stores it. Your devices can be off
+  meanwhile; the file shows in its folder when one of them is on and unlocked, since only a device of yours can
+  sign it. If it is a ZIP file, the app asks whether to unzip it: then each file in it is saved by itself in a new
+  folder, and nothing comes over your own connection. Transfers shows how far it is, and cancels it. The command
+  line has `drive fetch start <link> [/folder]`, with `--unzip` or `--keep-zip`, and `drive fetch list`.
+  Whoever controls the server can see the link, and the file while it passes through; what is stored is
+  encrypted, and the server keeps no key to it. The website sees the address of the server and not yours. It takes
+  direct links to files: not pages, and nothing that needs you to sign in.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 

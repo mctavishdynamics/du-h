@@ -313,9 +313,12 @@ impl Drive {
                 let id = text(&entry, "id").to_string();
                 let again = c.click_count() > 1;
                 // The second press may land on what the first one brought here.
-                if again && !this.clicked.is_empty() && this.clicked != id {
+                let other = !this.clicked.is_empty() && this.clicked != id;
+                if again && other && c.click_count() == 2 {
                     return;
                 }
+                // Those after it are for what is there now.
+                let again = again && !other;
                 this.clicked = id;
                 let adds = m.shift || m.control || m.platform || this.selecting;
                 w.focus(&if row || !adds { this.list_focus.clone() } else { this.tile_focus.clone() }, cx);

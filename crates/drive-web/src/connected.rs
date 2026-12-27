@@ -34,6 +34,9 @@ use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, St
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::conversion::Lent;
+use drive_remote::fetch::{
+    fetches_open, found_shown, start, Choice, Due, Fetching, Finishing, Looking, Step,
+};
 use drive_remote::http::Http;
 use drive_remote::{media_job, profile, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
@@ -284,6 +287,12 @@ pub struct Service {
     fragments_asked: HashSet<Id>,
     /// The video that the server converts now.
     lent: Option<Lent>,
+    /// The questions about links, and what was found, by a number.
+    looks: BTreeMap<u64, (Looking, Option<drive_protocol::fetch::Found>)>,
+    /// The downloads of the server from the web, as they were listed last.
+    fetching: Vec<Fetching>,
+    /// The one whose files this page puts into the vault.
+    finishing: Option<Finishing>,
     counter: u64,
 }
 
@@ -302,6 +311,9 @@ impl Service {
             fragments_after: String::new(),
             fragments_asked: HashSet::new(),
             lent: None,
+            looks: BTreeMap::new(),
+            fetching: Vec::new(),
+            finishing: None,
             counter: 0,
         })
     }
@@ -327,6 +339,13 @@ impl Service {
         self.uploads
             .get_mut(text(req, "upload")?)
             .ok_or_else(|| ArchiveError::missing("no such upload in this page"))
+    }
+
+    fn fetching(&self, req: &Value) -> Result<&Fetching> {
+        let id = Id::parse_hex(text(req, "id")?)?;
+        let mut all = self.fetching.iter();
+        all.find(|f| f.id == id)
+            .ok_or_else(|| ArchiveError::missing("this download is over"))
     }
 
     /// A signed request that the page sends itself.
@@ -880,6 +899,95 @@ pub fn dispatch(
         "lentForget" => {
             svc.lent = None;
             json!({})
+        }
+        // Files that the server downloads from the web. The page sends what
+        // waits for a website; the attachment is each time the answer to the
+        // request before.
+        "fetcherRequest" => svc.signed("GET", &RemoteStore::fetcher_path(vault), &Digest::of(&[])),
+        "fetchLook" => {
+            let (looking, ask) = Looking::new(text(req, "url")?, text(req, "fetcher")?)?;
+            *output = serde_json::to_vec(&ask).expect("a request serializes");
+            svc.counter += 1;
+            while svc.looks.len() >= 8 {
+                svc.looks.pop_first();
+            }
+            svc.looks.insert(svc.counter, (looking, None));
+            let mut signed =
+                svc.signed("POST", &RemoteStore::looks_path(vault), &Digest::of(output));
+            signed["look"] = json!(svc.counter);
+            signed
+        }
+        "fetchFound" => {
+            let look = svc.looks.get_mut(&number(req, "look")?);
+            let look = look.ok_or_else(|| ArchiveError::missing("this look is over"))?;
+            let found = look.0.open(input)?;
+            let shown = found_shown(&found);
+            look.1 = Some(found);
+            shown
+        }
+        "fetchStart" => {
+            let look = svc.looks.get(&number(req, "look")?);
+            let found = look
+                .and_then(|l| l.1.as_ref())
+                .ok_or_else(|| ArchiveError::missing("this look is over"))?;
+            // One that starts again keeps what the person chose.
+            let (choice, former) = match opt_text(req, "id") {
+                Some(_) => {
+                    let f = svc.fetching(req)?;
+                    (f.choice(s)?.1, Some(f.id))
+                }
+                None => {
+                    let choice = Choice {
+                        folder: Id::parse_hex(text(req, "folder")?)?,
+                        name: opt_text(req, "name").map(Into::into),
+                        unzip: req["unzip"] == true,
+                    };
+                    (choice, None)
+                }
+            };
+            let ask = start(s, found, &choice, text(req, "fetcher")?, former)?;
+            *output = serde_json::to_vec(&ask).expect("a request serializes");
+            svc.signed(
+                "POST",
+                &RemoteStore::fetches_path(vault),
+                &Digest::of(output),
+            )
+        }
+        "fetchesRequest" => svc.signed("GET", &RemoteStore::fetches_path(vault), &Digest::of(&[])),
+        "fetchesOpen" => {
+            svc.fetching = fetches_open(s, input)?;
+            let row = |f: &Fetching| {
+                let mut row = f.shown();
+                row["due"] = match f.due(s) {
+                    Due::Nothing => Value::Null,
+                    Due::Finish => json!("finish"),
+                    Due::Again => json!("again"),
+                };
+                row
+            };
+            json!({ "fetches": svc.fetching.iter().map(row).collect::<Vec<_>>() })
+        }
+        "fetchEndRequest" => {
+            let path = RemoteStore::fetch_path(vault, Id::parse_hex(text(req, "id")?)?);
+            svc.signed("DELETE", &path, &Digest::of(&[]))
+        }
+        "fetchTake" => {
+            svc.finishing = svc.remote.finish_fetch(s, svc.fetching(req)?)?;
+            json!({ "taken": svc.finishing.is_some() })
+        }
+        // A few files each time, so that the rest of the page goes on between.
+        "fetchStep" => {
+            let going = svc.finishing.as_mut();
+            let going = going.ok_or_else(|| ArchiveError::missing("nothing is being saved"))?;
+            let (step, told) = match svc.remote.finish_step(s, going, 4)? {
+                Step::More => ("more", Value::Null),
+                Step::Again => ("again", Value::Null),
+                Step::Done(told) => ("done", told),
+            };
+            if step != "more" {
+                svc.finishing = None;
+            }
+            json!({ "step": step, "told": told })
         }
         "proxyPlan" => {
             let (n, v) = version(s, req)?;

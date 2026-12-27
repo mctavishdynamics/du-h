@@ -24,16 +24,34 @@ const IMAGES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// The image that only a server with the profile `convert` runs, and the stage
-/// of its Containerfile.
-const CONVERTER: (&str, &str, &str) = (
-    "ghcr.io/mctavishdynamics/drive-converter",
-    "deploy/worker/Containerfile",
-    "converter",
-);
+/// The images that only a server with their profile runs: the profile, the
+/// image, its Containerfile and the stage in it.
+const OPTIONAL: [(&str, &str, &str, &str); 2] = [
+    (
+        "convert",
+        "ghcr.io/mctavishdynamics/drive-converter",
+        "deploy/worker/Containerfile",
+        "converter",
+    ),
+    (
+        "fetch",
+        "ghcr.io/mctavishdynamics/drive-fetcher",
+        "deploy/Containerfile",
+        "fetcher",
+    ),
+];
 
-/// Succeeds in the folder of a server that has the profile.
-const CONVERTS: &str = "grep -qE '^COMPOSE_PROFILES=.*convert' .env";
+/// Those of them that a server runs with this line of its .env.
+fn chosen(profiles: &str) -> Vec<&'static str> {
+    let names = profiles.trim().trim_start_matches("COMPOSE_PROFILES=");
+    let names: Vec<&str> = names
+        .trim_matches(['"', '\''])
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let has = |profile: &str| names.contains(&profile);
+    OPTIONAL.iter().filter(|o| has(o.0)).map(|o| o.1).collect()
+}
 
 /// The labels that name the commit of an image and, for the registry, its
 /// repository.
@@ -141,10 +159,15 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         format!("{to} is not a folder with .env and service.toml, as deploy/shared/README.md describes, or has no Docker: {e}")
     })?;
 
-    let converts = ssh(server, &format!("cd {} && {CONVERTS}", quote(folder)))
-        .status()
-        .is_ok_and(|s| s.success());
-    let pulled = !options.build && pull(server, &version, converts);
+    let profiles = output(&mut ssh(
+        server,
+        &format!(
+            "cd {} && {{ grep '^COMPOSE_PROFILES=' .env || true; }} | tail -1",
+            quote(folder)
+        ),
+    ))?;
+    let extra = chosen(&profiles);
+    let pulled = !options.build && pull(server, &version, &extra);
     if !pulled {
         build(&source, &version)?;
         if options.skip_test {
@@ -153,7 +176,6 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
             try_out(root, &source, &version, options)?;
         }
     }
-    let extra = converts.then_some(CONVERTER.0);
     for image in IMAGES.iter().map(|i| i.0).chain(extra) {
         if pulled {
             break;
@@ -284,11 +306,11 @@ fn verdict(commit: &str, answer: Result<String, String>) -> Option<String> {
 /// Whether the server has the published images of a commit now. They are
 /// published only after every check of that commit passed, also the trial of
 /// the update, so nothing is built or tried again.
-fn pull(server: &str, version: &str, converts: bool) -> bool {
+fn pull(server: &str, version: &str, extra: &[&str]) -> bool {
     let names: Vec<String> = IMAGES
         .iter()
         .map(|i| i.0)
-        .chain(converts.then_some(CONVERTER.0))
+        .chain(extra.iter().copied())
         .map(|image| format!("{image}:{version}"))
         .collect();
     println!("Pulling {} on the server", names.join(" and "));
@@ -316,9 +338,9 @@ fn build(source: &Source, version: &str) -> Result<(), String> {
             BUILDER.into()
         }
     };
-    let converter = (CONVERTER.0, CONVERTER.1, ".", CONVERTER.2);
+    let optional = OPTIONAL.map(|(_, image, file, stage)| (image, file, ".", stage));
     let all = IMAGES.map(|(image, file, context)| (image, file, context, ""));
-    for (image, file, context, stage) in all.into_iter().chain([converter]) {
+    for (image, file, context, stage) in all.into_iter().chain(optional) {
         let tag = format!("{image}:{version}");
         println!("Building {tag}");
         run(Command::new("docker")
@@ -545,7 +567,7 @@ fn builder() -> Result<(), String> {
 /// Keeps the images of the two newest versions on this computer and a build
 /// cache of bounded size. The update is done, so a failure here is a note.
 fn clean_up(version: &str) {
-    for image in IMAGES.iter().map(|i| i.0).chain([CONVERTER.0]) {
+    for image in IMAGES.iter().map(|i| i.0).chain(OPTIONAL.map(|o| o.1)) {
         for tag in old_tags(&tags(image), version) {
             // One of the two names is not there.
             for name in [image, short(image)] {
@@ -608,6 +630,23 @@ pub fn output(mut command: impl std::borrow::BorrowMut<Command>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_gets_the_images_of_its_profiles() {
+        let short = |line| -> Vec<_> {
+            let all = chosen(line).into_iter();
+            all.map(|i| i.rsplit('-').next().unwrap()).collect()
+        };
+        assert!(short("").is_empty());
+        assert!(short("COMPOSE_PROFILES=\n").is_empty());
+        assert_eq!(short("COMPOSE_PROFILES=convert\n"), ["converter"]);
+        assert_eq!(
+            short("COMPOSE_PROFILES=\"convert, fetch\""),
+            ["converter", "fetcher"]
+        );
+        assert_eq!(short("COMPOSE_PROFILES=fetch"), ["fetcher"]);
+        assert!(short("COMPOSE_PROFILES=fetched,unconverted").is_empty());
+    }
 
     #[test]
     fn a_name_stays_one_word() {

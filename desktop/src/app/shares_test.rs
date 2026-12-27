@@ -60,7 +60,7 @@ fn a_shared_folder_stands_beside_the_own_files(cx: &mut TestAppContext) {
     // computer and what concerns all of it.
     until("the jobs", &drive, cx, |_| asks(&fake, "jobs").last().is_some_and(|r| r["vault"] == TRIP));
     let late: Vec<Value> = fake.asked.lock().unwrap()[own..].iter().filter(|r| r["vault"] != TRIP).map(|r| r["op"].clone()).collect();
-    assert!(late.iter().all(|op| ["status", "jobs", "restore-status", "import-status"].iter().any(|x| op == x)), "{late:?}");
+    assert!(late.iter().all(|op| ["status", "jobs", "fetches", "restore-status", "import-status"].iter().any(|x| op == x)), "{late:?}");
     // Nothing of the own vault stays on screen, and back again.
     drive.read_with(cx, |d, _| assert!(d.folders.path("dir").is_empty() && d.title() == "Trip" && !d.one_owner()));
     press("own", cx);

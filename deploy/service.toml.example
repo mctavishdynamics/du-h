@@ -58,6 +58,14 @@ root = "/var/lib/drive/objects"
 # [converter]
 # url = "http://converter:8090"
 
+# The program that downloads a link from the web for a person who asks for it,
+# and encrypts it as it comes. This server can read the link, and the file
+# while it passes through. Without this table nobody can ask. Read "Download
+# links on the server" in README.md first; in the setup of deploy/shared the
+# address is http://duh-fetcher:8091.
+# [fetcher]
+# url = "http://fetcher:8091"
+
 # Accounts of other people with storage of their own at this service. Without
 # this table only the owner of [identity] has storage here, and nobody is an
 # administrator. An administrator opens the console at /console: it shows

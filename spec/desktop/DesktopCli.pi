@@ -12,6 +12,7 @@ from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/CustomerStorage import CustomerStorage
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
+from ../transfer/RemoteDownload import RemoteDownload
 from ../trust/AccountLifecycle import AccountLifecycle
 from ../worker/HeadlessClient import HeadlessClient
 from ./DesktopPlatforms import DesktopPlatforms
@@ -51,6 +52,9 @@ export anchor DesktopCli:
             differs, the content decides, which is compared here and not sent.
             What is on its way already is not queued again. It says how many
             files were left out, and it deletes nothing in the vault.
+        - It starts a @{RemoteDownload}, lists and cancels them, and waits
+            for one when asked. A script says with an option whether a ZIP file
+            is unzipped. On a terminal it asks.
         - It imports what a local folder holds into a folder of the vault, says
             in a dry run what that would do, and compares the two after it, as
             @{Migration} describes. The comparison ends with status 1 when

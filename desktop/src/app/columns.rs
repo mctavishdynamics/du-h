@@ -145,9 +145,12 @@ impl Drive {
             .on_click(cx.listener(move |this, c: &gpui::ClickEvent, w, cx| {
                 let id = text(&entry, "id").to_string();
                 let again = c.click_count() > 1;
-                if again && !this.clicked.is_empty() && this.clicked != id {
+                let other = !this.clicked.is_empty() && this.clicked != id;
+                if again && other && c.click_count() == 2 {
                     return;
                 }
+                // Those after it are for what is there now.
+                let again = again && !other;
                 this.clicked = id.clone();
                 if is_folder(&entry) {
                     if this.list.folder != id {

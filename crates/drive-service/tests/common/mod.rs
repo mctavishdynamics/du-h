@@ -7,7 +7,9 @@
 //! signs the account sessions.
 
 pub mod desk;
+pub mod pair;
 pub mod screen;
+pub mod site;
 
 pub mod schema;
 
@@ -1638,5 +1640,43 @@ impl Converter {
             lasts(Duration::from_millis(50));
         }
         this
+    }
+}
+
+/// The program that downloads from the web beside a service. It ends with
+/// this.
+pub struct Fetcher(Child);
+
+impl Drop for Fetcher {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Fetcher {
+    /// `local` lets it reach the website of a test, which is on this computer.
+    pub fn start(service: &str, port: u16, local: bool) -> Self {
+        let mut c = Command::new(workspace_bin("drive-fetch", "drive-fetch"));
+        c.args(["--service", service, "--listen"])
+            .arg(format!("127.0.0.1:{port}"))
+            .env("DRIVE_TEST_FETCH_NEWS_MS", "200")
+            .env_remove("DRIVE_TEST_FETCH_LOCAL")
+            .stdout(Stdio::null());
+        if local {
+            c.env("DRIVE_TEST_FETCH_LOCAL", "1");
+        }
+        let this = Self(c.spawn().unwrap());
+        let end = Instant::now() + Duration::from_secs(20);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < end, "the fetcher never listened");
+            lasts(Duration::from_millis(50));
+        }
+        this
+    }
+
+    /// The lines of `service.toml` for one at this port.
+    pub fn table(port: u16) -> String {
+        format!("\n[fetcher]\nurl = \"http://127.0.0.1:{port}\"\nsilent_seconds = 3\n")
     }
 }

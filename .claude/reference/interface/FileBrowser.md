@@ -67,6 +67,7 @@ Widths and heights follow the text size. When a name would have less than 12 tim
 - An action reaches only selected items that are in view. Another query or folder clears the selection.
 - The menu key and Shift+F10 open the menu of the row that the keyboard is on.
 - The folders of a drop are made in one signed revision.
+- Where the server has a fetcher, From a link beside the upload asks for the link of a [RemoteDownload](../transfer/RemoteDownload.md#remote-download) into the open folder. It shows the name and the size that the server found before anything starts, and offers to unzip a ZIP file.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
 - No row moves away under the pointer because an upload ends. While the pointer is over the list, a file that arrived takes the place that got free among the files on their way, or follows the last row. When the pointer has left, all are in their order. A finger counts as the pointer while it touches the list and a moment longer.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.

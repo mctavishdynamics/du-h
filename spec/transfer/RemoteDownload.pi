@@ -1,0 +1,162 @@
+from ../keys/KeyRoles import KeyRoles
+from ../names/NodeNames import NodeNames
+from ../storage/GarbageCollection import GarbageCollection
+from ../trust/CapabilityMatrix import CapabilityMatrix
+from ./TransferJob import TransferJob
+from ./UploadContract import UploadContract
+from ./UploadSession import UploadSession
+
+export anchor RemoteDownload:
+    description:
+        How a person lets the server download a file from the web straight into
+        the vault. A program beside the service reads the link and encrypts what
+        comes, and a device of the vault signs it. The person downloads
+        and uploads nothing.
+    limits:
+        lookedAtAtOnce: 4
+        downloadsAtOnce: 3
+        waitingAtMost: 200
+        heldMebibytes: 64
+        filesInAnArchive: 5000
+        redirects: 5
+        stillSeconds: 60
+        attemptsAfterABreak: 8
+        longestHours: 24
+        silentMinutes: 3
+        oneDeviceSeconds: 120
+    permission:
+        - It is off on every server until its operator switches it on. A
+            deployment without a fetcher behaves as if this did not exist, and
+            the clients offer nothing.
+        - The person gives one link and chooses a folder. The clients say, where
+            the link is entered, that the server sees the link and the contents
+            while they pass through it, and that the website sees the address
+            of the server.
+        - Only a device that holds contribute under @{CapabilityMatrix} can ask
+            for a look or a download, because the server connects to whatever it
+            names.
+    link:
+        - A link is a direct address of a file with http or https. A page about
+            a file, a torrent and a website that wants a login are not among
+            them, and an answer that is a web page is named as one before the
+            person starts it.
+        - A user name or a password in a link is refused.
+        - The client first asks for a look. It answers with the name, the size
+            and the type, and for a ZIP file with the list of what it holds.
+            Nothing is stored by a look.
+        - The name comes from the website, else from the end of the link. It is
+            made to fit @{NodeNames}, and the person can change it.
+        - A website that does not tell the size gets a download only when the
+            file is at most {self.limits.heldMebibytes} MiB, which the fetcher
+            holds in memory. A larger one is refused with that reason, because
+            its place in the quota cannot be reserved.
+    unzip:
+        - When the look finds a ZIP file, the client offers to unzip it, says
+            how many files and bytes that makes, and what it would leave out.
+            The person decides. Without unzipping, the ZIP file itself is saved.
+        - Each file inside becomes a file of the vault with a version key of its
+            own. The ZIP file is not kept, and the clients say so.
+        - They go into a new folder named after the ZIP file. When all
+            of them are in one folder inside it, that folder is the new
+            one. A taken name gets a number, and nothing in the vault is
+            replaced or merged.
+        - An entry with an absolute path, a step to the folder above, or a name
+            that @{NodeNames} refuses is left out. So are links, special
+            files, encrypted entries, a second entry with the same path, and
+            entries with a compression other than stored and deflate. The look
+            counts each kind, and the client shows it.
+        - The size that the list of the ZIP file declares is what the quota
+            reserves. An entry that unpacks to another size or another checksum
+            than declared ends the download with that reason, so a small file
+            cannot unpack without end.
+        - An archive with more than {self.limits.filesInAnArchive} files is
+            offered as the ZIP file only.
+        - A ZIP file has its list at its end. When the website sends no parts of
+            a file, the fetcher holds one of up to
+            {self.limits.heldMebibytes} MiB in memory for this, and a larger one
+            is offered as the ZIP file only.
+    fetcher:
+        - The fetcher is a program and a container of its own, apart from the
+            converter, which has no way to the internet. It has no database,
+            no credential of a storage and no volume. It reaches the service and
+            the internet, and nothing else of the deployment.
+        - It makes a key pair in memory when it starts. A link, and an order with
+            it, is encrypted for that key. The service relays them and can open
+            neither.
+        - For each file, the order holds the public recipient of a fresh version
+            key of @{KeyRoles}, and never the key. The fetcher can encrypt
+            for a file, and can open nothing that is stored.
+        - It cuts, encrypts and hashes the contents while they come, as
+            @{UploadContract} describes for a client, and gives the service only
+            encrypted segments. Lengths, digests and times of a file are
+            encrypted for its version key. No plaintext is written to a disk.
+        - The container has no swap and writes no core dump. No log of the
+            fetcher or the service holds a link, a name or a size of the
+            contents.
+    addresses:
+        - It connects only to addresses that are public. Loopback, private,
+            link-local, shared, multicast and reserved ones are refused,
+            also inside an IPv6 address that carries an IPv4 one. Each address
+            that a name resolves to is checked, and the connection goes to the
+            checked address and to no later answer of the name.
+        - Every redirect is checked in the same way, at most
+            {self.limits.redirects} of them, and none leads from https to http.
+        - Only the ports 80 and 443 are used. It takes no proxy from its
+            environment, keeps no cookie, and sends no header that names the
+            deployment, the account or the vault.
+    download:
+        - The service opens one @{UploadSession} for each file and reserves its
+            space before anything is fetched. A download that does not fit
+            is refused with quotaExceeded.
+        - A ticket lets the fetcher write encrypted segments into these sessions
+            and nothing else. The service checks and stores each one like that of
+            a client, and knows of the ticket only its digest.
+        - At most {self.limits.downloadsAtOnce} downloads run at once, and
+            others wait in their order.
+        - When the connection breaks, or nothing comes for
+            {self.limits.stillSeconds} seconds, the fetcher goes on
+            from that place, at most {self.limits.attemptsAfterABreak} times
+            without progress. It does so only when the website sends parts of a
+            file and says that the file is the same. Else the download fails
+            with that reason.
+        - The order exists only in the memory of the fetcher. After its restart
+            the download waits until a device of the vault is open, which starts
+            it again from the beginning, without asking and with new version
+            keys.
+        - A cancel ends the download at once, fences its sessions, and leaves the
+            encrypted segments to the staging cleanup of @{GarbageCollection}.
+    signing:
+        - The service, the fetcher and the operator cannot put a file into the
+            vault. A device that holds contribute signs the manifests and the
+            revision, in one revision for all files of an archive.
+        - What a device needs for that, the link, the folder, the names and the
+            version keys, is one record that is encrypted for the scope access
+            key of the vault. The service keeps it until the download ends. Any
+            device of the vault with contribute can therefore finish what
+            another one began, and one at a time does, for
+            {self.limits.oneDeviceSeconds} seconds before another may.
+        - A device looks for finished downloads while it is open and unlocked.
+            The daemon of the desktop does so without its window. While every
+            device is closed or locked the download goes on, and the file
+            appears in the vault when one is open again.
+        - A record from an earlier access epoch is not finished: a removed
+            device may know its version keys. The download starts again
+            under the present epoch.
+        - The device compares the encrypted segments with the receipts of the
+            service, as for its own upload. The contents are what the fetcher
+            says that the website sent, and no device can prove more.
+        - A folder that is gone or in the trash is replaced by the top of the
+            vault, and the client says so.
+    showing:
+        - Every device of the vault shows it among the transfers, by name, with
+            how much has come, the website, and its state: waiting, downloading,
+            waiting for a device, saving, or failed with the reason. The
+            @{TransferJob} of a computer is another thing, since no computer
+            moves the bytes.
+        - A failure stays until a person dismisses it or tries again.
+    risks:
+        - Whoever controls the server while a file passes through can read and
+            copy it, and can change it. What is stored cannot be opened by them
+            later. That the fetcher keeps nothing is a property of this program,
+            which nobody can prove from outside.
+        - The clients say this in plain words where the link is entered.

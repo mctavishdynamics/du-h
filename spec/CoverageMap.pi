@@ -58,6 +58,7 @@ from ./storage/StorageTargets import StorageTargets
 from ./storage/VersionLimit import VersionLimit
 from ./transfer/DirectTransfers import DirectTransfers
 from ./transfer/DownloadContract import DownloadContract
+from ./transfer/RemoteDownload import RemoteDownload
 from ./transfer/TransferDefaults import TransferDefaults
 from ./transfer/TransferRoutes import TransferRoutes
 from ./transfer/TransferScheduling import TransferScheduling
@@ -94,7 +95,7 @@ export anchor CoverageMap:
         transfers:
             @{TransferRoutes}, @{DirectTransfers}, @{UploadContract},
             @{DownloadContract}, @{TransferScheduling}, @{TransferStates},
-            @{TransferDefaults}.
+            @{TransferDefaults}, @{RemoteDownload}.
         recovery:
             @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
             @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport},

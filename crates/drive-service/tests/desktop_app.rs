@@ -29,11 +29,14 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         skip("DRIVE_TEST_S3FS is not set");
         return;
     };
-    let convert = free_port();
+    let (convert, fetch) = (free_port(), free_port());
     let mirror = s3.target("s3-mirror", "mirror", "root", true);
     let Some(w) = World::configured(
         &mirror,
-        &format!("pairing_seconds = 600\n\n[converter]\nurl = \"http://127.0.0.1:{convert}\"\n"),
+        &format!(
+            "pairing_seconds = 600\n\n[converter]\nurl = \"http://127.0.0.1:{convert}\"\n{}",
+            Fetcher::table(fetch)
+        ),
     ) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
@@ -294,6 +297,50 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     assert!(moment.starts_with("2:"), "{moment}");
     ok(&["trash", "/film.mp4"]);
     v.wait_gone("video-place");
+
+    // The server downloads a ZIP file of the web into a new folder.
+    let site = common::site::Site::start();
+    let packed = drive_fetch::unzip::make::zip(&[
+        drive_fetch::unzip::make::file("Harbour/plan.txt", b"the plan"),
+        drive_fetch::unzip::make::file("Harbour/quay.txt", b"the quay"),
+    ]);
+    site.put(
+        "/get/harbour.zip",
+        common::site::Page {
+            data: std::sync::Arc::new(packed),
+            parts: true,
+            ..Default::default()
+        },
+    );
+    let _fetcher = Fetcher::start(&w.service.url, fetch, true);
+    until("the fetcher", || ok(&["fetch", "list"])["able"] == true);
+    until("the offer", || {
+        v.press("upload");
+        let there = v.find("From a link").is_some();
+        if !there {
+            v.keys(&["Escape"]);
+        }
+        there
+    });
+    v.picture("05-link-menu");
+    v.press("From a link");
+    v.wait_for("Look at the link");
+    v.write(&format!("{}/get/harbour.zip", site.url));
+    v.picture("05-link");
+    v.keys(&["Return"]);
+    v.wait_for("Download and unzip");
+    v.picture("05-link-found");
+    v.press("link-folder");
+    v.wait_for("Save here");
+    v.picture("05-link-folder");
+    v.press("modal-cancel");
+    v.wait_for("Download and unzip");
+    v.press("modal-ok");
+    until("the folder", || names("/").contains(&"Harbour".to_string()));
+    assert_eq!(names("/Harbour"), ["plan.txt", "quay.txt"]);
+    v.wait_for("Harbour");
+    ok(&["trash", "/Harbour"]);
+    v.wait_gone("Harbour");
 
     // A photo that comes while the window is open gets its picture there.
     let late = files.join("late.png");

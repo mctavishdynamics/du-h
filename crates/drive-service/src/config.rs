@@ -38,6 +38,24 @@ pub struct Config {
     /// it. Without this table no program of the server ever gets a key.
     #[serde(default)]
     pub converter: Option<Converter>,
+    /// The program that downloads links from the web for people. Without this
+    /// table the server connects to nothing that a person names.
+    #[serde(default)]
+    pub fetcher: Option<Fetcher>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetcher {
+    /// Its address inside the deployment.
+    pub url: String,
+    /// After so many seconds without a word of it, a download starts again.
+    #[serde(default = "default_silent_seconds")]
+    pub silent_seconds: u32,
+}
+
+fn default_silent_seconds() -> u32 {
+    180
 }
 
 #[derive(Clone, Debug, Deserialize)]

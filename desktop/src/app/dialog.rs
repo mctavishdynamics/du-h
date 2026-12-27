@@ -28,6 +28,7 @@ impl Drive {
                 vec![(&f.source, true), (&f.endpoint, true), (&f.region, false), (&f.access, true), (&f.secret, true)]
             }
             Some(Modal::AddAccess) => vec![(&f.source, true)],
+            Some(Modal::Link { found, .. }) => vec![(if found.is_some() { &f.link_name } else { &f.link }, true)],
             Some(Modal::AddSync) => vec![(&f.source, true), (&f.sync_to, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
             Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
@@ -82,6 +83,7 @@ impl Drive {
             Modal::Own(_) => self.finish_own(cx),
             Modal::AddAccess => self.add_source(cx),
             Modal::AddSync => self.add_sync(cx),
+            Modal::Link { .. } => self.follow_link(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
             Modal::WorkerLimits { .. } => self.set_worker_limits(cx),
@@ -226,8 +228,9 @@ impl Drive {
         let (title, body, buttons): (String, Vec<El>, Vec<El>) = match modal {
             Modal::Move { items, job, .. } => {
                 let may = self.chosen_folder().is_some_and(|x| x.1);
-                let words = if job.is_some() { "Upload here" } else { "Move here" };
-                (match (job, &items[..]) { (Some((_, name)), _) => format!("Where to put {name}?"), (_, [one]) => format!("Move {} to", one.1), _ => format!("Move {} to", ui::plural(items.len(), "item")) }, Vec::new(), vec![cancel("Cancel", cx),
+                let saves = self.links.choosing.is_some();
+                let words = if saves { "Save here" } else if job.is_some() { "Upload here" } else { "Move here" };
+                (match (job, &items[..]) { _ if saves => "Where to save it?".into(), (Some((_, name)), _) => format!("Where to put {name}?"), (_, [one]) => format!("Move {} to", one.1), _ => format!("Move {} to", ui::plural(items.len(), "item")) }, Vec::new(), vec![cancel("Cancel", cx),
                     ui::unless(button(t, "modal-ok", words, Kind::Primary, may && !busy, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))), may, "They are in this folder already.").into_any_element()])
             }
             Modal::Versions { id, name, list } => (
@@ -464,6 +467,7 @@ impl Drive {
                 self.field(t, "Repeat it", &self.fields.repeat),
                 dim("It is for this computer only. Your other devices keep theirs."),
             ], vec![cancel("Cancel", cx), ok(if busy { "Changing…" } else { "Change it" }, cx)]),
+            Modal::Link { found, folder, unzip } => self.link_dialog(t, found.as_ref(), folder, *unzip, busy, cx),
             Modal::Lend { path, lines } => self.lend_dialog(t, path, *lines, cx),
             Modal::Lock => {
                 let names = self.unfinished();

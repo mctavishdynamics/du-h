@@ -38,6 +38,10 @@ The PostgreSQL connection string.
 
 - The address of the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), inside the network of the deployment. Without this setting the server converts nothing and offers nothing.
 
+### Fetcher
+
+- The address of the fetcher of a [RemoteDownload](../transfer/RemoteDownload.md#remote-download), inside the network of the deployment. Without this setting the server downloads nothing from the web and offers nothing.
+
 ### Placement
 
 - Whether the objects are spread over the targets, and how many targets keep each object, as [Placement](../storage/Placement.md#placement) describes. Without these every target holds everything.

@@ -6,6 +6,7 @@
 import wasmUrl from "../../../drive_web.wasm?url";
 import { DriveError, load, type Module } from "../../../drive.mjs";
 import { away, pause, Refused, Silent, transient, type Signed } from "./fault.ts";
+import * as web from "./fetches.ts";
 import * as uploads from "./queue.ts";
 import type { ContentCoverage, Copy, FromWorker, IndexState, ToWorker } from "./types";
 
@@ -61,6 +62,7 @@ const loading = (async () => {
   const wasm = await (await fetch(wasmUrl)).arrayBuffer();
   core = await load(wasm, { http, sleep });
   uploads.begin({ core, post, exchange, previews });
+  web.begin({ core, exchange, saved: (t) => (post({ t: "fetched", name: t.name, files: t.files, node: t.node, folder: t.folder }), post({ t: "changed" })) });
 })();
 
 // -- small tools -----------------------------------------------------------------
@@ -662,6 +664,16 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       return answer(m.id, async () => ({ ok: await lend(m.item, m.version, m.lines) }));
     case "converted":
       return answer(m.id, () => converted(m.run, m.piece, m.at));
+    case "fetches":
+      return answer(m.id, async () => ({ ok: await web.list() }));
+    case "fetchLook":
+      return answer(m.id, async () => ({ ok: await web.look(m.url) }));
+    case "fetchStart":
+      return answer(m.id, async () => ({ ok: await web.start(m.look, { folder: m.folder, name: m.name, unzip: m.unzip }) }));
+    case "fetchAgain":
+      return answer(m.id, async () => (await web.again(m.fetch), {}));
+    case "fetchEnd":
+      return answer(m.id, async () => (await web.end(m.fetch), {}));
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":

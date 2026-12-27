@@ -2,7 +2,7 @@
 
 ## Description
 
-The one deployable application that manages ciphertext, quotas, authorization and coordination for clients. It never holds a key that decrypts content, names or previews. The converter of [ServerConversion](../media/ServerConversion.md#server-conversion) is a program apart from it.
+The one deployable application that manages ciphertext, quotas, authorization and coordination for clients. It never holds a key that decrypts content, names or previews. The converter of [ServerConversion](../media/ServerConversion.md#server-conversion) and the fetcher of a [RemoteDownload](../transfer/RemoteDownload.md#remote-download) are programs apart from it.
 
 ## Technology
 
@@ -18,7 +18,7 @@ packaging: Docker Compose
 
 ## Provides
 
-- [CatalogProtocol](../protocol/CatalogProtocol.md#catalog-protocol), [TransferProtocol](../protocol/TransferProtocol.md#transfer-protocol), [DeviceProtocol](../protocol/DeviceProtocol.md#device-protocol), [JobProtocol](../protocol/JobProtocol.md#job-protocol) and [ConversionProtocol](../protocol/ConversionProtocol.md#conversion-protocol), authenticated as [AccessControl](../trust/AccessControl.md#access-control) describes.
+- [CatalogProtocol](../protocol/CatalogProtocol.md#catalog-protocol), [TransferProtocol](../protocol/TransferProtocol.md#transfer-protocol), [DeviceProtocol](../protocol/DeviceProtocol.md#device-protocol), [JobProtocol](../protocol/JobProtocol.md#job-protocol), [ConversionProtocol](../protocol/ConversionProtocol.md#conversion-protocol) and [FetchProtocol](../protocol/FetchProtocol.md#fetch-protocol), authenticated as [AccessControl](../trust/AccessControl.md#access-control) describes.
 
 ## Responsibilities
 

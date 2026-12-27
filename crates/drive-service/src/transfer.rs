@@ -102,14 +102,31 @@ pub async fn start_upload(
         return Err(Problem::bad_request("too many or too long targets"));
     }
     crate::accounts::may_store(&state, vault, &headers).await?;
-    let requested: u64 = req.bounds.iter().sum();
-    let session = Id::random();
-    let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
+    let one = [(operation, req.bounds)];
+    open_sessions(&state, vault, &who, &one, &req.targets, None).await?;
+    let (info, _) = session_by_operation(&state, vault, operation)
+        .await?
+        .ok_or_else(|| Problem::internal("an upload session disappeared"))?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+/// Opens a session for each operation and reserves the space of all of them,
+/// or of none. A download from the web is kept in the same transaction, with
+/// the sessions in the order of the operations.
+pub(crate) async fn open_sessions(
+    state: &AppState,
+    vault: Id,
+    who: &crate::vaults::Authorized,
+    all: &[(Id, Vec<u64>)],
+    targets: &[String],
+    fetch: Option<&crate::fetches::New>,
+) -> Result<()> {
+    let requested: u64 = all.iter().flat_map(|(_, bounds)| bounds).sum();
     // The device may have been removed since the first look. No commit comes
     // in between now.
     let slot = state.vaults.slot(vault);
     let mut slot = slot.lock().await;
-    let index = index_of(&state, &mut slot, vault).await?;
+    let index = index_of(state, &mut slot, vault).await?;
     if index
         .device_keys(who.device, caps::CONTRIBUTE, crate::now())
         .is_empty()
@@ -117,7 +134,10 @@ pub async fn start_upload(
         return Err(no_grant());
     }
     let one_by_one = state.landing.lock().await;
-    let landing = crate::placement::land(&state, &req.bounds, &req.targets).await?;
+    let mut landings = Vec::with_capacity(all.len());
+    for (_, bounds) in all {
+        landings.push(crate::placement::land(state, bounds, targets).await?);
+    }
     let mut tx = state.db.begin().await?;
     // Two uploads that start at once each see the reservation of the other,
     // also in two vaults that share a quota.
@@ -128,7 +148,7 @@ pub async fn start_upload(
     .bind(vault.0.as_slice())
     .execute(&mut *tx)
     .await?;
-    let usage = usage_of(&state, &mut tx, vault).await?;
+    let usage = usage_of(state, &mut tx, vault).await?;
     let full = usage.used_bytes + usage.reserved_bytes + requested > usage.quota_bytes;
     if full && who.member.is_some() {
         return Err(Problem::new(
@@ -145,30 +165,36 @@ pub async fn start_upload(
         )
         .with(serde_json::to_value(usage).unwrap_or_default()));
     }
-    let new = sqlx::query(
-        "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
-         target_id, wanted, state) VALUES ($1, $2, $3, $4, $5, $6, $7, 'open') \
-         ON CONFLICT (vault_id, operation_id) DO NOTHING",
-    )
-    .bind(session.0.as_slice())
-    .bind(vault.0.as_slice())
-    .bind(operation.0.as_slice())
-    .bind(who.device.0.as_slice())
-    .bind(&bounds)
-    .bind(state.targets[landing[0].2].target_id())
-    .bind(&req.targets)
-    .execute(&mut *tx)
-    .await?;
-    if new.rows_affected() == 1 {
-        crate::placement::keep_landing(&state, &mut tx, &session.0, &landing).await?;
+    let mut sessions = Vec::with_capacity(all.len());
+    for ((operation, bounds), landing) in all.iter().zip(&landings) {
+        let session = Id::random();
+        let bounds: Vec<i64> = bounds.iter().map(|&b| b as i64).collect();
+        let new = sqlx::query(
+            "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
+             target_id, wanted, state) VALUES ($1, $2, $3, $4, $5, $6, $7, 'open') \
+             ON CONFLICT (vault_id, operation_id) DO NOTHING",
+        )
+        .bind(session.0.as_slice())
+        .bind(vault.0.as_slice())
+        .bind(operation.0.as_slice())
+        .bind(who.device.0.as_slice())
+        .bind(&bounds)
+        .bind(state.targets[landing[0].2].target_id())
+        .bind(targets)
+        .execute(&mut *tx)
+        .await?;
+        if new.rows_affected() == 1 {
+            crate::placement::keep_landing(state, &mut tx, &session.0, landing).await?;
+        }
+        sessions.push(session);
+    }
+    if let Some(new) = fetch {
+        new.keep(&mut tx, vault, who.device, &sessions).await?;
     }
     tx.commit().await?;
     drop(one_by_one);
     drop(slot);
-    let (info, _) = session_by_operation(&state, vault, operation)
-        .await?
-        .ok_or_else(|| Problem::internal("an upload session disappeared"))?;
-    Ok((StatusCode::CREATED, Json(info)))
+    Ok(())
 }
 
 /// The vaults that count for one quota: the shared ones of the owner, with this
@@ -281,7 +307,7 @@ pub(crate) struct SessionRow {
     pub(crate) state: String,
 }
 
-async fn load_session(state: &AppState, session: Id) -> Result<SessionRow> {
+pub(crate) async fn load_session(state: &AppState, session: Id) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT vault_id, operation_id, device_id, bounds, state FROM upload_sessions \
          WHERE session_id = $1",
@@ -508,6 +534,20 @@ pub async fn put_segment(
     let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
     crate::accounts::may_store(&state, s.vault, &headers).await?;
+    store_segment(&state, &s, index, &q, body).await.map(Json)
+}
+
+/// Checks one encrypted segment, stores it, reads it back and gives its
+/// receipt. The caller was allowed to write into the session, and has entered
+/// its writes.
+pub(crate) async fn store_segment(
+    state: &AppState,
+    s: &SessionRow,
+    index: u64,
+    q: &wire::SegmentQuery,
+    body: Bytes,
+) -> Result<wire::Receipt> {
+    let session = s.id;
     let attempt = parse_id(&q.attempt)?;
     let object = parse_id(&q.object)?;
     let digest = Digest::parse_hex(&q.digest)
@@ -555,14 +595,14 @@ pub async fn put_segment(
     {
         let r = receipt_of(&row, index);
         if r.digest == digest.hex() && r.length == q.length {
-            return Ok(Json(r));
+            return Ok(r);
         }
         return Err(Problem::conflict(
             "conflictingBytes",
             "the segment is confirmed with other bytes",
         ));
     }
-    fenced(&s)?;
+    fenced(s)?;
 
     // Record the attempt; a new attempt retires the older ones of the index.
     let mut tx = state.db.begin().await?;
@@ -628,7 +668,7 @@ pub async fn put_segment(
     tx.commit().await?;
 
     fault::pause("before-object-write").await;
-    let at = crate::placement::landing_of(&state, session, index, q.length).await?;
+    let at = crate::placement::landing_of(state, session, index, q.length).await?;
     let target = &state.targets[at];
     let key = layout::object_key(&s.vault, &object);
     target
@@ -649,7 +689,7 @@ pub async fn put_segment(
     }
 
     let mut tx = state.db.begin().await?;
-    still_open(&mut tx, &s).await?;
+    still_open(&mut tx, s).await?;
     let st: Option<String> = sqlx::query_scalar(
         "SELECT state FROM segment_attempts WHERE session_id = $1 AND segment_index = $2 \
          AND attempt_id = $3 FOR UPDATE",
@@ -701,7 +741,7 @@ pub async fn put_segment(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    touch(&state, session).await?;
+    touch(state, session).await?;
     fault::point("after-receipt");
 
     let row = sqlx::query(
@@ -719,7 +759,7 @@ pub async fn put_segment(
             "another attempt of this segment won",
         ));
     }
-    Ok(Json(r))
+    Ok(r)
 }
 
 // -- queryReceipts --------------------------------------------------------------------

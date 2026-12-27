@@ -16,6 +16,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - Browse decrypted folders, search the local index and read previews.
 - Queue uploads of files and whole folders, with the choice for names that are taken. A window can have only the taken names back, each with the size and time of both sides, while the others go; it can ask how much is found so far, and stop before anything is queued.
 - Downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
+- Look at a link, and start, list, try again and end a [RemoteDownload](../transfer/RemoteDownload.md#remote-download).
 - Start an upload again whose source changed, as a new job.
 - Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already. For a taken name the client may ask for a new version, or to keep both, and the daemon then finds the free name.
 - Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it. The outcome of the last check of each version is kept with its time.

@@ -199,6 +199,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             }
             _ => daemon,
         };
+        if let Some(r) = daemon.fetch_op(op, req) {
+            return r;
+        }
         match op {
             "status" => daemon.status(),
             "change-passphrase" => daemon.change_passphrase(
@@ -585,6 +588,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "access-list",
         "coverage",
         "devices",
+        "fetches",
         "gc-list",
         "history",
         "job",

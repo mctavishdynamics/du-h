@@ -42,13 +42,13 @@ end() {
   if [ $code != 0 ]; then
     echo "--- the last lines of the containers"
     c logs --no-log-prefix --tail 15 duh-service duh-id caddy dex 2>/dev/null || true
-    c --profile convert logs --no-log-prefix --tail 5 duh-converter 2>/dev/null || true
+    c --profile convert --profile fetch logs --no-log-prefix --tail 5 duh-converter duh-fetcher 2>/dev/null || true
     tail -20 "$log" 2>/dev/null || true
   fi
   [ -z "${daemon:-}" ] || { kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; }
-  c --profile restore --profile convert down -v -t 2 >/dev/null 2>&1
+  c --profile restore --profile convert --profile fetch down -v -t 2 >/dev/null 2>&1
   "$docker" network rm $name-edge >/dev/null 2>&1
-  "$docker" rmi "$images-service:$name-sick" "$images-backup:$name-sick" "$images-converter:$name-sick" >/dev/null 2>&1
+  "$docker" rmi "$images-service:$name-sick" "$images-backup:$name-sick" "$images-converter:$name-sick" "$images-fetcher:$name-sick" >/dev/null 2>&1
   rm -rf "$tmp"
   exit $code
 }
@@ -184,8 +184,20 @@ c exec -T duh-converter bash -c 'exec 3<>/dev/tcp/duh-service/8080' || fail "the
 [ -z "$("$docker" inspect -f '{{range .Mounts}}{{.Type}} {{end}}' "$(c ps -q duh-converter)")" ] || fail "the converter has a volume"
 ok "the converter is off at first, then runs, without a volume and without the database"
 
+# -- the fetcher, which is off until the operator wants it
+if c ps --services | grep -q fetcher; then fail "the fetcher runs and nobody asked for it"; fi
+sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=convert,fetch/' "$server/.env"
+printf '\n[fetcher]\nurl = "http://duh-fetcher:8091"\n' >>"$server/service.toml"
+c up -d --wait --force-recreate duh-service duh-fetcher >"$log" 2>&1 || fail "the fetcher does not start: $(cat "$log")"
+for _ in $(seq 25); do key="$(c exec -T duh-service curl -s http://duh-fetcher:8091/key || true)"; [ -z "$key" ] || break; sleep 0.2; done
+[[ "$key" = age1* ]] || fail "the fetcher gives no key: $key"
+if c exec -T duh-fetcher bash -c 'exec 3<>/dev/tcp/duh-database/5432' 2>/dev/null; then fail "the fetcher reaches the database"; fi
+c exec -T duh-fetcher bash -c 'exec 3<>/dev/tcp/duh-service/8080' || fail "the fetcher does not reach the service"
+[ -z "$("$docker" inspect -f '{{range .Mounts}}{{.Type}} {{end}}' "$(c ps -q duh-fetcher)")" ] || fail "the fetcher has a volume"
+ok "the fetcher is off at first, then runs, without a volume and without the database"
+
 # -- an update that does not work
-"$docker" tag "$images-converter:$new" "$images-converter:$name-sick"
+for i in converter fetcher; do "$docker" tag "$images-$i:$new" "$images-$i:$name-sick"; done
 for i in service backup; do
   from="$([ $i = backup ] || echo 'HEALTHCHECK --interval=1s --timeout=1s --retries=2 --start-period=1s CMD false')"
   printf 'FROM %s-%s:%s\n%s\n' "$images" $i "$new" "$from" | "$docker" build -q -t "$images-$i:$name-sick" - >/dev/null

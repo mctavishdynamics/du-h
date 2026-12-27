@@ -338,6 +338,40 @@ lines out and run `docker compose -f deploy/compose.yaml rm -sf converter`.
 `compose.yaml` keeps this container out of the swap space of the server. When Docker says at the start
 that the kernel cannot limit swap, switch the swap off, or encrypt it.
 
+## Download links on the server
+
+A person can give the server a link, and the server downloads the file straight into the vault, also
+while every device of that person is off. The fetcher does it: it gets the link and the public half
+of a new key for each file, encrypts what comes, and stores only ciphertext. No private key ever
+reaches it. When the file has arrived, a device of the person signs it, and only then it is in the
+vault. It can also unzip a ZIP file on the way, so that each file in it becomes a file of the vault.
+
+Know what it means before you switch it on. Whoever controls this server can read each link and what
+comes from it, while it passes through. The websites see the address of this server, so what people
+download is done in your name: switch it on for people whom you trust, and expect that their
+downloads use your traffic. The fetcher has no volume, no swap, no core dump and no way to the
+database, and writes no link or name into a log. It asks only public addresses on the ports 80 and
+443, also after a redirect, so nobody reaches the network of this server through it.
+
+It is off until you do two things. In `deploy/.env`, beside other profiles with a comma, such as
+`convert,fetch`:
+
+```sh
+COMPOSE_PROFILES=fetch
+```
+
+And in `service.toml`; in the setup of `deploy/shared` the address is `http://duh-fetcher:8091`:
+
+```toml
+[fetcher]
+url = "http://fetcher:8091"
+```
+
+Then `docker compose -f deploy/compose.yaml up -d --build` and restart the service. The files count in
+the space of the person from the start of the download. `FETCHER_MEMORY` (1536m) in `.env` bounds the
+fetcher. When it restarts, the downloads that ran begin again once a device of their person is on.
+To switch it off, take both out and run `docker compose -f deploy/compose.yaml rm -sf fetcher`.
+
 ## Alerts
 
 The service tells you when a storage target or the database fails, an object is damaged or the

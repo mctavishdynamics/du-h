@@ -56,6 +56,9 @@ pub enum Modal {
     /// The storage or the closure of the account.
     Own(super::account::Own),
     AddAccess,
+    /// A file that the server downloads into `folder`; `found` is what the
+    /// server saw at the link.
+    Link { found: Option<Value>, folder: String, unzip: bool },
     AddSync,
     /// A new unlock passphrase.
     Passphrase,
@@ -220,6 +223,14 @@ impl Dialogs {
             self.open = None;
             self.next();
         }
+    }
+
+    /// Takes the dialog `number` away, to show it again later.
+    pub fn take(&mut self, number: u64) -> Option<Modal> {
+        self.mine(number)?;
+        let modal = self.open.take().map(|o| o.modal);
+        self.next();
+        modal
     }
 
     /// Escape and the button that says no. Uploads that were not decided

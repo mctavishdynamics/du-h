@@ -1,4 +1,5 @@
 from ../media/ServerConversion import ServerConversion
+from ../transfer/RemoteDownload import RemoteDownload
 from ./DatabaseOperations import DatabaseOperations
 from ./Installation import Installation
 from ./PublishedVersions import PublishedVersions
@@ -43,7 +44,8 @@ export anchor ServerUpdate:
     images:
         - A version has the image of the service and the image of the container
             of the backups of @{DatabaseOperations}. A server that has switched
-            on @{ServerConversion} also takes the image of the converter. Each image is
+            on @{ServerConversion} also takes the image of the converter, and one
+            that has switched on @{RemoteDownload} that of the fetcher. Each image is
             named by the version.
         - The server pulls the images that @{PublishedVersions} describes. They
             passed every check and the trial of the update, so the task neither

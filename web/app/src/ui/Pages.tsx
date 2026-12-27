@@ -6,10 +6,11 @@ import type { Entry, Job, Usage } from "../core/types";
 import { Confirm } from "./Decide";
 import { Approve, AskOwner, can, OnlyOwner } from "./Owner";
 import { Recovery } from "./Recovery";
+import { FetchRow } from "./FromLink";
 import { FolderPicker } from "./FolderPicker";
 import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, publishing, Secret, Setting, Skeleton, Standing, State, Strip, type Flag } from "./parts";
 import {
-  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
+  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, fetches, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt, view,
   type Ask, type View, type Head, type Interrupted, type DatabaseBackup, type Placement, type Target,
 } from "./store";
@@ -225,7 +226,7 @@ export function Transfers() {
       return Object.fromEntries(r.holds.map((e) => [e.version, e]));
     },
   );
-  const listed = () => Object.values(groups()).some((g) => g.length);
+  const listed = () => fetches.list.length > 0 || Object.values(groups()).some((g) => g.length);
   const finished = () => groups().Finished.length > 0;
   const all = (t: "pause" | "resume") => {
     for (const j of active()) if (j.direction === "upload") core.post({ t, job: j.id });
@@ -252,6 +253,13 @@ export function Transfers() {
       </Show>
       <Show when={listed()} fallback={<Show when={!interrupted().length}><State><h2>No transfers</h2><p>Drop files anywhere in a folder to upload them. What moves shows here, with the reason when it stops.</p></State></Show>}>
         <div class="as-is" onPointerEnter={(e) => e.pointerType !== "touch" && setPointing(true)} onPointerLeave={() => setPointing(false)}>
+        <Show when={fetches.list.length}>
+          <section class="section going">
+            <h2>Downloaded by the server</h2>
+            <ul class="table"><For each={fetches.list}>{(f) => <FetchRow of={f} />}</For></ul>
+            <p class="small dim">The server goes on while this page is closed. A file shows in its folder once a device of the vault is open and has saved it.</p>
+          </section>
+        </Show>
         <For each={Object.keys(groups()).filter((g) => groups()[g].length)}>
           {(name) => {
             const show = () => (more()[name] ?? 1) * LISTED;

@@ -854,6 +854,7 @@ pub struct RecordStored {
 
 pub mod account;
 pub mod conversion;
+pub mod fetch;
 pub mod job;
 pub mod plan;
 pub mod worker;
@@ -1086,6 +1087,131 @@ pub struct Conversion {
 pub struct PieceQuery {
     /// Where the run starts, in milliseconds.
     pub at: u64,
+}
+
+/// The program of the deployment that downloads a link for a person.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FetcherInfo {
+    /// The key for looks and orders. The fetcher makes another at each start.
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LookAtLink {
+    /// A [`fetch::Look`], sealed for the fetcher.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub look: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LinkFound {
+    /// A [`fetch::Found`], sealed for the client.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub found: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StartFetch {
+    /// Chosen by the client. A repeat gives the same download.
+    pub fetch_id: String,
+    /// The download that this one starts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    /// A [`fetch::Order`], sealed for the fetcher.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub order: Vec<u8>,
+    /// A [`fetch::Record`], sealed for the scope access key of the vault.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub record: Vec<u8>,
+    /// The largest length of each segment of each file.
+    pub files: Vec<Vec<u64>>,
+    /// The storages that the folder names, as in an upload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FetchInfo {
+    pub fetch_id: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub record: Vec<u8>,
+    /// `waiting`, `fetching`, `lost` when the fetcher is silent, `fetched` when
+    /// a device can finish it, or `failed`.
+    pub state: String,
+    /// Why it failed, as one of [`fetch::REASONS`].
+    pub reason: Option<String>,
+    /// The bytes that came, before they are encrypted.
+    pub bytes: u64,
+    /// Whether a device is finishing it now.
+    pub taken: bool,
+    /// In seconds since 1970.
+    pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Fetches {
+    pub fetches: Vec<FetchInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TakeFetch {
+    /// Chosen by the client. The same one takes the download for longer.
+    pub lease: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TakenFetch {
+    /// In the order of the start.
+    pub sessions: Vec<TakenSession>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TakenSession {
+    pub session_id: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EndFetch {
+    /// The one that the client took it with.
+    pub lease: Option<String>,
+}
+
+/// What the fetcher tells the service of a download.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FetchNews {
+    pub bytes: u64,
+    /// `waiting`, `fetching`, `fetched` or `failed`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -19,6 +19,7 @@ pub mod db;
 pub mod devices;
 pub mod export;
 pub mod fault;
+mod fetches;
 pub mod gc;
 pub mod health;
 pub mod jobs;
@@ -199,6 +200,7 @@ pub struct AppState {
     pub writes: Writes,
     pub alerts: Option<Alerts>,
     pub converter: Option<conversions::Converter>,
+    pub fetcher: Option<fetches::Fetcher>,
 }
 
 /// Where alerts go, with the secret address read.
@@ -350,6 +352,10 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         web: config.web.clone(),
         converter: match &config.converter {
             Some(c) => Some(conversions::Converter::new(&c.url)?),
+            None => None,
+        },
+        fetcher: match &config.fetcher {
+            Some(c) => Some(fetches::Fetcher::new(c)?),
             None => None,
         },
         vaults: vaults::Vaults::default(),
@@ -837,6 +843,18 @@ pub fn router(state: SharedState) -> Router {
             "/vaults/{vault}/conversions/{conversion}",
             delete(conversions::end),
         )
+        .route("/vaults/{vault}/fetcher", get(fetches::describe))
+        .route("/vaults/{vault}/fetcher/looks", post(fetches::look))
+        .route(
+            "/vaults/{vault}/fetches",
+            get(fetches::list).post(fetches::start).layer(records()),
+        )
+        .route("/vaults/{vault}/fetches/{fetch}", delete(fetches::end))
+        .route("/vaults/{vault}/fetches/{fetch}/take", post(fetches::take))
+        .route(
+            "/vaults/{vault}/fetches/{fetch}/files/{file}",
+            get(fetches::facts),
+        )
         .route("/vaults/{vault}/workers", get(workers::list))
         .route(
             "/vaults/{vault}/workers/{device}/{kind}",
@@ -927,6 +945,24 @@ pub fn router(state: SharedState) -> Router {
         .route(
             "/conversion-objects/{ticket}/{object}",
             get(conversions::object),
+        )
+        // For the fetcher, which has a ticket for one download.
+        .route(
+            "/fetch-objects/{ticket}/{file}/segments/{index}",
+            put(fetches::put_segment)
+                .layer(DefaultBodyLimit::max(segment_limit))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    transfer::within_budget,
+                )),
+        )
+        .route(
+            "/fetch-objects/{ticket}/{file}/facts",
+            post(fetches::put_facts).layer(records()),
+        )
+        .route(
+            "/fetch-objects/{ticket}/news",
+            post(fetches::news).layer(DefaultBodyLimit::max(4096)),
         )
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.

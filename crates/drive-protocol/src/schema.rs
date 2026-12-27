@@ -196,6 +196,13 @@ fn current() -> Value {
         post "/vaults/{vault}/conversions" (), Of<StartConversion> => Of<Conversion>, "Let the server convert one video";
         get "/vaults/{vault}/conversions/{conversion}/runs/{run}/pieces/{piece}" PieceQuery, Nothing => Raw, "The next piece of a conversion";
         delete "/vaults/{vault}/conversions/{conversion}" (), Nothing => Nothing, "End a conversion";
+        get "/vaults/{vault}/fetcher" (), Nothing => Of<FetcherInfo>, "The fetcher of the server, where there is one";
+        post "/vaults/{vault}/fetcher/looks" (), Of<LookAtLink> => Of<LinkFound>, "What is at a link";
+        get "/vaults/{vault}/fetches" (), Nothing => Of<Fetches>, "The downloads from the web";
+        post "/vaults/{vault}/fetches" (), Of<StartFetch> => Of<FetchInfo>, "Let the server download a link";
+        delete "/vaults/{vault}/fetches/{fetch}" EndFetch, Nothing => Nothing, "End a download from the web";
+        post "/vaults/{vault}/fetches/{fetch}/take" (), Of<TakeFetch> => Of<TakenFetch>, "Finish a download from the web";
+        get "/vaults/{vault}/fetches/{fetch}/files/{file}" (), Nothing => Raw, "The encrypted facts of one of its files";
         get "/vaults/{vault}/fragments" FragmentQuery, Nothing => Of<Fragments>, "The fragments of the content index";
         get "/vaults/{vault}/sidecars" SidecarQuery, Nothing => Of<Sidecars>, "The derivatives of a version";
         post "/vaults/{vault}/sidecars" (), Of<PublishSidecars> => Of<Sidecars>, "Store derivatives";

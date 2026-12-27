@@ -123,6 +123,23 @@ pub fn state_of(row: Option<&Standing>) -> &'static str {
 /// or waits for the closure. A member of a folder learns that the storage takes
 /// nothing, and not why.
 pub async fn may_store(state: &AppState, vault: Id, headers: &HeaderMap) -> Result<()> {
+    let Some((now, owner)) = held(state, vault).await? else {
+        return Ok(());
+    };
+    let asks = state.oidc.account(headers).await?;
+    storing(now, owner != asks.key)
+}
+
+/// The same for a program of the deployment, which has no account.
+pub async fn may_store_for(state: &AppState, vault: Id) -> Result<()> {
+    match held(state, vault).await? {
+        Some((now, _)) => storing(now, true),
+        None => Ok(()),
+    }
+}
+
+/// Whether the account of a vault takes nothing new, and whose it is.
+async fn held(state: &AppState, vault: Id) -> Result<Option<(&'static str, String)>> {
     let row: Option<(String, bool, bool)> = sqlx::query_as(
         "SELECT v.account, a.suspended_at IS NOT NULL, a.closing_since IS NOT NULL FROM vaults v \
          JOIN accounts a ON a.account = v.account AND a.closed_at IS NULL WHERE v.vault_id = $1",
@@ -130,14 +147,11 @@ pub async fn may_store(state: &AppState, vault: Id, headers: &HeaderMap) -> Resu
     .bind(vault.0.as_slice())
     .fetch_optional(&state.db)
     .await?;
-    let now = match &row {
-        Some((_, _, true)) => "closing",
-        Some((_, true, _)) => "suspended",
-        _ => return Ok(()),
-    };
-    let owner = row.map(|(owner, ..)| owner);
-    let asks = state.oidc.account(headers).await?;
-    storing(now, owner.as_ref() != Some(&asks.key))
+    Ok(match row {
+        Some((owner, _, true)) => Some(("closing", owner)),
+        Some((owner, true, _)) => Some(("suspended", owner)),
+        _ => None,
+    })
 }
 
 fn storing(now: &str, member: bool) -> Result<()> {
@@ -758,6 +772,7 @@ const KEYS: &str = "\
 /// The rows of a vault, those first that refer to others. Every table with a
 /// vault has its line here, or a reason in the test that looks for it.
 const FORGET: &[&str] = &[
+    "DELETE FROM fetches WHERE vault_id = ANY($1)",
     "DELETE FROM export_jobs WHERE vault_id = ANY($1)",
     "DELETE FROM pending_previews WHERE vault_id = ANY($1)",
     "DELETE FROM upload_places WHERE session_id IN (SELECT session_id FROM upload_sessions \

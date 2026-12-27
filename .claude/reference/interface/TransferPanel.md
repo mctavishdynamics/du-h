@@ -27,6 +27,7 @@ Opened from the bar at the foot, which says from the start of a transfer what mo
 - Jobs in three groups, each only when it has jobs: those that need the owner, those in progress, and those that ended. Only a job that has not ended shows a progress bar, so that the accent marks what moves. While the pointer is over the groups, a job that ends stays in its place, and goes to its group once the pointer has left. On the desktop it keeps the height of its row too, and a new job follows the last one.
 - Global controls: pause all, bandwidth limit, clear what ended. A failure stays until the owner dismisses it.
 - The local folder of a finished download, with a way to show the file there. When the last download ends, a message says where the files are, with the same way.
+- Each [RemoteDownload](../transfer/RemoteDownload.md#remote-download) of the vault, also one that another device began, with its website and what it waits for, and with ways to cancel it, try it again and dismiss it.
 
 ## Actions
 

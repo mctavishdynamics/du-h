@@ -76,6 +76,11 @@ impl Drive {
             return self.change_in(request, "The upload goes on there.", cx);
         }
         let (items, from, number) = (items.clone(), from.clone(), o.number);
+        if self.links.choosing.is_some() {
+            self.dialogs.close(number);
+            self.back_to_link(Some(to));
+            return cx.notify();
+        }
         self.dialogs.close(number);
         self.move_to(items, from, to, cx);
     }

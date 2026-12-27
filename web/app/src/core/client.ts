@@ -2,7 +2,7 @@
 // events, and one worker per unlock.
 
 import type { Signed } from "./fault";
-import type { Collision, FromWorker, Job, Seen, ToWorker, Copy } from "./types";
+import type { Collision, Fetch, Found, FromWorker, Job, Seen, ToWorker, Copy } from "./types";
 
 export class CoreError extends Error {
   op = "";
@@ -125,6 +125,22 @@ export class Core {
   /** The next piece of a video that the server converts, or none at its end. */
   converted(run: number, piece: number, at: number): Promise<{ data?: Uint8Array; back: Signed }> {
     return this.ask((id) => ({ t: "converted", id, run, piece, at })).then((r) => ({ data: r.data, back: r.ok.back }));
+  }
+
+  fetches(): Promise<{ able: boolean; fetches: Fetch[] }> {
+    return this.ask((id) => ({ t: "fetches", id })).then((r) => r.ok);
+  }
+
+  fetchLook(url: string, signal?: AbortSignal): Promise<Found> {
+    return this.ask((id) => ({ t: "fetchLook", id, url }), signal).then((r) => r.ok);
+  }
+
+  fetchStart(look: number, folder: string, name: string, unzip: boolean) {
+    return this.ask((id) => ({ t: "fetchStart", id, look, folder, name, unzip }));
+  }
+
+  fetchDo(t: "fetchAgain" | "fetchEnd", fetch: string) {
+    return this.ask((id) => ({ t, id, fetch }));
   }
 
   sidecar(item: string, version: string, role: string, signal?: AbortSignal) {

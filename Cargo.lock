@@ -964,6 +964,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "drive-fetch"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "drive-archive",
+ "drive-client",
+ "drive-protocol",
+ "flate2",
+ "libc",
+ "serde_json",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "drive-files"
 version = "0.1.0"
 dependencies = [
@@ -1028,6 +1043,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -1044,6 +1060,7 @@ dependencies = [
  "drive-archive",
  "drive-client",
  "drive-daemon",
+ "drive-fetch",
  "drive-files",
  "drive-protocol",
  "drive-recover",
@@ -5071,6 +5088,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 
