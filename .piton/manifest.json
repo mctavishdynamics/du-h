@@ -36,6 +36,7 @@
     ".claude/reference/desktop/TransferDaemon.md",
     ".claude/reference/desktop/VaultMount.md",
     ".claude/reference/evidence/EvidenceStatus.md",
+    ".claude/reference/evidence/VerificationRun.md",
     ".claude/reference/interface/CollisionDialog.md",
     ".claude/reference/interface/DevicesView.md",
     ".claude/reference/interface/FileBrowser.md",

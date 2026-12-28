@@ -166,14 +166,7 @@ impl Reel {
             program: found(program).ok_or("the drive command is missing")?,
             work: work.clone(),
             path: format!("/{path}"),
-            facts: Facts {
-                seconds: 0.,
-                width: 2,
-                height: 2,
-                rate: 25.,
-                sound: false,
-                hdr: false,
-            },
+            facts: Facts::of_sound(0.),
             there: false,
             stop: stop.clone(),
             takes: Default::default(),
@@ -235,7 +228,11 @@ impl Reel {
     pub fn start(&self, at: f64) -> Result<Take, String> {
         let f = self.facts;
         let n = self.takes.fetch_add(1, Ordering::Relaxed);
-        let (gate, sound) = (Arc::<Gate>::default(), Arc::<Sound>::default());
+        let gate = Arc::new(Gate {
+            alone: !f.pictures,
+            ..Gate::default()
+        });
+        let sound = Arc::<Sound>::default();
         let name = format!("sound-{n}");
         if f.sound {
             let place = self.work.join(&name);
@@ -244,6 +241,7 @@ impl Reel {
             let (gate, sound) = (gate.clone(), sound.clone());
             spawn(move || {
                 hear(&ear, &gate, &sound);
+                sound.over.store(true, Ordering::SeqCst);
                 let _ = std::fs::remove_file(place);
             });
         }
@@ -270,7 +268,7 @@ impl Reel {
                     break;
                 }
             }
-            held.over.store(true, Ordering::Relaxed);
+            held.over.store(true, Ordering::SeqCst);
         });
         Ok(Take {
             child,
@@ -285,11 +283,12 @@ impl Reel {
 /// Takes the sound of one run from its socket.
 fn hear(ear: &UnixListener, gate: &Gate, sound: &Sound) {
     let mut conn = loop {
-        if gate.stop.load(Ordering::Relaxed) || gate.over.load(Ordering::Relaxed) {
-            return;
-        }
+        // A short sound may be written whole before this looks, so the end is
+        // read first.
+        let over = gate.stop.load(Ordering::Relaxed) || gate.over.load(Ordering::SeqCst);
         match ear.accept() {
             Ok((c, _)) => break c,
+            Err(_) if over => return,
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     };
@@ -333,6 +332,15 @@ impl Drop for Take {
 impl Take {
     pub fn look(&mut self, now: f64) -> Look {
         let mut look = Look::default();
+        if self.gate.alone {
+            let (waiting, comes, taken) = self.sound.state();
+            // A little is ready before it begins, so that it does not stop
+            // again at once.
+            look.more = waiting > if comes { 0.25 } else { 0. };
+            look.ended = !comes && waiting == 0.;
+            look.nothing = look.ended && !taken;
+            return look;
+        }
         loop {
             if self.next.is_none() {
                 match self.pictures.try_recv() {

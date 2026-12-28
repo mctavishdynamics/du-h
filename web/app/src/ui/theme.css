@@ -505,6 +505,7 @@ kbd { font: 500 calc(11 * var(--u)) / calc(16 * var(--u)) "Inter", system-ui, sa
 .banner { flex: none; display: flex; align-items: center; gap: var(--g); padding: var(--s) var(--g); background: var(--well); box-shadow: 0 1px 0 var(--seam), inset 0 1px 0 rgb(255 255 255 / .06); user-select: text; }
 .banner > svg { color: var(--pending); }
 .banner.quiet > svg { color: #fff; }
+.banner.verifying ul { max-height: 30vh; overflow: auto; margin: var(--h) 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .banner.security { border-left: 4px solid var(--warning); }
 .banner.security > svg { color: var(--warning); }
 

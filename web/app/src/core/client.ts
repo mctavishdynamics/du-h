@@ -147,8 +147,8 @@ export class Core {
     return this.ask((id) => ({ t: "sidecar", id, item, version, role }), signal);
   }
 
-  verify(item: string, version: string): Promise<{ matches: boolean; size: number; at: number }> {
-    return this.ask((id) => ({ t: "verify", id, item, version })).then((r) => r.ok);
+  verify(item: string, version: string, signal?: AbortSignal): Promise<{ matches: boolean; size: number; at: number }> {
+    return this.ask((id) => ({ t: "verify", id, item, version }), signal).then((r) => r.ok);
   }
 
   upload(job: Job, file: File, folder: string, collision: Collision, saved?: Uint8Array, seen?: Seen) {

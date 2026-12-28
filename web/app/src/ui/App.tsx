@@ -20,6 +20,7 @@ import { plural, size, time } from "./format";
 import { SHARED } from "../core/place";
 import { Frames, Moves, People, SharedList, Telling, Told } from "./Shares";
 import { rows, show, shown } from "./shares";
+import { closeRun, run, stopVerifying } from "./verifying";
 
 /** What needs the owner and has no other place, the most urgent one first. */
 interface Need { id: View; label: string }
@@ -296,6 +297,37 @@ function Banners() {
   );
 }
 
+/** The check of every unverified file: what it reads, and what it found. */
+function Verifying() {
+  const words = () => {
+    const r = run()!;
+    if (!r.all) return "Looking for files that are not verified.";
+    return `${r.waits ? "Verifying waits for the connection" : `Verifying ${r.path}`}. ${r.checked} of ${plural(r.all, "file")} checked${r.failed.length ? `, ${r.failed.length} did not verify` : ""}.`;
+  };
+  return (
+    <Show when={run()}>
+      {(r) => (
+        <Show when={r().over} fallback={
+          <div class="banner verifying quiet">
+            <Icon name="check" />
+            <span class="grow cut" title={r().path}>{words()}</span>
+            <button class="btn" aria-label="Stop verifying" onClick={stopVerifying}>Stop</button>
+          </div>
+        }>
+          <div class="banner verifying" role="alert">
+            <Icon name="warn" />
+            <div class="grow">
+              <b>{r().end}</b>
+              <ul>{r().failed.map((f) => <li>{f.path}: {f.why}.</li>)}</ul>
+            </div>
+            <button class="btn" onClick={closeRun}>Close</button>
+          </div>
+        </Show>
+      )}
+    </Show>
+  );
+}
+
 /** What a browser that joined says once. */
 function Lines() {
   return (
@@ -333,6 +365,7 @@ function Frame() {
     <div class="frame">
       <main class="main">
         <Banners />
+        <Verifying />
         <Switch>
           <Match when={view() === "files"}><Lines /><Files /></Match>
           <Match when={view() === "recent"}><Files recent /></Match>

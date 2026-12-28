@@ -88,12 +88,21 @@ await steps("safety", {}, async (p) => {
   await see(p, "small.bin is damaged");
   if (!/failed/.test(await mark())) throw new Error("damage does not show");
   await shot(p, "54-damaged");
-  // A failed transfer stays until the owner dismisses it.
+  // The page forgot what it checked, so both files are unverified again.
   await p.goto(url);
   await unlock(p);
   make("fine.txt", `${MARK} fine`);
   await choose(p, ["fine.txt"]);
   await row(p, "fine.txt"); // It comes above the other one, which moves.
+  await press(p, "Verify all unverified");
+  await see(p, "2 files checked, 1 did not verify.");
+  await see(p, "small.bin: ");
+  await shot(p, "55-all-verified");
+  await press(p, "Close");
+  await press(p, "Verify all unverified");
+  await see(p, "Every file is verified already.");
+  step("one run reads every unverified file and names the damaged one");
+  // A failed transfer stays until the owner dismisses it.
   await pick(p, "small.bin");
   await press(p, "Download");
   await go(p, "Transfers");

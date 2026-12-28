@@ -74,6 +74,61 @@ fn see(take: &mut Take, now: f64, is: impl Fn(&Look) -> bool) -> Look {
 }
 
 #[test]
+fn a_song_plays_from_any_place_and_is_not_decoded_all_at_once() {
+    let drive = Path::new(env!("CARGO_BIN_EXE_drive"));
+    if !reel::ready(drive) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("song.flac");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("sine=frequency=440:duration=300")
+        .arg(&file)
+        .status();
+    assert!(made.unwrap().success());
+    let (url, _) = serve(std::fs::read(&file).unwrap());
+    let at = dir.path().join("run");
+    std::fs::create_dir(&at).unwrap();
+    let reel = Reel::open(drive, &at, &url, (320, 320)).unwrap();
+    let f = reel.facts();
+    assert!(
+        !f.pictures && f.sound && (f.seconds - 300.).abs() < 0.2,
+        "{f:?}"
+    );
+
+    let mut take = reel.start(0.).unwrap();
+    let look = see(&mut take, 0., |l| l.more);
+    assert!(look.picture.is_none() && !look.ended);
+    let mut out = vec![0; 4800];
+    take.sound().fill(&mut out, Some(0.));
+    assert!(out.iter().any(|s| s.unsigned_abs() > 500), "no sound");
+    // It holds about a minute, and leaves out what is long over: nothing for
+    // a place after two minutes is there yet.
+    std::thread::sleep(Duration::from_secs(2));
+    take.sound().fill(&mut out, Some(120.));
+    assert!(out.iter().all(|s| *s == 0), "all of it was decoded");
+    drop(take);
+
+    let mut take = reel.start(299.).unwrap();
+    see(&mut take, 299., |l| l.more);
+    let sound = take.sound();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut heard = 0.;
+    let look = loop {
+        sound.fill(&mut out, Some(heard));
+        heard += 0.05;
+        let look = take.look(299. + heard);
+        if look.ended {
+            break look;
+        }
+        assert!(Instant::now() < end, "it does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(!look.nothing);
+}
+
+#[test]
 fn a_video_plays_from_any_place_inside_the_sandbox() {
     let drive = Path::new(env!("CARGO_BIN_EXE_drive"));
     if !reel::ready(drive) {

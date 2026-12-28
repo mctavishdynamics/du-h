@@ -964,6 +964,7 @@ impl Daemon {
                     // The files of this computer that belong to the folder.
                     "mount": d.mount_state(),
                     "syncs": d.sync_states(false).unwrap_or_default(),
+                    "verification": d.verify_state(),
                     "fingerprint": asked.as_ref().map(|a| a.0.clone()),
                     "expiresAt": asked.map(|a| a.1),
                     "problem": share.said.lock().expect("said").clone(),

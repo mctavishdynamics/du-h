@@ -1,5 +1,5 @@
-//! A video that plays in the window, in the place of its preview: the
-//! pictures, the bar below them, and what the keys do.
+//! A video or a sound that plays in the window, in the place of its preview:
+//! the pictures, the bar below them, and what the keys do.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -246,6 +246,9 @@ impl Drive {
         if reel.facts().sound {
             now.speaker = Speaker::start(take.sound(), now.clock.clone(), at, volume).ok();
             now.silent = now.speaker.is_none();
+            if now.silent && !reel.facts().pictures {
+                return Err("This computer has no device for sound.".into());
+            }
         }
         now.take = Some(take);
         cx.notify();
@@ -278,6 +281,10 @@ impl Drive {
             if now.on {
                 now.clock.start();
             }
+            if !facts.pictures && now.on {
+                // Only the time moves.
+                cx.notify();
+            }
         } else if look.ended {
             now.waits = None;
             if !now.ended && (now.clock.now() >= facts.seconds || !now.clock.runs()) {
@@ -293,7 +300,7 @@ impl Drive {
             cx.notify();
         }
         let lost = look.ended && now.lent() && now.clock.now() < facts.seconds - 3.;
-        let failed = look.ended && now.picture.is_none();
+        let failed = look.ended && if facts.pictures { now.picture.is_none() } else { look.nothing && now.clock.now() < 1. };
         if let Some(old) = old {
             cx.drop_image(old, None);
         }
@@ -307,6 +314,9 @@ impl Drive {
             self.stop_playing(cx);
             self.play_outside(&path, form, 0, cx);
             return None;
+        }
+        if !facts.pictures {
+            return Some(Duration::from_millis(100));
         }
         Some(Duration::from_secs_f64(if self.playing(run)?.on { (0.5 / facts.rate).clamp(0.004, 0.02) } else { 0.05 }))
     }
@@ -343,7 +353,7 @@ impl Drive {
 
     /// Whether this file has a deck below its picture.
     pub(super) fn has_deck(&self, e: &Value) -> bool {
-        e["media"] == "video-poster" && self.view != View::Trash
+        (e["media"] == "video-poster" || is_sound(e)) && self.view != View::Trash
     }
 
     /// Whether this file plays in the window.
@@ -430,6 +440,7 @@ impl Drive {
         self.player.stirred = Some(Instant::now());
         match k {
             "space" => self.play_or_pause(cx),
+            "f" if self.shown_file().is_some_and(|e| is_sound(&e)) => return false,
             "f" => { self.player.whole = !self.player.whole; cx.notify() }
             _ if self.player.now.is_none() => return false,
             "left" => self.go_by(-5., cx),
@@ -611,6 +622,22 @@ impl Drive {
 
     // -- what shows --------------------------------------------------------------------
 
+    /// The sign of a sound in the place of the pictures, with the round key
+    /// until it plays.
+    pub(super) fn song(&self, t: Theme, e: &Value, cx: &mut Context<Self>) -> El {
+        let now = self.player.now.as_ref().filter(|n| n.key == key(e));
+        let slow = now.is_some_and(|n| n.waits.is_some_and(|w| w.elapsed() > PATIENCE));
+        let name = format!("Sound {}", text(e, "name"));
+        map::spot(div().id("song"), "song", name.clone()).role(Role::Image).aria_label(name).size_full().relative().flex().flex_col().items_center().justify_center().gap(em(16.)).cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.play_or_pause(cx);
+            }))
+            .map(|d| if now.is_none() && self.online { d.child(round_key(t)) } else { d.child(gpui::svg().path("audio").size(em(72.)).text_color(t.mark)) })
+            .when(slow, |d| d.child(map::spot(div().id("video-waits"), "video-waits", "Loading…").role(Role::Status).aria_label("Loading…").absolute().bottom(em(12.)).px(em(12.)).py(em(6.)).rounded(em(4.)).bg(theme::black(0.6)).text_color(gpui::white()).child("Loading…")))
+            .into_any_element()
+    }
+
     /// The pictures in this room.
     pub(super) fn screen(&self, e: &Value, room: Size<f32>, cx: &mut Context<Self>) -> Option<El> {
         let now = self.player.now.as_ref().filter(|n| n.key == key(e))?;
@@ -650,8 +677,21 @@ impl Drive {
     /// what plays, the quality and the whole screen. It is the same before
     /// and while the video plays.
     pub(super) fn deck(&mut self, t: Theme, e: &Value, room: Size<f32>, cx: &mut Context<Self>) -> El {
-        self.want_picture(e, scrub::ROLE, cx);
-        let (seg, words) = self.quality(t, e, cx);
+        let song = is_sound(e);
+        let (seg, words) = if song {
+            let inside = self.plays_inside();
+            let words = match self.player.now.as_ref().filter(|n| n.key == key(e)) {
+                Some(n) if n.facts.is_null() => "Opening…".into(),
+                Some(n) => form_words(&n.facts),
+                None if !inside => "Plays in another program.".into(),
+                None => String::new(),
+            };
+            (None, words)
+        } else {
+            self.want_picture(e, scrub::ROLE, cx);
+            let (seg, words) = self.quality(t, e, cx);
+            (Some(seg), words)
+        };
         let film = if self.film_shows(e, room) { self.film(e) } else { None };
         let now = self.player.now.as_ref().filter(|n| n.key == key(e));
         let facts = now.and_then(|n| n.reel.as_ref()).map(|r| r.facts());
@@ -668,7 +708,7 @@ impl Drive {
         let sound = facts.is_none_or(|f| f.sound);
         let narrow = room.width < 520.;
         let beside = room.width >= BESIDE;
-        let place = format!("Place in the video. {} of {}", spoken(at as u64), spoken(all as u64));
+        let place = format!("Place in the {}. {} of {}", if song { "sound" } else { "video" }, spoken(at as u64), spoken(all as u64));
         let line = self.time_line(t, place, film, part, room.width, cx);
         let says = (!words.is_empty()).then(|| map::spot(div().id("quality-words"), "quality-words", words.clone()).role(Role::Status).aria_label(words.clone())
             .flex_1().min_w(em(0.)).px(em(4.)).flex().items_center().gap(em(8.))
@@ -693,8 +733,8 @@ impl Drive {
                     .child(time("video-at", spoken(at as u64)).font_weight(FontWeight::SEMIBOLD).text_color(t.text))
                     .when(all > 0. && room.width >= 440., |d| d.child(div().text_size(em(12.)).child("/")).child(time("video-length", spoken(all as u64)))))
                 .map(|d| match says { Some(w) => d.child(w), None => d.child(div().flex_1()) })
-                .child(seg)
-                .child(ui::square(t, "video-full", if full { "shrink" } else { "full" }, if full { "Leave full screen" } else { "Full screen" }, true, cx.listener(|this, _, w, cx| this.whole_screen(w, cx)))))
+                .children(seg)
+                .when(!song, |d| d.child(ui::square(t, "video-full", if full { "shrink" } else { "full" }, if full { "Leave full screen" } else { "Full screen" }, true, cx.listener(|this, _, w, cx| this.whole_screen(w, cx))))))
             .children(below.map(|w| div().h(em(WORDS)).flex_none().px(em(8.)).pb(em(6.)).flex().items_center().child(w)))
             .into_any_element()
     }
@@ -805,7 +845,7 @@ impl Drive {
         if !self.player.whole {
             return;
         }
-        if !self.full || !self.shown_file().is_some_and(|e| self.has_deck(&e)) {
+        if !self.full || !self.shown_file().is_some_and(|e| self.has_deck(&e) && !is_sound(&e)) {
             self.player.whole = false;
         }
         if self.player.whole != window.is_fullscreen() {
@@ -865,6 +905,11 @@ pub(super) fn round_key(t: Theme) -> gpui::Div {
     div().size(em(64.)).flex_none().rounded_full().flex().items_center().justify_center().bg(t.face()).border_1().border_color(t.edge)
         .shadow(vec![gpui::BoxShadow::new(px(0.), px(6.), theme::black(0.35)).blur_radius(px(20.))])
         .child(gpui::svg().path("play").size(em(26.)).ml(em(2.)).text_color(t.ink))
+}
+
+/// Whether a file is only sound, as its name says.
+pub(super) fn is_sound(e: &Value) -> bool {
+    !is_folder(e) && ui::kind_icon(e) == "audio"
 }
 
 fn ask_for(path: &str, form: Form) -> Value {

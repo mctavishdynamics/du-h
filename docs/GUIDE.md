@@ -148,6 +148,17 @@ Synchronization is no backup: a change goes everywhere. Old versions stay in the
 `drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.
 `drive --json watch` gives a script one event in a line.
 
+## Check that your files are whole
+
+**Verify now** in the details of a file reads it back from the storage and checks every byte. To do that for every
+file that was not checked yet, open the top of your vault and press **Verify all unverified** under Actions. A line
+at the top shows which file it reads and how far it is, with **Stop**. At the end it names each file that is not
+whole. In the desktop app the check goes on when you close the window, and it remembers what it checked. In a
+browser it runs in the page, so closing the tab or locking ends it, and the next page starts anew.
+
+In a terminal, `drive verify --all-unverified` does the same and waits for the end. It exits with status 3 when a
+file is not whole. `drive verify --stop` ends the check.
+
 ## Copies of the storage
 
 One disk is one copy. The page **Storage and copies** shows where the vault is stored, whether each
@@ -269,6 +280,9 @@ cannot read them.
 - **Find a place in a video.** The time of the video is a row of small pictures from it. Point at one to see it
   larger with its time, and press to go there. Until a computer has made these pictures, a plain line stands there
   and works the same way.
+- **Listen to a song.** Press an audio file and then the play key, in the browser or in the desktop app on Linux.
+  The controls are those of a video, without pictures and without a quality: the original always plays. It stops
+  when you select another file. In a browser, a few forms such as AIFF play only where the browser knows them.
 - **Watch without a copy.** The desktop app on Linux plays nearly every video itself, straight from the original.
   A browser plays what it can decode. The page repacks or converts the rest while it plays, such as the recording
   of a camera (`.mts`), an old `.avi`, `.wmv` or `.flv`, and Dolby or DTS sound. That is work for the computer in

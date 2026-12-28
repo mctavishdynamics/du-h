@@ -84,7 +84,7 @@ pub fn kind_icon(e: &Value) -> &'static str {
     match name.rsplit_once('.').map_or("", |x| x.1) {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" | "svg" | "raw" | "dng" | "cr2" | "nef" | "arw" => "image",
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "m2ts" | "3gp" | "wmv" | "flv" | "vob" | "mpg" | "mpeg" => "video",
-        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "aiff" => "audio",
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "m4a" | "m4b" | "aac" | "aif" | "aiff" | "aifc" | "wma" | "mka" => "audio",
         "xlsx" | "xls" | "ods" | "csv" | "tsv" | "numbers" => "sheet",
         "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" | "tgz" => "archive",
         "txt" | "md" | "log" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" => "text",

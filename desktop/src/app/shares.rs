@@ -79,7 +79,7 @@ impl Drive {
                 let f = f.clone();
                 s["vault"] = f["vault"].clone();
                 s["locked"] = json!(false);
-                for k in ["online", "head", "securityWarning", "mount", "syncs"] {
+                for k in ["online", "head", "securityWarning", "mount", "syncs", "verification"] {
                     s[k] = f[k].clone();
                 }
                 // These are about the own vault.

@@ -2,7 +2,7 @@
 
 ## Description
 
-How encrypted video plays and seeks on authorized clients, from a playback proxy or from the original, with every byte verified before a decoder sees it.
+How encrypted video and sound play and seek on authorized clients, from a playback proxy or from the original, with every byte verified before a decoder sees it.
 
 ## Derivatives
 
@@ -40,6 +40,14 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - reason: there is no copy yet and no server converts, or the original
 - is as small already. A change of the quality goes on at the same place.
 - A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
+
+## Sound
+
+- An audio file plays in the same place and with the same deck as a video, on the web and in the desktop window: the time as a plain line, play and pause, mute and the volume, the place and the length, and what plays. In the place of the pictures is the sign of a sound. It has no quality to choose and no key for the whole screen, because the original always plays, and no server converts it.
+- A file is known as sound by its name: MP3, M4A, AAC, FLAC, WAV, AIFF, Ogg, Opus, WMA and Matroska audio. A picture inside it, such as a cover, is no video.
+- Every byte is verified before a decoder sees it, by the same way as for the original of a video.
+- A browser plays what it knows. What it refuses, the page repacks or converts as it does for the sound of a video. Where that is not possible either, the page says so and offers the download.
+- In the desktop window the sound leads by itself, since there are no pictures to wait for. No more than about a minute of it is decoded ahead, however long the file is.
 
 ## Desktop Player
 

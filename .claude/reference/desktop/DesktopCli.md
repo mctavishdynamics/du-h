@@ -24,6 +24,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It sets the limits for sending and receiving, the number of segments that move at once, and the priority of a job, and it pauses or resumes one job or all of them.
 - It gives a blocked job another folder or name, or makes an upload a new version of the file that has its name, and starts a job again that failed or whose source changed.
 - It downloads a file or a folder with all that it holds.
+- It reads one file back, and with `verify --all-unverified` it starts a [VerificationRun](../evidence/VerificationRun.md#verification-run) over the whole vault. The run goes on after a file that does not verify and names each such file with its reason. It shows the file that it reads and how many files are done of all, and `verify --stop` ends the run.
 - Output can be human-readable or JSON lines. For people, lists are tables with sizes and times, and no name can move the cursor or turn text around: such characters are shown as their codes.
 - For people, every other answer is a sentence that says what was done and, where something is left to do, the command for it. An error has no codes and no addresses of the service. The JSON form keeps them.
 - A path that this device does not know is looked up at the service before it is refused, because another device may have made it. An upload to a folder that is not in the vault is refused before anything is queued.
@@ -56,6 +57,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - Any other failure exits with status 1 and writes its reason to standard error, or, with JSON output, to standard output as a line that holds `ok` false and the reason.
 - `wait` ends with an error when the time it allows runs out.
 - `use-vault` takes the start of an identifier and refuses one that matches no vault set aside or more than one.
+- `verify` checks one file. `verify --all-unverified` starts a [VerificationRun](../evidence/VerificationRun.md#verification-run) over the whole vault and waits for it, and `verify --stop` ends a run that is going on. It names the file it reads and how many files are done of all. When one of the files did not verify, the command exits with status 3 after it checked the others.
 - `limit` takes a rate such as `500K` or `2M` per second, or `none` to remove a limit. `priority` takes `high`, `normal` or `low`.
 - `pair` asks for full access unless it names other capabilities, and `approve` gives what the device asked for unless it names others. It says what that is and asks first. Without a terminal, more than read and contribute is given only when it is named.
 - `full-access` asks for full access for a device that joined with less.

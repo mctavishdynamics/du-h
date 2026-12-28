@@ -12,8 +12,8 @@ import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { plain, plural, size, when, written } from "./format";
 
-const PLAYS = /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv|flv|mpg|mpeg|vob|mp3|m4a|flac|ogg|opus|wav)$/i;
-const plays = (e: Entry) => PLAYS.test(e.name);
+const PLAYS = /\.(mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv|flv|mpg|mpeg|vob)$/i;
+const plays = (e: Entry) => PLAYS.test(e.name) || kindOf(e) === "audio";
 
 /** The file itself: its picture, pages, words or player. */
 export function Look(p: {

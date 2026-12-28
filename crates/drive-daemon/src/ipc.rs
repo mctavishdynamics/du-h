@@ -320,6 +320,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "download" => daemon.download(req, Path::new(text(req, "dest")?)),
             "open" => daemon.open_file(req),
             "verify" => daemon.verify(req),
+            "verify-all" => daemon.verify_all(),
+            "verify-all-status" => Ok(daemon.verify_found()),
+            "verify-all-stop" => Ok(daemon.verify_stop()),
             "restart" => daemon.restart(req["job"].as_i64().ok_or("the request needs job")?),
             "pair" => daemon.pair(
                 text(req, "service")?,
@@ -615,6 +618,7 @@ fn patience(req: &Value) -> Option<Duration> {
         | "import-status"
         | "restore-status"
         | "drill-status"
+        | "verify-all-status"
         | "account-export-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,

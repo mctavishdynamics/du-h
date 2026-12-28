@@ -52,4 +52,5 @@ pub(crate) mod screen;
 pub mod scrub;
 mod shared;
 pub mod text;
+pub mod verifying;
 mod worker;

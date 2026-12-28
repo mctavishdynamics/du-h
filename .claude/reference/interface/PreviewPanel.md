@@ -15,6 +15,7 @@ An item is selected, or a folder is open.
 ## Shows
 
 - The large preview, or for a video the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with its deck, also before it plays: the time as a row of pictures, the controls, the choice of quality and one line that says what plays. There is no button that ends the player: pause and another file do that.
+- For an audio file the same player without pictures and without the choice of quality.
 - In the choice of quality every quality is always there. Where a server has the converter of [ServerConversion](../media/ServerConversion.md#server-conversion), it also reaches the qualities without a stored copy, after a question that says what the server can read and for how long.
 - The full evidence strip under the name.
 - Each evidence flag with its time, replica and covered revision.
@@ -33,7 +34,7 @@ An item is selected, or a folder is open.
 ## Actions
 
 - Download as the first one, then the version history of a file, rename, move, move to another vault where there is one, and trash, below the properties. Verify now stands beside the evidence.
-- The open folder has its actions there too, however it was opened, but the vault itself has none.
+- The open folder has its actions there too, however it was opened. When the vault is open, its one action is Verify all unverified.
 
 ## States
 

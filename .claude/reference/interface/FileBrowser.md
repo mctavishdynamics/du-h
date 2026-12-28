@@ -21,6 +21,7 @@ An unlocked vault is open.
 - The tabs are Files, Recent, Shared and Trash. Resting on a tab that is not open shows a small look into it above the tab, with its first four items, which can be opened from there.
 - What needs the owner and has no other place stands before the transfers, with a lamp and as a button that leads to it, such as a recovery kit that was not tested, a second device that is missing or space that runs out. The most urgent one shows, and the others are in its menu.
 - Transfers say what moves and how far it is, or how many need the owner. The used space leads to the storage and its copies.
+- While a [VerificationRun](../evidence/VerificationRun.md#verification-run) goes on, a line under the bar at the top names the file it reads and how many files it has checked of all, and has Stop. It stays while the person opens other folders, and when the window opens on a run that is already going.
 
 ### Path
 
@@ -55,7 +56,7 @@ Widths and heights follow the text size. When a name would have less than 12 tim
 ### Narrow
 
 - Below 760 pixels there is one column. It lists the open folder, as rows or tiles, and a selected file covers it with its preview, actions and details, and a way back.
-- The heading of the folder has Select, a menu with the actions of the folder and the choice of rows or tiles.
+- The heading of the folder has Select, a menu with the actions of the folder and the choice of rows or tiles. While the vault is open, that menu holds Verify all unverified.
 - The tabs stand at the foot with an icon each, and a fifth one, More, holds transfers, settings, what needs the owner and lock.
 - Transfers that move have a line above the tabs. It covers nothing.
 
@@ -83,6 +84,8 @@ Widths and heights follow the text size. When a name would have less than 12 tim
 - On the desktop the row and the tile of a file say the state of its latest transfer, with the reason when it is stalled. One that ended well or was canceled says nothing, and a later transfer of the same file replaces an earlier failure.
 - Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, with words for a screen reader, and the preview says what to do.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
+- The vault has one action, Verify all unverified, in its details and, on a narrow window, in the menu of its heading. It starts a [VerificationRun](../evidence/VerificationRun.md#verification-run) over the whole vault, whatever folder is open, and reads no version that has a kept check outcome again. It is not offered while the vault is offline or a run goes on.
+- At the end of a run a message says how many files it checked. When one or more files did not verify, the message names each of them with its reason and stays until it is closed, and each of those files shows its verified mark failed. A stopped run says how many files it checked and how many are left.
 
 ## States
 

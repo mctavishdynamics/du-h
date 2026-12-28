@@ -45,7 +45,7 @@ function Cell(p: { sheet: Sheet; at: number; high: number }) {
 
 /** The time of the video as a row of its own pictures, or as a plain line
  *  while there are none. The place under the pointer shows larger. */
-function Film(p: { sheet?: Sheet; at: number; long: number; onSeek: (seconds: number) => void }) {
+function Film(p: { song: boolean; sheet?: Sheet; at: number; long: number; onSeek: (seconds: number) => void }) {
   let box: HTMLDivElement | undefined;
   const [room, setRoom] = createSignal({ width: 0, height: 0 });
   /** The place under the pointer, and the one that is being dragged to. */
@@ -87,7 +87,7 @@ function Film(p: { sheet?: Sheet; at: number; long: number; onSeek: (seconds: nu
       </Show>
       <input
         type="range"
-        aria-label="Place in the video"
+        aria-label={p.song ? "Place in the sound" : "Place in the video"}
         aria-valuetext={`${clock(at())} of ${clock(p.long)}`}
         min={0}
         max={p.long || 1}
@@ -208,7 +208,7 @@ export function Player(p: {
     try {
       const { play } = await import("../core/repack");
       let url = was;
-      const r = await play(file, video, { silent, error: () => ((silent = false), src() === url && failed()), words: (w) => src() === url && setRepacked(w) });
+      const r = await play(file, video, { silent, song: !moves, error: () => ((silent = false), src() === url && failed()), words: (w) => src() === url && setRepacked(w) });
       url = r.url;
       if (src() !== was) return r.stop();
       const before = release;
@@ -416,7 +416,7 @@ export function Player(p: {
         }} />}
       </Show>
       <div class="deck" role="group" aria-label="Player">
-        <Film sheet={sheet()} at={now()} long={long()} onSeek={seek} />
+        <Film song={!moves} sheet={sheet()} at={now()} long={long()} onSeek={seek} />
         <div class="keys">
           {key(goes() ? "pause" : "play", goes() ? "Pause" : "Play", toggle, { off: !!error() || (offline() && !started()), class: "start" })}
           {key(quiet() ? "mute" : "loud", quiet() ? "Sound on" : "Mute", () => (volume() ? setMuted(!muted()) : (setVolume(1), setMuted(false))))}

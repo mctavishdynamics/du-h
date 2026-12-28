@@ -16,6 +16,7 @@ import { Cells, Column, Halves, inOrder, NameField, Spread, TileFace, tiling, un
 import { rowHeight } from "./parts";
 import { Back, elsewhere, ToVault } from "./Shares";
 import { SHARED } from "../core/place";
+import { verifyAll, verifying } from "./verifying";
 import {
   again, arriving, attempt, backToResults, cameFrom, change, core, downloadItems, edit, edited, endedSearch, epoch, facts, fetches, folder, folderError, folderId, go, indexing, jobs, key, known, loadFolder,
   loadingFolder, look, offline, openFolder, places, say, setSought, sought, title, vault, visits, wantFacts,
@@ -568,7 +569,10 @@ export function Files(p: { recent?: boolean }) {
     return true;
   };
 
+  /** What can be done with the whole vault. */
+  const ofVault = (): Choice[] => (offline() || verifying() ? [] : [{ id: "verify-all", label: "Verify all unverified", icon: "check" }]);
   const act = (id: string, list = chosen()) => {
+    if (id === "verify-all") return void verifyAll();
     const e = list[0];
     if (!e) return;
     if (id === "open") open(e);
@@ -892,7 +896,7 @@ export function Files(p: { recent?: boolean }) {
         )}
       </Show>
       <Details entry={about()} many={chosen().length > 1 ? chosen() : []} name={place1()} place={p.recent} holds={ready() ? listed().length : undefined}
-        search={results() && !chosen().length ? <Found /> : undefined} actions={choices(acted(), false)} onAct={(a) => act(a, acted())} />
+        search={results() && !chosen().length ? <Found /> : undefined} actions={acted().length || far() ? choices(acted(), false) : ofVault()} onAct={(a) => act(a, acted())} />
     </>
   );
   /** The heading of the open folder on a narrow window. */
@@ -912,8 +916,8 @@ export function Files(p: { recent?: boolean }) {
           <span>{ready() ? plural(entries().length, "item") : ""}</span>
         </div>
         <Show when={entries().length}><button class="btn" onClick={() => setPicking(true)}>Select</button></Show>
-        <Show when={!found() && openDir()}>
-          <Menu label="Actions for this folder" items={choices([openDir()!])} onSelect={(a) => act(a, [openDir()!])} trigger={(t) => (
+        <Show when={!far() && (openDir() || ofVault().length)}>
+          <Menu label="Actions for this folder" items={openDir() ? choices([openDir()!]) : ofVault()} onSelect={(a) => act(a, openDir() ? [openDir()!] : [])} trigger={(t) => (
             <button {...t} class="btn icon" aria-label="Actions for this folder"><Icon name="more" /></button>
           )} />
         </Show>

@@ -2122,6 +2122,35 @@ fn provider_note(t: &Value) -> String {
     out + "\n"
 }
 
+/// A file that did not verify, in a check of all.
+pub fn unverified(f: &Value) -> String {
+    format!("{} is NOT whole: {}", cell(&f["path"]), cell(&f["problem"]))
+}
+
+/// How the check of every unverified file ended.
+pub fn verified(v: &Value) -> String {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let files = |n: u64| format!("{n} {}", if n == 1 { "file" } else { "files" });
+    if n("all") == 0 {
+        return "Every file is verified already.".into();
+    }
+    let mut said = match n("failed") {
+        0 => format!("{} checked, all whole.", files(n("checked"))),
+        bad => format!("{} checked, {bad} NOT whole.", files(n("checked"))),
+    };
+    if n("checked") == 0 {
+        said = "No file was checked.".into();
+    }
+    match (n("left"), v["stopped"] == true) {
+        (0, _) => {}
+        (left, true) => said += &format!(" The check was stopped with {} left.", files(left)),
+        (left, false) => {
+            said += &format!(" {} could not be read and stay unverified.", files(left))
+        }
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

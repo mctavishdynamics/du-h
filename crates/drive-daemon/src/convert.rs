@@ -465,6 +465,10 @@ impl Converter {
             failed(e)
         })?;
         let f = reel.facts();
+        if !f.pictures {
+            stop.store(true, Ordering::Relaxed);
+            return Err(failed("the file has no pictures that move".into()));
+        }
         let form = form(f.width, f.height, grant.lines);
         let sound = if f.sound { ", mp4a.40.2" } else { "" };
         let facts = Facts {

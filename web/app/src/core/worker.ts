@@ -544,11 +544,11 @@ async function converted(run: number, piece: number, at: number) {
 }
 
 /** Reads the whole version back from the storage and compares its whole-file digest. */
-async function verify(item: string, version: string) {
+async function verify(item: string, version: string, signal?: AbortSignal) {
   const plan = core.call({ op: "readPlan", id: item, version });
   const digest = core.call({ op: "verifyStart" }).verify;
   for (let i = 0; i < plan.segments.length; i++) {
-    const bytes = await readSegment(item, version, i, undefined, undefined, true);
+    const bytes = await readSegment(item, version, i, signal, undefined, true);
     core.callWith({ op: "verifyUpdate", verify: digest }, bytes);
   }
   const end = core.call({ op: "verifyFinish", verify: digest, id: item, version });
@@ -677,7 +677,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":
-      return answer(m.id, async () => ({ ok: await verify(m.item, m.version) }));
+      return answer(m.id, async () => ({ ok: await verify(m.item, m.version, abortable(m.id)) }));
     case "abort":
       aborts.get(m.id)?.abort();
       return;

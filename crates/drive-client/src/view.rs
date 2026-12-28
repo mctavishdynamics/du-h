@@ -374,6 +374,10 @@ impl Views {
                 }
                 json!({ "entries": out })
             }
+            // Every file with its current version, for a check of all.
+            "files" => json!({ "files": current_files(s).iter().map(|(id, path, v)| json!({
+                "id": id.hex(), "path": path, "version": v.version_id.hex(),
+            })).collect::<Vec<_>>() }),
             // The files whose current version is the newest, from any device.
             "recent" => {
                 let times = times(s);
@@ -1154,6 +1158,21 @@ pub fn entry(n: &Node, similar: bool) -> Value {
         "conflict": crate::conflict::is_conflict(&n.name_text()),
         "media": v.and_then(|_| recipe_for(&n.name, "")).map(|r| r.id),
     })
+}
+
+/// Every file that is not in the trash, with its path and its current
+/// version, in the order of the paths.
+pub fn current_files(s: &Session) -> Vec<(Id, String, VersionEntry)> {
+    let mut list: Vec<_> = (s.catalog.nodes.values())
+        .filter(|n| n.kind == NodeKind::File && !n.purged && !n.is_system())
+        .filter(|n| !s.catalog.in_trash(n.id))
+        .filter_map(|n| {
+            let v = n.current_version()?.clone();
+            Some((n.id, s.catalog.display_path(n.id), v))
+        })
+        .collect();
+    list.sort_by(|a, b| a.1.cmp(&b.1));
+    list
 }
 
 /// Commits one change, repeating it on the new head when another device

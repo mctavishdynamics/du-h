@@ -20,6 +20,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - Start an upload again whose source changed, as a new job.
 - Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already. For a taken name the client may ask for a new version, or to keep both, and the daemon then finds the free name.
 - Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it. The outcome of the last check of each version is kept with its time.
+- Check the current version of every file of the vault that has no kept check outcome, in one [VerificationRun](../evidence/VerificationRun.md#verification-run). A client asks which file it reads and how many files it has checked of all, stops it, and reads what it found. Each outcome is kept as for one check.
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Start, check, pause, resume and cancel a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import), also while this computer has no vault, and its state.
 - Look, start, pause, resume and cancel a [RecoveredRestore](../recovery/RecoveredRestore.md#recovered-restore), also while this computer has no vault or is locked, and its state.
@@ -34,8 +35,8 @@ The local interface through which the desktop GUI and the CLI control the per-us
 
 - A client that sends `subscribe` gets one line for each event, on that connection and until one side ends it. The daemon checks the user, the protocol version and the token as for every request, and sends nothing before that.
 - The first events hold the whole state and the list of jobs. Later ones hold the state when it changed, and of the jobs those that changed and the numbers of those that left the list. A client that connects again has therefore missed nothing.
-- The state names the [VaultMount](../desktop/VaultMount.md#vault-mount) and each [FolderSync](../desktop/FolderSync.md#folder-sync) with its question about deletions. A change of either is told at once.
-- An event holds what the same client could ask for at that moment and nothing else. After a lock the names are gone from the jobs.
+- The state names the [VaultMount](../desktop/VaultMount.md#vault-mount), each [FolderSync](../desktop/FolderSync.md#folder-sync) with its question about deletions, and the [VerificationRun](../evidence/VerificationRun.md#verification-run) of the vault with the file it reads, how many files it has checked of all, and the files that did not verify in its last run. A change of any is told at once.
+- An event holds what the same client could ask for at that moment and nothing else. After a lock the names are gone from the jobs and from the run.
 - Changes that come close together are one event. What has no moment of its own, such as a speed, is looked at once a second. A line comes at least every 15 seconds, so that a client can tell a daemon that hangs.
 - At most 16 clients listen at once. One that takes nothing for 10 seconds is let go. Neither holds up the work of the daemon or the answers to others.
 - An event only makes a client faster. A client that never listens works, and a window that listens keeps its intervals.

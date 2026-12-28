@@ -465,6 +465,7 @@ impl Drive {
         let starts = video && !plays;
         let shows_picture = picture.is_some();
         let body: El = match (screen, picture) {
+            _ if video && play::is_sound(e) => self.song(t, e, cx),
             (Some(m), _) => m,
             (_, Some(p)) => {
                 let own = p.clone().get_render_image(window, cx).map(|r| r.size(0).map(|n| i32::from(n) as f32 / self.scale / window.scale_factor()));
@@ -530,7 +531,7 @@ impl Drive {
             out.push(div().flex_none().flex().child(half("step-back", "left", "The file before", false, at > 0, cx)).child(half("step-on", "right", "The next file", true, at + 1 < all.len(), cx)).into_any_element());
         }
         // The deck of a video has its own key for the whole screen.
-        if video && !self.full {
+        if video && !self.full && !play::is_sound(e) {
             return out;
         }
         out.push(if self.full {
@@ -780,6 +781,9 @@ impl Drive {
             return out;
         }
         if aim.is_empty() {
+            if self.can_verify_all() {
+                out.push((true, button(t, "side-verify-all", "Verify all unverified", Kind::Plain, true, cx.listener(|this, _, _, cx| this.verify_all(cx))).w_full().into_any_element()));
+            }
             return out;
         }
         let one = aim.len() == 1;
@@ -842,7 +846,7 @@ impl Drive {
         let selecting = self.selecting;
         let found = self.list.found.is_some() && self.view == View::Files;
         let title = if selecting { format!("{n} selected") } else if found { files::matches(self.list.rows.len(), self.list.found.as_ref().and_then(|f| f["total"].as_u64())) + " on this device" } else if self.view == View::Files { self.folder_name() } else { self.view.title().into() };
-        let acts = n > 0 || self.open_one().is_some() || self.view == View::Trash || self.view == View::Shared;
+        let acts = n > 0 || self.can_verify_all() || self.open_one().is_some() || self.view == View::Trash || self.view == View::Shared;
         let grid = self.grid;
         let body = if grid && self.naming.is_none() { self.tiles_view(t, self.width, high - parts::BAR, window, cx) } else {
             let list = self.last_column(t, high - parts::BAR, window, cx);

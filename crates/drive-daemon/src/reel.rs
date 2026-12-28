@@ -34,6 +34,8 @@ pub struct Facts {
     pub height: u32,
     pub rate: f64,
     pub sound: bool,
+    /// False for a file that is only sound.
+    pub pictures: bool,
     hdr: bool,
 }
 
@@ -83,9 +85,21 @@ pub struct Sound {
     /// The place of the first sample that waits, in samples of one channel
     /// from the beginning of this sound.
     at: Mutex<u64>,
+    /// Nothing more comes.
+    over: AtomicBool,
 }
 
 impl Sound {
+    /// What waits, in seconds, whether more may come, and whether any of it
+    /// was taken.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn state(&self) -> (f64, bool, bool) {
+        let over = self.over.load(Ordering::SeqCst);
+        let waiting = self.waiting.lock().expect("sound").len() / 2;
+        let taken = *self.at.lock().expect("sound") > 0;
+        (waiting as f64 / f64::from(RATE), !over, taken)
+    }
+
     /// Fills `out` with what sounds at `now`, seconds from the beginning of
     /// this sound, or with silence while the video stands. What came too late
     /// is left out, and what is early waits.
@@ -139,17 +153,27 @@ struct Gate {
     held: std::sync::atomic::AtomicUsize,
     /// No more pictures come.
     over: AtomicBool,
+    /// There are no pictures, so nothing waits for one.
+    alone: bool,
 }
 
 impl Gate {
     fn starved(&self) -> bool {
-        self.held.load(Ordering::Relaxed) == 0 && !self.over.load(Ordering::Relaxed)
+        !self.alone && self.held.load(Ordering::Relaxed) == 0 && !self.over.load(Ordering::Relaxed)
     }
 }
 
 /// How the pictures of a file show in a room of so many pixels.
 fn facts(described: &Value, room: (u32, u32)) -> Result<Facts, String> {
-    let v = crate::proxy::video(described).ok_or("the file has no pictures that move")?;
+    let streams = described["streams"].as_array();
+    let sound = (streams.into_iter().flatten()).any(|s| s["codec_type"] == "audio");
+    let seconds = crate::proxy::duration_ms(described) as f64 / 1000.;
+    let Some(v) = crate::proxy::video(described) else {
+        return match sound {
+            true => Ok(Facts::of_sound(seconds)),
+            false => Err("the file has no pictures that move and no sound".into()),
+        };
+    };
     let edge = |k: &str| v[k].as_u64().unwrap_or(0);
     crate::media::within(edge("width"), edge("height"))?;
     let part = |s: &Value, by: char| -> Option<f64> {
@@ -172,19 +196,16 @@ fn facts(described: &Value, room: (u32, u32)) -> Result<Facts, String> {
     }
     let fit = (f64::from(room.0) / w).min(f64::from(room.1) / h).min(1.);
     let even = |n: f64| ((n * fit / 2.).round() as u32 * 2).max(2);
-    let streams = described["streams"].as_array();
     Ok(Facts {
-        seconds: crate::proxy::duration_ms(described) as f64 / 1000.,
+        seconds,
         width: even(w),
         height: even(h),
         rate: part(&v["avg_frame_rate"], '/')
             .or(part(&v["r_frame_rate"], '/'))
             .unwrap_or(25.)
             .clamp(1., 60.),
-        sound: streams
-            .into_iter()
-            .flatten()
-            .any(|s| s["codec_type"] == "audio"),
+        sound,
+        pictures: true,
         hdr: matches!(
             v["color_transfer"].as_str(),
             Some("smpte2084" | "arib-std-b67")
@@ -193,6 +214,18 @@ fn facts(described: &Value, room: (u32, u32)) -> Result<Facts, String> {
 }
 
 impl Facts {
+    fn of_sound(seconds: f64) -> Self {
+        Self {
+            seconds,
+            width: 2,
+            height: 2,
+            rate: 25.,
+            sound: true,
+            pictures: false,
+            hdr: false,
+        }
+    }
+
     /// Those of a video that the server converts, as the daemon tells them.
     pub fn told(v: &Value) -> Result<Self, String> {
         let edge = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -206,6 +239,7 @@ impl Facts {
             height,
             rate: v["rate"].as_f64().unwrap_or(25.).clamp(1., 60.),
             sound: v["sound"] == true,
+            pictures: true,
             hdr: false,
         })
     }
@@ -232,8 +266,10 @@ fn args(f: &Facts, at: f64, there: bool, sound: &str) -> Vec<String> {
     } else {
         a.extend(["-ss", &seek, "-i", SOURCE]);
     }
-    a.extend(["-map", "0:V:0", "-vf", &filter]);
-    a.extend(["-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "pipe:1"]);
+    if f.pictures {
+        a.extend(["-map", "0:V:0", "-vf", &filter]);
+        a.extend(["-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "pipe:1"]);
+    }
     let rates = RATE.to_string();
     if f.sound {
         a.extend(["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0"]);
@@ -336,8 +372,10 @@ pub struct Look {
     pub picture: Option<Picture>,
     /// A later picture is there already.
     pub more: bool,
-    /// The last picture was given.
+    /// The last picture was given, or the last of the sound was taken.
     pub ended: bool,
+    /// It ended without anything to see or hear.
+    pub nothing: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -419,7 +457,13 @@ mod tests {
         let f = of(json!({"width": 720, "height": 576, "sample_aspect_ratio": "16:11"}));
         assert_eq!((f.width, f.height), (1048, 576));
         assert_eq!(of(json!({"avg_frame_rate": "0/0"})).rate, 25.);
-        assert!(facts(&json!({"streams": [{"codec_type": "audio"}]}), (1280, 720)).is_err());
+        assert!(facts(&json!({"streams": []}), (1280, 720)).is_err());
+        // A song with a cover is no video.
+        let cover = json!({"codec_type": "video", "width": 600, "height": 600, "disposition": {"attached_pic": 1}});
+        let song =
+            json!({"streams": [cover, {"codec_type": "audio"}], "format": {"duration": "61.5"}});
+        let f = facts(&song, (1280, 720)).unwrap();
+        assert_eq!((f.pictures, f.sound, f.seconds), (false, true, 61.5));
         let huge =
             json!({"streams": [{"codec_type": "video", "width": 1_000_000, "height": 1_000_000}]});
         assert!(facts(&huge, (1280, 720)).is_err());

@@ -725,10 +725,18 @@ enum Command {
     Restart { job: i64 },
     /// Read a file from the vault and check every byte of it.
     Verify {
-        path: String,
+        #[arg(required_unless_present_any = ["all_unverified", "stop"])]
+        path: Option<String>,
         /// The version committed at this revision, instead of the current one.
-        #[arg(long)]
+        #[arg(long, requires = "path")]
         version: Option<u64>,
+        /// Check every file of the vault that this computer has not checked
+        /// yet, and wait for the end. It goes on when this command ends.
+        #[arg(long, conflicts_with_all = ["path", "version", "stop"])]
+        all_unverified: bool,
+        /// End the check of all unverified files.
+        #[arg(long, conflicts_with_all = ["path", "version"])]
+        stop: bool,
     },
     /// Change the passphrase that unlocks this computer.
     ChangePassphrase {
@@ -988,6 +996,55 @@ fn fetch_wait(paths: &Paths, id: &str, json_out: bool) -> Result<ExitCode, Strin
             if quiet > 5 {
                 return Err(format!("there is no download {}", text::clean(&id)));
             }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Starts the check of every unverified file, or joins the one that goes on,
+/// and waits for its end.
+fn verify_all(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
+    let status = || ipc::call(paths, json!({"op": "verify-all-status"}));
+    let mut now = status()?;
+    if now["running"] != true {
+        now = ipc::call(paths, json!({"op": "verify-all"}))?;
+    }
+    let run = now["run"].clone();
+    let show = !json_out && std::io::stderr().is_terminal();
+    let mut told = 0;
+    loop {
+        now = status()?;
+        if now["run"] != run {
+            return Err("the check ended: the vault was locked, or another check began".into());
+        }
+        let failures = now["failures"].as_array().map_or(&[][..], Vec::as_slice);
+        let over = now["running"] != true;
+        if show {
+            eprint!("\r\x1b[K");
+        }
+        if !json_out {
+            for f in failures.iter().skip(told) {
+                println!("{}", text::unverified(f));
+            }
+            told = failures.len();
+        }
+        if over {
+            println!(
+                "{}",
+                if json_out {
+                    now.to_string()
+                } else {
+                    text::verified(&now)
+                }
+            );
+            return Ok(ExitCode::from(if failures.is_empty() { 0 } else { 3 }));
+        }
+        if show {
+            let what = match now["waiting"] == true {
+                true => "waits for the connection".into(),
+                false => text::clean(now["path"].as_str().unwrap_or("")),
+            };
+            eprint!("{} of {} checked: {what}", now["checked"], now["all"]);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -2209,7 +2266,22 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Jobs { clear: true } => tell(json!({"op": "forget-jobs"})),
         Command::Jobs { clear: false } => tell(json!({"op": "jobs"})),
         Command::Restart { job } => tell(json!({"op": "restart", "job": job})),
-        Command::Verify { path, version } => {
+        Command::Verify { stop: true, .. } => {
+            let r = ipc::call(&paths, json!({"op": "verify-all-stop"}))?;
+            if cli.json {
+                println!("{r}");
+            } else if r["stopped"] == true {
+                println!("{}", text::verified(&r["result"]));
+            } else {
+                println!("No check of all files goes on.");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Verify {
+            all_unverified: true,
+            ..
+        } => verify_all(&paths, cli.json),
+        Command::Verify { path, version, .. } => {
             let r = ipc::call(
                 &paths,
                 json!({"op": "verify", "path": path, "version": version}),

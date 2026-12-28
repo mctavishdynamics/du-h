@@ -30,6 +30,7 @@ use crate::keystore::{Opener, Under, Unlocked};
 use crate::paths::{write_private, Paths};
 use crate::place::put_in_place;
 use crate::schedule::{JobMeter, Limits, Line, MAX_JOBS, MAX_WORKERS, SLOWEST};
+use crate::verifying::Cut;
 
 /// How the daemon reaches the service. The account session token is read
 /// from its file on every use.
@@ -268,6 +269,8 @@ pub struct Daemon {
     pub(crate) screen: crate::screen::Screen,
     /// The recovery drill that runs.
     pub(crate) drill: Mutex<crate::drill::Running>,
+    /// The run that checks every unverified file, or the last one.
+    pub(crate) verifying: Mutex<Option<Arc<crate::verifying::Run>>>,
     /// The data export of the account.
     pub(crate) export: Mutex<crate::hosting::Export>,
     /// The vault is being set aside: no request changes anything now.
@@ -394,6 +397,7 @@ impl Daemon {
             imported: Mutex::default(),
             restore: Mutex::default(),
             drill: Mutex::default(),
+            verifying: Mutex::default(),
             export: Mutex::default(),
             screen: Default::default(),
         }))
@@ -1246,53 +1250,24 @@ impl Daemon {
     /// byte. The answer says what is wrong with it, if anything is, and is
     /// kept. A check that something else cut short is no finding.
     pub fn verify(&self, what: &Value) -> Result<Value, String> {
-        let (path, version, size, digest) = {
+        let (path, version, size) = {
             let s = self.asked(what)?;
             let node = item(&s, what)?;
             let v = version_of(node, &what["version"])?.clone();
             let secret = version_secret(&s, &v.manifest_digest, v.revision)?.0;
-            (
-                s.catalog.display_path(node.id),
-                v,
-                secret.size,
-                secret.file_digest,
-            )
+            (s.catalog.display_path(node.id), v, secret.size)
         };
-        let mut whole = SourceHasher::new(u64::MAX);
-        let mut at = 0;
-        let mut problem = None;
-        while at < size {
-            match self.read_verified(&version, at, (size - at).min(8 << 20)) {
-                Ok(b) if !b.is_empty() => {
-                    whole.update(&b);
-                    at += b.len() as u64;
-                }
-                Ok(_) => {
-                    problem = Some("the version ends early".to_string());
-                    break;
-                }
-                Err(e) => {
-                    self.last()?;
-                    if e.kind == ErrorKind::Access || unauthorized(&e) {
-                        return Err(format!("the check did not end: {}", e.message));
-                    }
-                    problem = Some(e.message);
-                    break;
-                }
-            }
-        }
-        if problem.is_none() && whole.finish().file_digest != digest {
-            problem = Some("the whole file does not match its digest".into());
-        }
         let done = self
-            .journal
-            .lock()
-            .expect("journal")
-            .checked(version.version_id, problem.clone())?;
+            .check_version(&version, || true)
+            .map_err(|cut| match cut {
+                Cut::Away(why) => format!("the check did not end: {why}"),
+                Cut::Failed(why) => why,
+                Cut::Stopped => "the check was stopped".into(),
+            })?;
         Ok(json!({ "path": path, "version": version.version_id.hex(),
-                   "revision": version.revision, "size": size, "verifiedBytes": at,
+                   "revision": version.revision, "size": size, "verifiedBytes": done.bytes,
                    "at": done.at,
-                   "verified": problem.is_none(), "problem": problem }))
+                   "verified": done.problem.is_none(), "problem": done.problem }))
     }
 
     /// Makes a readable copy of a file for the program that opens it, in a
@@ -2411,6 +2386,8 @@ impl Daemon {
             "syncs": self.sync_states(false).unwrap_or_default(),
             // The recovery drill that runs, and the last one.
             "drill": self.drill_status(),
+            // The run that checks every unverified file, and the last one.
+            "verification": self.verify_state(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.

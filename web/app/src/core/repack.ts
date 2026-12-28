@@ -26,7 +26,7 @@ export interface Tape {
   type: string;
   /** Whether a track stays as it is, is converted, or is missing: "lost" is
    *  a sound that nothing here can play. */
-  pictures: "same" | "made";
+  pictures: "same" | "made" | "none";
   sound: "same" | "made" | "none" | "lost";
   /** The time of each run starts at zero, and not at its place. */
   fresh?: boolean;
@@ -39,6 +39,8 @@ export interface Means {
   supports(type: string): boolean;
   /** Loads FFmpeg. */
   lib?: () => Promise<Lib>;
+  /** The file is only sound; a cover in it is no video. */
+  song?: boolean;
   /** Pictures are made more slowly than they are shown. */
   onSlow?: () => void;
 }
@@ -126,10 +128,10 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
   /** A track as it is, out of a container that the page reads itself. */
   const same = async (): Promise<{ video?: Track; audio?: Track; heard: boolean } | undefined> => {
     if (!(await input.canRead())) return;
-    const v = await input.getPrimaryVideoTrack();
+    const v = means.song ? null : await input.getPrimaryVideoTrack();
     const a = await input.getPrimaryAudioTrack();
-    if (!v) return;
-    first = await input.getFirstTimestamp(a ? [v, a] : [v]);
+    if (!v && !(means.song && a)) return;
+    first = await input.getFirstTimestamp([v, a].filter((t) => !!t));
     const track = async (t: NonNullable<typeof v | typeof a>): Promise<Track | undefined> => {
       const codec = await t.getCodec();
       const words = codec && (await t.getCodecParameterString());
@@ -146,7 +148,7 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
           if (!from) return;
           let meta: object | undefined = { decoderConfig };
           let src: EncodedVideoPacketSource | EncodedAudioPacketSource;
-          if (t === v) to.addVideoTrack((src = new EncodedVideoPacketSource(codec as "avc")), { rotation: await v.getRotation() });
+          if (v && t === v) to.addVideoTrack((src = new EncodedVideoPacketSource(codec as "avc")), { rotation: await v.getRotation() });
           else to.addAudioTrack((src = new EncodedAudioPacketSource(codec as "aac")));
           return lane(sink.packets(from), (p) => p.timestamp, async (p) => {
             await src.add(p.clone({ timestamp: shown(p.timestamp) }), meta);
@@ -155,7 +157,7 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
         },
       };
     };
-    return { video: await track(v), audio: a ? await track(a) : undefined, heard: !!a };
+    return { video: v ? await track(v) : undefined, audio: a ? await track(a) : undefined, heard: !!a };
   };
 
   /** The pictures by way of FFmpeg. */
@@ -266,11 +268,12 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
   };
   try {
     const own = await same().catch(() => undefined);
-    const video = own?.video ?? (await pictures());
+    const video = means.song ? undefined : own?.video ?? (await pictures());
     const other = own?.audio ?? (own && !own.heard ? "none" : await sounds().catch(() => "lost" as const));
     if (!own) first = reels[0].first;
     let audio = typeof other === "string" ? undefined : other;
-    if (audio && !means.supports(mime(video.words, audio.words))) audio = undefined;
+    if (video && audio && !means.supports(mime(video.words, audio.words))) audio = undefined;
+    if (!video && !audio) throw new Error("no sound of a known form");
     const seconds = own
       ? ((await input.getDurationFromMetadata()) ?? (await input.computeDuration())) - first
       : reels[0].seconds;
@@ -289,12 +292,12 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
       });
       const lanes: Lane[] = [];
       try {
-        const start = (await video.key?.(at + first)) ?? at + first;
-        const pictures = await video.lane(output, start);
-        if (!pictures) throw new Error("no key picture");
-        lanes.push(pictures);
+        const start = (await video?.key?.(at + first)) ?? at + first;
+        const pictures = await video?.lane(output, start);
+        if (video && !pictures) throw new Error("no key picture");
+        if (pictures) lanes.push(pictures);
         // The sound begins with the pictures, wherever they could begin.
-        const sound = await audio?.lane(output, pictures.t ?? start);
+        const sound = await audio?.lane(output, pictures?.t ?? start);
         if (sound) lanes.push(sound);
         await output.start();
         for (const l of lanes) if (l.t === undefined) l.close();
@@ -320,8 +323,8 @@ export async function open(source: Bytes, means: Means): Promise<Tape> {
     }
     return {
       seconds, run, close, strange: !own,
-      type: audio ? mime(video.words, audio.words) : mime(video.words),
-      pictures: video.made ? "made" : "same",
+      type: mime(...[video, audio].filter((t) => !!t).map((t) => t.words)),
+      pictures: !video ? "none" : video.made ? "made" : "same",
       sound: audio ? (audio.made ? "made" : "same") : other === "none" ? "none" : "lost",
     };
   } catch (e) {
@@ -348,11 +351,12 @@ const SLOW = "This computer converts it more slowly than it plays, so it stops n
  *  without its sound. Throws when nothing can be done for it. */
 export async function play(
   file: Bytes, video: HTMLVideoElement,
-  on: { error(): void; words(w: string): void; silent?: boolean },
+  on: { error(): void; words(w: string): void; silent?: boolean; song?: boolean },
 ) {
   const Source = source();
   let said = "";
   const tape = await open(file, {
+    song: on.song,
     supports: (t) => Source.isTypeSupported(t),
     lib: async () => (await import("./av")).load(),
     onSlow: () => on.words(said + SLOW),

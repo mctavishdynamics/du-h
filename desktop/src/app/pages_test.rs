@@ -2222,6 +2222,29 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_song_has_a_player_without_a_quality(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("view", "folder") => {
+            let mut all = vault(r)?;
+            all["entries"] = json!([{"id": "s.flac", "name": "s.flac", "kind": "file", "media": null, "version": "s", "revision": 1, "versions": 1}]);
+            Ok(all)
+        }
+        ("play", _) => Ok(json!({"playing": "original", "copy": "none", "size": 1, "url": "http://127.0.0.1:1/t"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 1);
+    drive.update(cx, |d, _| d.program = "/nowhere/drive".into());
+    press("row-0", cx);
+    assert!(!spots("song", cx).is_empty() && !spots("video-place", cx).is_empty() && !spots("full-screen", cx).is_empty());
+    assert!(spots("quality-original", cx).is_empty() && spots("video-full", cx).is_empty() && spots("no-picture", cx).is_empty());
+    press("play", cx);
+    until("the address", &drive, cx, |d| says(d, "Original, 1 B."));
+    assert!(asks(&fake, "convertible").is_empty());
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t"));
+}
+
+#[gpui::test]
 fn the_server_converts_only_after_the_question(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
         ("view", "folder") => {

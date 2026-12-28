@@ -573,6 +573,72 @@ fn versions_come_back_are_opened_and_are_checked() {
 }
 
 #[test]
+fn every_unverified_file_is_checked_in_one_run() {
+    let mut w = world!();
+    let desk = Desk::new(&w);
+    let big = vec![7u8; 400_000];
+    for (name, bytes) in [
+        ("a.txt", &b"first"[..]),
+        ("b.bin", &big),
+        ("c.txt", b"third"),
+    ] {
+        let f = desk.file(name, bytes);
+        desk.ok(&["upload", &f, "/", "--wait"]);
+    }
+    desk.ok(&["verify", "/a.txt"]);
+    // One object of the large file is damaged in the storage.
+    let objects = w.target.join(drive_archive::layout::OBJECTS_PREFIX);
+    let vault = fs::read_dir(&objects).unwrap().next().unwrap().unwrap();
+    let mut damaged = 0;
+    for e in fs::read_dir(vault.path()).unwrap() {
+        let p = e.unwrap().path();
+        let mut b = fs::read(&p).unwrap();
+        if b.len() > 300_000 {
+            b[150_000] ^= 1;
+            fs::write(&p, b).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1);
+
+    let (code, r) = desk.d.cli(&["verify", "--all-unverified"]);
+    assert_eq!(code, 3, "{r}");
+    // The file that was checked before is not read again.
+    assert_eq!((&r["all"], &r["checked"]), (&json!(2), &json!(2)), "{r}");
+    assert_eq!(r["failures"][0]["path"], "/b.bin", "{r}");
+    assert!(r["failures"][0]["problem"].is_string(), "{r}");
+    let state = desk.call(json!({"op": "status"})).unwrap()["verification"].take();
+    assert_eq!(
+        (&state["run"], &state["failures"]),
+        (&r["run"], &r["failures"])
+    );
+
+    // A failed outcome is an outcome, too.
+    let r = desk.ok(&["verify", "--all-unverified"]);
+    assert_eq!(r["all"], 0, "{r}");
+    let r = desk.ok(&["verify", "--stop"]);
+    assert_eq!(r["stopped"], false, "{r}");
+
+    // Without the service a run waits, keeps nothing, and can be stopped.
+    let f = desk.file("d.txt", b"fourth");
+    desk.ok(&["upload", &f, "/", "--wait"]);
+    w.service.stop();
+    desk.call(json!({"op": "verify-all"})).unwrap();
+    let ends = Instant::now() + Duration::from_secs(40);
+    let state = || desk.call(json!({"op": "verify-all-status"})).unwrap();
+    while state()["waiting"] != true {
+        assert!(Instant::now() < ends, "{}", state());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let r = desk.ok(&["verify", "--stop"]);
+    let (left, checked) = (&r["result"]["left"], &r["result"]["checked"]);
+    assert_eq!((left, checked), (&json!(1), &json!(0)), "{r}");
+    desk.ok(&["lock"]);
+    let r = desk.call(json!({"op": "verify-all-status"})).unwrap();
+    assert!(r["run"].is_null() && r["failures"].is_null(), "{r}");
+}
+
+#[test]
 fn a_read_path_that_hangs_holds_up_nothing() {
     let w = world!();
     let desk = Desk::new(&w);

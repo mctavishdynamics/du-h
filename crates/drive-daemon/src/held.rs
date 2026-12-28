@@ -461,6 +461,7 @@ impl Daemon {
         self.evict_import();
         self.evict_restore();
         self.drill_stop();
+        self.evict_verifying();
         self.freed.store(true, Ordering::SeqCst);
         self.bell().ring();
     }

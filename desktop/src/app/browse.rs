@@ -15,6 +15,7 @@ pub(super) enum Act {
     PutBack,
     Purge,
     EmptyTrash,
+    VerifyAll,
     Verify,
     CopyName,
     CopyPath,
@@ -163,6 +164,9 @@ impl Drive {
         if picked.is_empty() && !self.list.picked_jobs().is_empty() {
             items.push((Act::Transfer, SharedString::from("Show the transfer")));
         }
+        if picked.is_empty() && self.can_verify_all() {
+            items.push((Act::VerifyAll, "Verify all unverified".into()));
+        }
         if let [e] = &picked[..] {
             let folder = is_folder(e);
             let open = self.list.folder == text(e, "id") && self.list.found.is_none();
@@ -180,7 +184,7 @@ impl Drive {
             items.push((Act::Download, SharedString::from("Download")));
         }
         if matches!(&picked[..], [e] if !is_folder(e)) {
-            if self.online && picked[0]["media"] == "video-poster" {
+            if self.online && self.has_deck(&picked[0]) {
                 items.push((Act::PlayOutside, SharedString::from("Play in another program")));
             }
             items.push((Act::Versions, SharedString::from("Version history")));
@@ -253,7 +257,7 @@ impl Drive {
             Act::Lock => "lock",
             Act::PutBack => "left",
             Act::Purge | Act::EmptyTrash | Act::Trash => "trash",
-            Act::Verify => "check",
+            Act::Verify | Act::VerifyAll => "check",
             Act::CopyName | Act::CopyPath => "copy",
             Act::Reveal => "folder-line",
             Act::Download => "download",
@@ -317,6 +321,7 @@ impl Drive {
             Act::JoinShare => self.ask_join_share(cx),
             Act::ToVault => self.ask_share_move(cx),
             Act::Share => if let Some(e) = one { self.ask_new_share(Some((text(&e, "id").into(), text(&e, "name").into())), cx) },
+            Act::VerifyAll => self.verify_all(cx),
             Act::CopyPath => self.copy_paths(cx),
             Act::Place => if let Some(e) = one { self.show_routing(&e, cx) },
             Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },

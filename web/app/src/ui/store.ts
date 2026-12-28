@@ -369,10 +369,12 @@ export function touch() {
 /** What the frames of the shared folders have under way. */
 let framed = { working: () => false, unfinished: () => 0, names: (): string[] => [] };
 export const setFramed = (f: typeof framed) => void (framed = f);
+/** Work of other parts of the page, as whether it goes on. */
+export const checking: (() => boolean)[] = [];
 /** Whether something goes on that a lock would end. */
 const works = () =>
   Object.values(jobs).some((j) => ["queued", "preparing", "transferring", "waitingForNetwork", "publishing"].includes(j.state)) ||
-  gathering().length > 0 || edits().length > 0 || [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended);
+  gathering().length > 0 || edits().length > 0 || checking.some((f) => f()) || [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended);
 const working = () => works() || framed.working();
 async function lockWhenIdle() {
   // The page around a frame locks both.

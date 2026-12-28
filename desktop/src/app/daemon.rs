@@ -249,6 +249,7 @@ impl Drive {
                     self.history = Value::Null;
                 }
                 if self.phase == Phase::Open {
+                    self.follow_run(&old, cx);
                     if moved || back {
                         self.pictures.again(Instant::now());
                     }
@@ -355,6 +356,7 @@ impl Drive {
         self.account = Default::default();
         self.held.clear();
         self.links = Default::default();
+        self.verifying = Default::default();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;

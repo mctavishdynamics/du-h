@@ -73,6 +73,7 @@ mod trash;
 mod uploading;
 mod uploads;
 mod upper;
+mod verifying;
 mod worker;
 
 use browse::Menu;
@@ -273,6 +274,7 @@ pub struct Drive {
     /// marks of their rows.
     held: HashMap<String, Value>,
     links: links::Links,
+    verifying: verifying::Verifying,
     /// How the vault is deployed, or what a new one can choose.
     deployment: deployment::Deployment,
     /// The person wants another service than the one of the session.
@@ -638,6 +640,7 @@ impl Drive {
             deployment: Default::default(),
             held: HashMap::new(),
             links: Default::default(),
+            verifying: Default::default(),
             elsewhere: false,
             service: Value::Null,
             service_asked: None,
@@ -1027,7 +1030,7 @@ impl Render for Drive {
         let body: El = if viewer.is_some() {
             div().into_any_element()
         } else if open {
-            let banners: Vec<El> = [self.banner(t, cx), self.asks_banner(t, cx)].into_iter().flatten().chain(self.moves_bar(t, cx)).chain(self.gather_bar(t, cx)).chain(self.import_bar(t, cx)).collect();
+            let banners: Vec<El> = [self.banner(t, cx), self.asks_banner(t, cx)].into_iter().flatten().chain(self.moves_bar(t, cx)).chain(self.gather_bar(t, cx)).chain(self.import_bar(t, cx)).chain(self.verifying_bar(t, cx)).collect();
             let page: El = match self.view {
                 View::Files | View::Recent | View::Trash | View::Shared => self.browser(t, window, cx),
                 View::Transfers => self.transfers(t, cx),
