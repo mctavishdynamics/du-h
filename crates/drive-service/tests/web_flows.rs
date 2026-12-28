@@ -480,6 +480,40 @@ fn a_person_lets_the_server_convert_one_video() {
     });
 }
 
+/// The website is the test's own, and the server gets its fetcher when the
+/// script asks for it.
+#[test]
+fn a_person_lets_the_server_download_a_link() {
+    let site = common::site::Site::start();
+    let page = |data: Vec<u8>, slow: u64| common::site::Page {
+        data: Arc::new(data),
+        parts: true,
+        slow: Duration::from_millis(slow),
+        ..Default::default()
+    };
+    let packed = drive_fetch::unzip::make::zip(&[
+        drive_fetch::unzip::make::file("Harbour/plan.txt", b"WEB-PLAINTEXT the plan"),
+        drive_fetch::unzip::make::file("Harbour/photos/quay.txt", b"WEB-PLAINTEXT the quay"),
+        drive_fetch::unzip::make::file("../../outside.txt", b"a trap"),
+    ]);
+    site.put("/get/harbour.zip", page(packed, 0));
+    // About ten seconds.
+    site.put("/get/slow.bin", page(sample(20 << 20, "WEB-PLAINTEXT"), 30));
+    MORE.lock().unwrap().push(("SITE".into(), site.url.clone()));
+    let port = free_port();
+    let mut now = None;
+    run_with(
+        "link.mjs",
+        false,
+        &Fetcher::table(port),
+        |w, what| match what {
+            "start" => now = Some(Fetcher::start(&w.service.url, port, true)),
+            other => panic!("{other}"),
+        },
+    );
+    drop(now);
+}
+
 /// The recovery storage takes nothing until it is let go.
 #[test]
 fn what_is_not_stored_yet_is_not_called_saved() {

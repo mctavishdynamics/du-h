@@ -9,7 +9,7 @@ import * as kept from "../core/kept";
 import { named, SHARED } from "../core/place";
 import * as ring from "../core/ring";
 import * as streams from "../core/streams";
-import type { Collision, Entry, Facts, Folder, IndexState, Job, Seen, Usage, Vault } from "../core/types";
+import type { Collision, Entry, Facts, Fetch, Folder, IndexState, Job, Seen, Usage, Vault } from "../core/types";
 import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
 import { above, offer } from "./port";
@@ -56,6 +56,8 @@ export const [folderError, setFolderError] = createSignal("");
 export const [loadingFolder, setLoadingFolder] = createSignal(false);
 export const [facts, setFacts] = createStore<Record<string, Facts>>({});
 export const [jobs, setJobs] = createStore<Record<string, Job>>({});
+/** What the server downloads from the web, and whether it does that at all. */
+export const [fetches, setFetches] = createStore<{ able: boolean; unzips: boolean; list: Fetch[] }>({ able: false, unzips: false, list: [] });
 export const [offline, setOffline] = createSignal(false);
 export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
@@ -766,6 +768,7 @@ export async function enter() {
   keepsNone = false;
   await Promise.all([keepMarkOrSay(), loadFolder(), loadCoverage()]);
   void loadAsks();
+  void loadFetches();
   void cleanDaily();
   // Another device may wait for keys that it did not get.
   if (v.owner) void core.call("sendKeys").catch(() => {});
@@ -788,6 +791,31 @@ export async function loadAsks() {
   } catch (e) {
     note(e);
   }
+}
+
+/** Reads the downloads of the server, and finishes those that have arrived.
+ *  It reads again soon while something moves. */
+let fetchTimer = 0;
+export async function loadFetches() {
+  clearTimeout(fetchTimer);
+  const c = core;
+  const alive = () => c === core && phase() === "open" && !!vault()?.contribute;
+  if (!alive()) return;
+  if (!offline()) {
+    try {
+      const r = await core.fetches();
+      if (!alive()) return;
+      setFetches({ able: r.able, unzips: r.unzips });
+      // The rows stay, and with them the focus.
+      setFetches("list", reconcile(r.fetches, { key: "id" }));
+    } catch (e) {
+      if (!alive()) return;
+      note(e);
+    }
+  }
+  clearTimeout(fetchTimer);
+  const moves = fetches.list.some((f) => f.state !== "failed" && !f.stuck);
+  fetchTimer = window.setTimeout(() => void loadFetches(), moves ? 3000 : 60_000);
 }
 
 /** Once a day an owner browser plans what is due: the trash after its 30
@@ -834,6 +862,7 @@ export async function lock() {
     setSlow(false);
     setMessages([]);
     setAsks([]);
+    setFetches({ able: false, list: [] });
     setProblem("");
     setParting("");
     setExpired(false);
@@ -1325,7 +1354,10 @@ function wire(c: Core) {
       else forget([m.job]);
     } else if (m.t === "previews") setRemade(m.version, (n) => (n ?? 0) + 1);
     else if (m.t === "index") setIndexing(m.state);
-    else if (m.t === "changed") uploaded();
+    else if (m.t === "fetched") {
+      say(`${m.name} is in the vault${m.files > 1 ? `, with ${plural(m.files, "file")}` : ""}.`);
+      void loadFetches();
+    } else if (m.t === "changed") uploaded();
   });
   c.onSlow = setSlow;
   c.post({ t: "limit", bytesPerSecond: limit() });
@@ -1540,10 +1572,10 @@ let ticks = 0;
 setInterval(() => {
   if (document.visibilityState === "visible" && (++ticks % 6 === 0 || offline())) void refresh();
 }, 5000);
-addEventListener("online", () => void refresh());
+addEventListener("online", () => (void refresh(), void loadFetches()));
 addEventListener("offline", () => setOffline(true));
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") void refresh();
+  if (document.visibilityState === "visible") void refresh(), void loadFetches();
 });
 /** Keys that are nowhere else than in this page, such as those of a vault
  *  that is being made: closing the tab now would lose them. */

@@ -285,6 +285,24 @@ cannot read them.
   time the app asks again. Meanwhile whoever controls the server can read the video, and could copy its key, which
   goes on opening this version of the file. When that is not all right for a video, wait for the copies above:
   they are made at home, and the server reads nothing.
+- **Unzip a ZIP file that is in the vault.** Where the server can download links, a ZIP file has Unzip in its menu.
+  The server unzips it into a new folder beside it, or where you choose, encrypts each file, and leaves the ZIP file
+  as it is. Nothing comes over your own connection, and your devices can be off meanwhile. For this the app gives the
+  server the key of that one file, after asking you. The server holds it in memory and forgets it when it is done, and
+  the next ZIP file asks again. Meanwhile whoever controls the server can read what is in it, and could copy the key,
+  which goes on opening this version of the file. When that is not all right for a file, download it, unzip it on your
+  computer and upload the folder. The command line has `drive unzip <file> [/folder]`.
+- **Download a link into the vault.** Where the operator switched it on, the Upload menu has From a link. Paste the
+  address of a file, and the server downloads it, encrypts it as it comes and stores it. Your devices can be off
+  meanwhile; the file shows in its folder when one of them is on and unlocked, since only a device of yours can
+  sign it. If it is a ZIP file, the app asks whether to unzip it: then each file in it is saved by itself in a new
+  folder, and nothing comes over your own connection. Transfers shows how far it is, and cancels it. The command
+  line has `drive fetch start <link> [/folder]`, with `--unzip` or `--keep-zip`, and `drive fetch list`. A few
+  websites do not let the server read a ZIP file in parts; then only one up to 64 MB can be unzipped on the way, and
+  you can unzip a larger one afterwards.
+  Whoever controls the server can see the link, and the file while it passes through; what is stored is
+  encrypted, and the server keeps no key to it. The website sees the address of the server and not yours. It takes
+  direct links to files: not pages, and nothing that needs you to sign in.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 

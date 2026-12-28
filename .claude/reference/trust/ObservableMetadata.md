@@ -28,6 +28,7 @@ storageLocators: Target and object key of each object, for reads and replication
 activity: Times, network addresses and request patterns, for operation and abuse control.
 jobs: Job identifier, scope, lease holder, state and the sizes of outputs. The kind of job and its recipe are encrypted, but the existence of a playback proxy reveals that a version is a video.
 derivatives: The output role of each published derivative, its source version, its signer device and its size, for delivery of the one that a client asks for. The role reveals whether a file is a picture or a video.
+remoteDownloads: That a device asked for a download by the server, its state, its reason when it failed, the bytes that came, and the geometry of its files, for the relay and the quota. For a ZIP file of the vault also which version it is. The fetcher, a program apart from the service, sees the link and the contents while they pass through it.
 coverage: Which revisions each replica and each recovery root covers, for evidence and lag.
 deletionPlans: The object keys that a signed deletion plan names, its revision and the short reason text that the owner device wrote in it, for execution and its report.
 ```

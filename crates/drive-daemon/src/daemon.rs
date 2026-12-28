@@ -244,6 +244,8 @@ pub struct Daemon {
     /// at.
     pub(crate) previews_at: Mutex<Instant>,
     pub(crate) remake_at: Mutex<Instant>,
+    /// The downloads of the server from the web.
+    pub(crate) fetches: Mutex<crate::fetches::Fetches>,
     /// Requests to upload that a stop cut in two; see `batch`.
     pub(crate) batches: Mutex<Vec<(i64, Vec<u8>)>>,
     /// The requests to upload that are being read, by the name of the caller.
@@ -383,6 +385,7 @@ impl Daemon {
             gathering: Mutex::default(),
             previews_at: Mutex::new(Instant::now()),
             remake_at: Mutex::new(Instant::now()),
+            fetches: Mutex::default(),
             renew_at: Mutex::new((0, Instant::now())),
             cleanup_at: Mutex::default(),
             batch: Mutex::default(),
@@ -2459,6 +2462,7 @@ impl Daemon {
             self.files_due();
             self.restore_due();
             self.previews_due();
+            self.fetches_due();
             self.worker_due();
             if !busy {
                 self.look_for_work();

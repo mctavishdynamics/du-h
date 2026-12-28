@@ -1,5 +1,6 @@
 from ../media/ServerConversion import ServerConversion
 from ../publication/HistoryVerification import HistoryVerification
+from ../transfer/RemoteDownload import RemoteDownload
 from ./Actors import Actors
 from ./ObservableMetadata import ObservableMetadata
 
@@ -46,6 +47,12 @@ export anchor ThreatModel:
             Where a person let the server convert a video under
             @{ServerConversion}, a hostile server learns the version key of that
             version and can keep it. It learns nothing of any other version.
+        remoteDownload:
+            Where a person let the server download a link under
+            @{RemoteDownload}, a hostile server learns the link and the contents,
+            can keep both, and can put other contents in their place. It learns
+            no version key. Where a person let it unzip a ZIP file of the vault,
+            it learns the version key of that version and what is in it.
     hostileStorage:
         observes: Object keys, sizes and times.
         suppresses:

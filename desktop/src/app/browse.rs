@@ -30,6 +30,10 @@ pub(super) enum Act {
     Trash,
     UploadFiles,
     UploadFolder,
+    /// The server downloads a file of the web.
+    FromLink,
+    /// The server unzips a ZIP file of the vault.
+    Unzip,
     MakePreviews,
     /// The storage for the new files of a folder.
     Place,
@@ -191,6 +195,9 @@ impl Drive {
             items.push((Act::CopyPath, SharedString::from(if picked.len() == 1 { "Copy path" } else { "Copy paths" })));
         }
         if !picked.is_empty() && self.can_write() {
+            if matches!(&picked[..], [e] if self.can_unzip(e)) {
+                items.push((Act::Unzip, "Unzip…".into()));
+            }
             if picked.len() == 1 {
                 items.push((Act::Rename, SharedString::from("Rename")));
             }
@@ -214,7 +221,10 @@ impl Drive {
     }
 
     pub(super) fn open_upload(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let items = vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())];
+        let mut items = vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())];
+        if self.links.able {
+            items.push((Act::FromLink, "From a link".into()));
+        }
         self.open_menu(at, items, window, cx);
     }
 
@@ -252,6 +262,8 @@ impl Drive {
             Act::Rename => "pen",
             Act::Move | Act::ToVault => "move",
             Act::UploadFiles => "upload",
+            Act::FromLink => "link",
+            Act::Unzip => "folder",
             Act::MakePreviews => "image",
             Act::NewShare => "plus",
             Act::JoinShare | Act::Share => "people",
@@ -286,6 +298,8 @@ impl Drive {
             Act::Go(id) => self.open_folder(&id, window, cx),
             Act::UploadFiles => self.upload_dialog(false, cx),
             Act::UploadFolder => self.upload_dialog(true, cx),
+            Act::FromLink => self.ask_link(cx),
+            Act::Unzip => if let Some(e) = one { self.ask_unzip(&e, cx) },
             Act::Download => self.download(cx),
             Act::Move => self.show_move(cx),
             Act::Trash => {

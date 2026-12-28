@@ -329,7 +329,7 @@ impl Drive {
         Some(div().flex().min_w(em(0.))
             .child(ui::frame(t, id, words.clone(), Kind::Quiet, true, cx.listener(move |this, _, _, cx| this.go(view, cx))).min_w(em(30.)).flex_shrink(1.).px(em(8.)).text_size(em(12.)).child(ui::lamp(t.pending))
                 // Beside a transfer a small foot has room for the lamp alone.
-                .map(|d| if self.width < 860. && !self.jobs.iter().all(transfers::is_ended) { d.tooltip(ui::tip(words.to_string())) } else { d.child(div().min_w(em(0.)).truncate().child(words)) }))
+                .map(|d| if self.width < 860. && !self.is_quiet() { d.tooltip(ui::tip(words.to_string())) } else { d.child(div().min_w(em(0.)).truncate().child(words)) }))
             .when(all.len() > 1, |d| d.child(ui::frame(t, "attention", format!("{} more", all.len() - 1).into(), Kind::Quiet, true, cx.listener(|this, c: &gpui::ClickEvent, w, cx| {
                 let items = this.needs().into_iter().map(|n| (Act::Page(n.2), n.1.into())).collect();
                 this.open_menu(c.position(), items, w, cx)
@@ -348,33 +348,42 @@ impl Drive {
         ((self.width - used - 100.) / 7.).floor().clamp(if self.width < 860. { 10. } else { 18. }, 32.)
     }
 
+    /// Nothing moves, here or on the way from the web.
+    fn is_quiet(&self) -> bool {
+        self.jobs.iter().all(transfers::is_ended) && self.links.live().is_empty()
+    }
+
     /// The bar beside the used space gives way to a transfer.
     fn has_meter(&self) -> bool {
-        self.width >= 1300. || self.width >= 1000. && self.jobs.iter().all(transfers::is_ended)
+        self.width >= 1300. || self.width >= 1000. && self.is_quiet()
     }
 
     /// What moves and how far it is, or how many need the person.
     pub(super) fn transfer_words(&self) -> String {
         let live: Vec<&Value> = self.jobs.iter().filter(|j| !transfers::is_ended(j)).collect();
-        let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count();
+        let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count() + self.links.stuck();
         if stuck > 0 {
             return if stuck == 1 { "1 transfer needs you".into() } else { format!("{stuck} transfers need you") };
         }
         let part = |j: &Value| match (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0)) { (0, _) => String::new(), (all, now) => format!(", {}%", now * 100 / all) };
-        match &live[..] {
-            [] => "Transfers".into(),
-            [j] => {
+        match (&live[..], &self.links.live()[..]) {
+            ([], []) => "Transfers".into(),
+            ([], [f]) => {
+                let (name, part) = links::Links::one(f);
+                format!("The server gets {}, {:.0}%", columns::shorten(&name, self.name_letters(), |s| s.chars().count() as f32), (part * 100.).floor())
+            }
+            ([j], []) => {
                 let verb = match (text(j, "state"), text(j, "direction")) { ("paused", _) => "Paused:", ("waitingForNetwork", _) => "Waiting:", (_, "upload") => "Uploading", _ => "Downloading" };
                 // The end of a long name and how far it is always show.
                 format!("{verb} {}{}", columns::shorten(text(j, "name"), self.name_letters(), |s| s.chars().count() as f32), part(j))
             }
-            _ => format!("{} transfers", live.len()),
+            (own, links) => format!("{} transfers", own.len() + links.len()),
         }
     }
 
     fn transfer_status(&self, t: Theme, cx: &mut Context<Self>) -> El {
-        let live = self.jobs.iter().filter(|j| !transfers::is_ended(j)).count();
-        let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count();
+        let live = self.jobs.iter().filter(|j| !transfers::is_ended(j)).count() + self.links.live().len();
+        let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count() + self.links.stuck();
         let spoken = if stuck > 0 { format!("Transfers, {stuck} need{} you", if stuck == 1 { "s" } else { "" }) } else if live > 0 { format!("Transfers, {live} active") } else { "Transfers".into() };
         let words = self.transfer_words();
         self.foot_link(t, "nav-transfers", spoken, self.view == View::Transfers, cx.listener(|this, _, _, cx| this.go(View::Transfers, cx))).flex_none().text_size(em(12.))
@@ -392,12 +401,13 @@ impl Drive {
 
     /// In a narrow window what moves has a line above the tabs.
     pub(super) fn transfer_line(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
-        if !self.slim() || !self.foot() || self.view == View::Transfers || self.jobs.iter().all(|j| text(j, "state") != "failed" && transfers::is_ended(j)) {
+        if !self.slim() || !self.foot() || self.view == View::Transfers || self.links.list.is_empty() && self.jobs.iter().all(|j| text(j, "state") != "failed" && transfers::is_ended(j)) {
             return None;
         }
         let words = self.transfer_words();
         let part = match &self.jobs.iter().filter(|j| !transfers::is_ended(j)).collect::<Vec<_>>()[..] {
             [j] if j["size"].as_u64().unwrap_or(0) > 0 => Some(j["confirmedBytes"].as_f64().unwrap_or(0.) as f32 / j["size"].as_f64().unwrap_or(1.) as f32),
+            [] if self.links.live().len() == 1 => Some(links::Links::one(self.links.live()[0]).1),
             _ => None,
         };
         Some(ui::frame(t, "nav-transfers", words.clone().into(), Kind::Quiet, true, cx.listener(|this, _, _, cx| this.go(View::Transfers, cx)))

@@ -905,6 +905,85 @@
         ],
         "type": "object"
       },
+      "FetchInfo": {
+        "properties": {
+          "bytes": {
+            "description": "The bytes that came, before they are encrypted.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "In seconds since 1970.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fetchId": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it failed, as one of [`fetch::REASONS`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "state": {
+            "description": "`waiting`, `fetching`, `lost` when the fetcher is silent, `fetched` when\na device can finish it, or `failed`.",
+            "type": "string"
+          },
+          "taken": {
+            "description": "Whether a device is finishing it now.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fetchId",
+          "record",
+          "state",
+          "bytes",
+          "taken",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "FetcherInfo": {
+        "description": "The program of the deployment that downloads a link for a person.",
+        "properties": {
+          "publicKey": {
+            "description": "The key for looks and orders. The fetcher makes another at each start.",
+            "type": "string"
+          },
+          "unzips": {
+            "default": false,
+            "description": "It also unzips a ZIP file of the vault.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "publicKey"
+        ],
+        "type": "object"
+      },
+      "Fetches": {
+        "properties": {
+          "fetches": {
+            "items": {
+              "$ref": "#/components/schemas/FetchInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "fetches"
+        ],
+        "type": "object"
+      },
       "Fragments": {
         "properties": {
           "more": {
@@ -1162,6 +1241,19 @@
         ],
         "type": "object"
       },
+      "LinkFound": {
+        "properties": {
+          "found": {
+            "contentEncoding": "base64",
+            "description": "A [`fetch::Found`], sealed for the client.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "found"
+        ],
+        "type": "object"
+      },
       "LocatorEntry": {
         "properties": {
           "key": {
@@ -1187,6 +1279,26 @@
           "targetId",
           "key",
           "length"
+        ],
+        "type": "object"
+      },
+      "LookAtLink": {
+        "properties": {
+          "look": {
+            "contentEncoding": "base64",
+            "description": "A [`fetch::Look`], sealed for the fetcher.",
+            "type": "string"
+          },
+          "versionId": {
+            "description": "The version that a look into a ZIP file of the vault reads.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "look"
         ],
         "type": "object"
       },
@@ -2232,6 +2344,64 @@
         ],
         "type": "object"
       },
+      "StartFetch": {
+        "properties": {
+          "fetchId": {
+            "description": "Chosen by the client. A repeat gives the same download.",
+            "type": "string"
+          },
+          "files": {
+            "description": "The largest length of each segment of each file.",
+            "items": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "order": {
+            "contentEncoding": "base64",
+            "description": "A [`fetch::Order`], sealed for the fetcher.",
+            "type": "string"
+          },
+          "record": {
+            "contentEncoding": "base64",
+            "description": "A [`fetch::Record`], sealed for the scope access key of the vault.",
+            "type": "string"
+          },
+          "replaces": {
+            "description": "The download that this one starts again.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targets": {
+            "description": "The storages that the folder names, as in an upload.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "versionId": {
+            "description": "The ZIP file of the vault that is unzipped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "fetchId",
+          "order",
+          "record",
+          "files"
+        ],
+        "type": "object"
+      },
       "StartUpload": {
         "properties": {
           "bounds": {
@@ -2368,6 +2538,48 @@
         "required": [
           "epoch",
           "sidecars"
+        ],
+        "type": "object"
+      },
+      "TakeFetch": {
+        "properties": {
+          "lease": {
+            "description": "Chosen by the client. The same one takes the download for longer.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "type": "object"
+      },
+      "TakenFetch": {
+        "properties": {
+          "sessions": {
+            "description": "In the order of the start.",
+            "items": {
+              "$ref": "#/components/schemas/TakenSession"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "TakenSession": {
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "state"
         ],
         "type": "object"
       },
@@ -4808,6 +5020,326 @@
           }
         },
         "summary": "Store key envelopes for devices"
+      }
+    },
+    "/v1/vaults/{vault}/fetcher": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetcherInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The fetcher of the server, where there is one"
+      }
+    },
+    "/v1/vaults/{vault}/fetcher/looks": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookAtLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkFound"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "What is at a link"
+      }
+    },
+    "/v1/vaults/{vault}/fetches": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fetches"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The downloads from the web"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartFetch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Let the server download a link"
+      }
+    },
+    "/v1/vaults/{vault}/fetches/{fetch}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fetch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lease",
+            "required": false,
+            "schema": {
+              "description": "The one that the client took it with.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "End a download from the web"
+      }
+    },
+    "/v1/vaults/{vault}/fetches/{fetch}/files/{file}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fetch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The encrypted facts of one of its files"
+      }
+    },
+    "/v1/vaults/{vault}/fetches/{fetch}/take": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fetch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeFetch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TakenFetch"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Finish a download from the web"
       }
     },
     "/v1/vaults/{vault}/fragments": {

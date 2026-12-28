@@ -1,3 +1,4 @@
+from ./RemoteDownload import RemoteDownload
 from ./TransferDefaults import TransferDefaults
 
 export anchor UploadSession:
@@ -10,7 +11,9 @@ export anchor UploadSession:
             The client operation identifier. Starting a session twice with it
             returns the same session.
         vaultId: The vault.
-        deviceId: The device that owns the session.
+        deviceId:
+            The device that owns the session. Those of a @{RemoteDownload} pass
+            to the device that finishes it.
         geometry:
             Segment count and the largest ciphertext length of each segment,
             which the client may extend for the last segment only. The exact

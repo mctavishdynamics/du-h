@@ -5,12 +5,14 @@ from ../operations/Observability import Observability
 from ../protocol/CatalogProtocol import CatalogProtocol
 from ../protocol/ConversionProtocol import ConversionProtocol
 from ../protocol/DeviceProtocol import DeviceProtocol
+from ../protocol/FetchProtocol import FetchProtocol
 from ../protocol/JobProtocol import JobProtocol
 from ../protocol/StorageAdapter import StorageAdapter
 from ../protocol/TransferProtocol import TransferProtocol
 from ../publication/Publication import Publication
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/Replication import Replication
+from ../transfer/RemoteDownload import RemoteDownload
 from ../trust/AccessControl import AccessControl
 from ./ServiceSchema import ServiceSchema
 
@@ -19,7 +21,8 @@ export anchor Service:
         The one deployable application that manages ciphertext, quotas,
         authorization and coordination for clients. It never holds a key that
         decrypts content, names or previews. The converter of
-        @{ServerConversion} is a program apart from it.
+        @{ServerConversion} and the fetcher of a @{RemoteDownload} are programs
+        apart from it.
     technology:
         language: Rust
         runtime: Tokio
@@ -30,7 +33,8 @@ export anchor Service:
         packaging: Docker Compose
     provides:
         - @{CatalogProtocol}, @{TransferProtocol}, @{DeviceProtocol},
-            @{JobProtocol} and @{ConversionProtocol}, authenticated as @{AccessControl} describes.
+            @{JobProtocol}, @{ConversionProtocol} and @{FetchProtocol}, authenticated
+            as @{AccessControl} describes.
     responsibilities:
         - @{Publication} and its export jobs.
         - Relay of ciphertext and receipts through @{StorageAdapter}.

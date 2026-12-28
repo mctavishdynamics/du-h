@@ -128,7 +128,12 @@ pub struct SealedSegment {
 /// Seals one segment of plaintext with one fresh encryption operation for
 /// the version key, under a new object identifier.
 pub fn seal_segment(version_key: &Identity, plain: &[u8]) -> SealedSegment {
-    let object = segment_record(&crypto::seal(plain, &[&version_key.recipient()]));
+    seal_segment_for(&version_key.recipient(), plain)
+}
+
+/// The same for who has only the public half of the version key.
+pub fn seal_segment_for(version: &crypto::Recipient, plain: &[u8]) -> SealedSegment {
+    let object = segment_record(&crypto::seal(plain, &[version]));
     SealedSegment {
         reference: SegmentRef {
             object_id: Id::random(),

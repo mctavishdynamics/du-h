@@ -92,6 +92,9 @@ fn group(j: &Value) -> usize {
 pub(super) enum Line {
     Head(usize),
     Job(i64, usize),
+    /// The heading of what the server downloads, and one of these.
+    Links,
+    Link(usize),
 }
 
 /// The rows in their groups. Those that are held stay where they are and as
@@ -99,11 +102,11 @@ pub(super) enum Line {
 fn lines(jobs: &[Value], held: &[Line]) -> Vec<Line> {
     let number = |j: &Value| j["job"].as_i64().unwrap_or(0);
     let there: HashSet<i64> = jobs.iter().map(number).collect();
-    let mut rows: Vec<Line> = held.iter().copied().filter(|l| match l { Line::Job(id, _) => there.contains(id), Line::Head(_) => true }).collect();
-    let had: HashSet<i64> = rows.iter().filter_map(|l| match l { Line::Job(id, _) => Some(*id), Line::Head(_) => None }).collect();
+    let mut rows: Vec<Line> = held.iter().copied().filter(|l| match l { Line::Job(id, _) => there.contains(id), Line::Head(_) => true, _ => false }).collect();
+    let had: HashSet<i64> = rows.iter().filter_map(|l| match l { Line::Job(id, _) => Some(*id), _ => None }).collect();
     let mut new: Vec<&Value> = jobs.iter().filter(|j| !had.contains(&number(j))).collect();
     new.sort_by_key(|j| group(j));
-    let mut last = rows.iter().rev().find_map(|l| match l { Line::Job(_, g) => Some(*g), Line::Head(_) => None });
+    let mut last = rows.iter().rev().find_map(|l| match l { Line::Job(_, g) => Some(*g), _ => None });
     for j in new {
         let g = group(j);
         if last != Some(g) {
@@ -388,15 +391,17 @@ impl Drive {
             actions.push(all("clear-finished", "Clear finished", "forget-jobs", cx));
         }
         actions.push(button(t, "limits", if self.slim() { "Limits" } else { "Speed limits" }, Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_limits(cx))).into_any_element());
-        if self.jobs.is_empty() {
+        if self.jobs.is_empty() && self.links.list.is_empty() {
             let body = vec![empty(t, "No transfers", "Drop files into a folder to upload them. What moves shows here, with the reason when it stops.").into_any_element()];
             return self.page(t, "Transfers", actions, body, cx);
         }
         // What needs the owner first, then what moves, then what ended. A
         // heading is a row of its own; only the rows in view are built.
         let held = if self.transfers_pointed { std::mem::take(&mut self.transfer_order) } else { Vec::new() };
-        let rows = lines(&self.jobs, &held);
-        self.transfer_order.clone_from(&rows);
+        let own = lines(&self.jobs, &held);
+        self.transfer_order.clone_from(&own);
+        let links = self.links.list.len();
+        let rows: Vec<Line> = (links > 0).then_some(Line::Links).into_iter().chain((0..links).map(Line::Link)).chain(own).collect();
         // Rows of another height come and go only with the number.
         if self.transfer_rows.item_count() != rows.len() {
             let at = self.transfer_rows.logical_scroll_top();
@@ -413,7 +418,9 @@ impl Drive {
                         Some(n) => this.job_row(t, n, g, cx),
                         None => div().into_any_element(),
                     },
-                    None => div().into_any_element(),
+                    Some(Line::Links) => div().pb(em(6.)).child(heading("Downloaded by the server", 13.)).into_any_element(),
+                    Some(Line::Link(n)) if n < this.links.list.len() => this.link_row(t, n, cx),
+                    _ => div().into_any_element(),
                 };
                 div().px(em(12.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
             })

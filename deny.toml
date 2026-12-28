@@ -13,6 +13,14 @@ ignore = [
     # rust-toolchain.toml pins a stable one. It goes with an age that uses
     # x25519-dalek 3.
     { id = "RUSTSEC-2026-0620", reason = "signatures use the fixed 5.1; age uses only the unaffected X25519" },
+    # zbus before 6.9 stops reading at a D-Bus message with an unknown header
+    # field. The daemon, which owns the keyring and the screen lock, uses the
+    # fixed 6.9. Version 5 has no fix and stays in the toolkit of the window
+    # and in tests. The window is only on the bus of its own person, where any
+    # sender is already a program of that person, and it holds no key: at worst
+    # it loses screen readers and file dialogs until it opens again. It goes
+    # with a toolkit that uses zbus 6.9.
+    { id = "RUSTSEC-2026-0724", reason = "the daemon uses the fixed 6.9; version 5 is only in the window's toolkit and in tests" },
 ]
 
 # Only what these licences allow is linked, which are those that

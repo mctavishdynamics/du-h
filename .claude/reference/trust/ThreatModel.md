@@ -28,6 +28,7 @@ suppresses: Requests, jobs, pairings and the newest revisions. A client that saw
 modifies: Nothing undetected. A changed byte fails authentication; a substituted key fails pairing verification.
 retains: All ciphertext ever uploaded, including versions that the owner purged.
 conversion: Where a person let the server convert a video under [ServerConversion](../media/ServerConversion.md#server-conversion), a hostile server learns the version key of that version and can keep it. It learns nothing of any other version.
+remoteDownload: Where a person let the server download a link under [RemoteDownload](../transfer/RemoteDownload.md#remote-download), a hostile server learns the link and the contents, can keep both, and can put other contents in their place. It learns no version key. Where a person let it unzip a ZIP file of the vault, it learns the version key of that version and what is in it.
 ```
 
 ## Hostile Storage

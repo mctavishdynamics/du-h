@@ -10,7 +10,7 @@ The service side of one upload: its durable checkpoint of attempts and receipts,
 sessionId: Random identifier.
 operationId: The client operation identifier. Starting a session twice with it returns the same session.
 vaultId: The vault.
-deviceId: The device that owns the session.
+deviceId: The device that owns the session. Those of a [RemoteDownload](./RemoteDownload.md#remote-download) pass to the device that finishes it.
 geometry: Segment count and the largest ciphertext length of each segment, which the client may extend for the last segment only. The exact length and digest come with each segment, because the age header of every encryption operation has a random length.
 attempts: For each segment index, its attempts, each with an object identifier.
 receipts: For each confirmed segment, the winning attempt, the object identifier, the ciphertext length and digest, the target and the time of verification.

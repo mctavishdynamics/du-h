@@ -17,6 +17,7 @@ pub mod drill;
 mod early;
 pub mod events;
 pub mod extract;
+mod fetches;
 pub mod files;
 pub mod hardware;
 mod held;

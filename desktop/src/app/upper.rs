@@ -313,9 +313,12 @@ impl Drive {
                 let id = text(&entry, "id").to_string();
                 let again = c.click_count() > 1;
                 // The second press may land on what the first one brought here.
-                if again && !this.clicked.is_empty() && this.clicked != id {
+                let other = !this.clicked.is_empty() && this.clicked != id;
+                if again && other && c.click_count() == 2 {
                     return;
                 }
+                // Those after it are for what is there now.
+                let again = again && !other;
                 this.clicked = id;
                 let adds = m.shift || m.control || m.platform || this.selecting;
                 w.focus(&if row || !adds { this.list_focus.clone() } else { this.tile_focus.clone() }, cx);
@@ -784,6 +787,9 @@ impl Drive {
         let write = self.can_write() && aim.iter().all(|e| e["saving"] != true);
         let act = |id: &'static str, label: &str, act: Act, cx: &mut Context<Self>| button(t, id, label.to_string(), Kind::Plain, true, cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx))).w_full().px(em(4.)).into_any_element();
         out.push((true, ui::unless(ui::frame(t, "side-download", "Download".into(), Kind::Primary, online, cx.listener(|this, _, _, cx| this.download(cx))), online, AWAY).w_full().child(icon("download", t.ink)).child("Download").into_any_element()));
+        if file && self.can_unzip(&aim[0]) {
+            out.push((true, act("side-unzip", "Unzip…", Act::Unzip, cx)));
+        }
         if file {
             let opened = aim[0].clone();
             out.push((false, ui::unless(button(t, "side-open", "Open a copy", Kind::Plain, online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), online, AWAY).w_full().px(em(4.)).into_any_element()));

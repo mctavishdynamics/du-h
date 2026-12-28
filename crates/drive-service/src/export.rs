@@ -331,6 +331,12 @@ async fn expire_sessions(state: &AppState) -> Result<(), String> {
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
+    // By then nobody waits for a download that failed or was never finished.
+    sqlx::query("DELETE FROM fetches WHERE last_activity < now() - make_interval(days => $1)")
+        .bind(state.limits.paused_upload_grace_days as i32)
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

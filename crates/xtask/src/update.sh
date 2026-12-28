@@ -158,7 +158,7 @@ main() {
   start || back
   rm -rf .old
   # The version before stays for a return by hand; older ones go.
-  for image in ${images}drive-service ${images}drive-backup ${images}drive-converter drive-service drive-backup; do
+  for image in ${images}drive-service ${images}drive-backup ${images}drive-converter ${images}drive-fetcher drive-service drive-backup; do
     docker images --format '{{.Tag}}' "$image" | grep -xE '[0-9a-f]{7,40}' | grep -vxF -e "$new" -e "$old" | while read -r t; do
       docker rmi "$image:$t" >/dev/null || true
     done

@@ -1,4 +1,5 @@
 from ../catalog/CatalogMutation import CatalogMutation
+from ../transfer/RemoteDownload import RemoteDownload
 from ../transfer/TransferJob import TransferJob
 from ../transfer/TransferStates import TransferStates
 from ./Surface import Surface
@@ -31,6 +32,9 @@ export anchor TransferPanel extends Surface:
         - The local folder of a finished download, with a way to show the file
             there. When the last download ends, a message says where the files
             are, with the same way.
+        - Each @{RemoteDownload} of the vault, also one that another device
+            began, with its website and what it waits for, and with ways to
+            cancel it, try it again and dismiss it.
     actions:
         - The actions that the state of each @{TransferJob} allows, and change
             priority by keyboard or drag.

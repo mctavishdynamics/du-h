@@ -1351,6 +1351,18 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "sync-approve" => format!("The files go to the trash: {}.", v["files"]),
         "sync-keep" => format!("The files come back: {}.", v["files"]),
         "sync-list" => syncs(v),
+        "fetches" => fetches(v),
+        "fetch-start" => format!(
+            "The server downloads it. This computer can be off meanwhile; a device of the vault \
+             saves the file when it is unlocked. `drive fetch wait {}` waits for it.",
+            cell(&v["id"]).chars().take(8).collect::<String>()
+        ),
+        "unzip-start" => format!(
+            "The server unzips it. This computer can be off meanwhile; a device of the vault \
+             saves the files when it is unlocked. `drive fetch wait {}` waits for it.",
+            cell(&v["id"]).chars().take(8).collect::<String>()
+        ),
+        "fetch-end" => "It is off the list, and nothing of it is kept.".into(),
         "unmount" => format!(
             "The vault is not in {} any more.{}",
             cell(&v["dir"]),
@@ -1725,6 +1737,41 @@ fn left_out(v: &Value) -> String {
     let list = v["skipped"].as_array().into_iter().flatten();
     list.map(|x| format!("\nLeft out {}: {}", cell(&x["path"]), cell(&x["reason"])))
         .collect()
+}
+
+/// The downloads of the server from the web.
+fn fetches(v: &Value) -> String {
+    let all = v["fetches"].as_array().map_or(&[][..], Vec::as_slice);
+    if all.is_empty() {
+        return match v["able"] == true {
+            true => "The server downloads nothing now. `drive fetch start LINK /FOLDER` begins.",
+            false => "This server does not download from the web.",
+        }
+        .into();
+    }
+    let mut out = String::new();
+    for f in all {
+        let n = |k: &str| size(f[k].as_u64().unwrap_or(0));
+        let state = match f["state"].as_str().unwrap_or("") {
+            "waiting" => "waits for its turn".to_string(),
+            "fetching" => format!("{} of {}", n("bytes"), n("size")),
+            "fetched" => "has arrived and is being saved".into(),
+            "saving" => "is being saved by a device".into(),
+            "lost" => "was interrupted and starts again".into(),
+            _ => format!("FAILED: {}", cell(&f["reason"])),
+        };
+        let id: String = cell(&f["id"]).chars().take(8).collect();
+        let name = f["name"].as_str().map_or("another download".into(), clean);
+        let from = match f["stored"] == true {
+            true => "unzipped from the vault".to_string(),
+            false => format!("from {}", cell(&f["site"])),
+        };
+        out += &format!("{id}  {name}, {from}: {state}\n");
+        if let Some(t) = f["trouble"].as_str() {
+            out += &format!("          {}\n", clean(t));
+        }
+    }
+    out.trim_end().into()
 }
 
 /// The synchronized folders, with what each of them needs from the person.

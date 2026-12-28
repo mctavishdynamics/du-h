@@ -106,6 +106,21 @@ docker compose up -d --wait --force-recreate duh-service duh-converter
 From then on an update brings the image of the converter too. Before you go back to a version that
 does not know it, take both out again, and run `docker compose rm -sf duh-converter`.
 
+## Download links on the server
+
+[The other guide](../README.md#download-links-on-the-server) says what this is and what the server can
+then read. It is off until you switch it on, and only after an update to a version that knows it.
+In the folder on the server, add `fetch` to `COMPOSE_PROFILES` in `.env`, with a comma behind another
+one, such as `COMPOSE_PROFILES=convert,fetch`. Then:
+
+```sh
+printf '\n[fetcher]\nurl = "http://duh-fetcher:8091"\n' >>service.toml
+docker compose up -d --wait --force-recreate duh-service duh-fetcher
+```
+
+Before you go back to a version that does not know it, take both out again, and run
+`docker compose rm -sf duh-fetcher`.
+
 ## Backups and restore
 
 `backup` is off, and shown as unhealthy, until `BACKUP_RECIPIENT` in `.env` is the public

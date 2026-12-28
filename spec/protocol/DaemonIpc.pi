@@ -3,6 +3,7 @@ from ../desktop/VaultMount import VaultMount
 from ../evidence/VerificationRun import VerificationRun
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
+from ../transfer/RemoteDownload import RemoteDownload
 
 export anchor DaemonIpc:
     description:
@@ -26,6 +27,8 @@ export anchor DaemonIpc:
             ask how much is found so far, and stop before anything is queued.
         - Downloads, pause, resume, cancel, set priority and bandwidth limits,
             pause all, and take ended jobs off the list.
+        - Look at a link or into a ZIP file of the vault, and start, list, try
+            again and end a @{RemoteDownload}.
         - Start an upload again whose source changed, as a new job.
         - Give a job that waits for the person another folder or name. It goes
             on with the parts that are transferred already. For a taken name the

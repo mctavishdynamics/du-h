@@ -286,6 +286,25 @@ fn a_file_opens_as_a_read_only_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_presses_on_an_item_that_was_replaced_select_the_new_one(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let at = spot("row-1", cx).at.center();
+    let press = |count: usize, cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::MouseDownEvent { position: at, modifiers: Modifiers::default(), button: gpui::MouseButton::Left, click_count: count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers: Modifiers::default(), button: gpui::MouseButton::Left, click_count: count });
+    };
+    // As when an upload ended under the pointer: its row was another one.
+    drive.update(cx, |d, _| d.clicked = "job-1".into());
+    press(2, cx);
+    drive.read_with(cx, |d, _| assert!(d.list.selected.is_empty(), "the second press was meant for the former one"));
+    press(3, cx);
+    drive.read_with(cx, |d, _| assert!(d.list.selected.contains("a.txt")));
+    assert!(asks(&fake, "open").is_empty());
+}
+
+#[gpui::test]
 fn the_end_of_a_download_leads_to_the_files(cx: &mut TestAppContext) {
     let jobs = Arc::new(std::sync::Mutex::new(Vec::new()));
     let fake = Fake::start(with_jobs(jobs.clone()));

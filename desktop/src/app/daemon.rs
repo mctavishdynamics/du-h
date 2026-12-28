@@ -99,13 +99,17 @@ impl Drive {
                     let paths = t.paths.clone();
                     let ticket = t.requests.ticket(Some(Reading::Status));
                     let jobs = t.about(json!({"op": "jobs", "since": t.jobs_seen}));
+                    let links = t.about(json!({"op": "fetches", "known": true}));
                     (ticket, t.call(json!({"op": "status"}), move |s| {
                         // One silence is enough to wait for.
                         let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
                         // A daemon that fell silent in between is silent.
                         match jobs {
-                            Err(e) if e == ipc::SILENT => (Err(e), Err(String::new())),
-                            jobs => (s, jobs),
+                            Err(e) if e == ipc::SILENT => (Err(e), Err(String::new()), Err(String::new())),
+                            jobs => {
+                                let links = if jobs.is_ok() { ipc::call(&paths, links) } else { Err(String::new()) };
+                                (s, jobs, links)
+                            }
                         }
                     }))
                 }) else {
@@ -114,11 +118,15 @@ impl Drive {
                 let answer = answer.await;
                 let every = this.update_in(cx, |this, window, cx| {
                     let every = Duration::from_secs(if this.is_lively(window) { 1 } else { 5 });
-                    let Ok((status, jobs)) = answer else { return every };
+                    let Ok((status, jobs, links)) = answer else { return every };
                     if !this.requests.accept(ticket) {
                         return every;
                     }
                     this.absorb(status, jobs, window, cx);
+                    // A daemon from before this says nothing of it.
+                    if this.phase == Phase::Open && links.is_ok_and(|v| this.got_links(&v, cx)) {
+                        cx.notify();
+                    }
                     this.show_shares();
                     this.drop_lost_share(cx);
                     if matches!(this.phase, Phase::NoVault | Phase::Locked | Phase::Open) {
@@ -346,6 +354,7 @@ impl Drive {
         self.deployment = Default::default();
         self.account = Default::default();
         self.held.clear();
+        self.links = Default::default();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;

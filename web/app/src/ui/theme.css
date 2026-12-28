@@ -291,6 +291,10 @@ kbd { font: 500 calc(11 * var(--u)) / calc(16 * var(--u)) "Inter", system-ui, sa
 .facts > :nth-last-child(-n+2) { border: 0; box-shadow: none; }
 .facts dt { color: var(--dim); overflow-wrap: normal; }
 .facts dd { font-weight: 500; user-select: text; }
+.facts .beside-it { display: flex; align-items: center; gap: var(--h); }
+.facts dt:has(+ .beside-it) { align-content: center; }
+.beside-it > .cut { flex: 1; min-width: 0; }
+.field > .seg.words { justify-self: start; }
 .acts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s); }
 .details section > .acts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .acts > .btn { padding: 0 var(--h); }

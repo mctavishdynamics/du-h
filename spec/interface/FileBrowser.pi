@@ -2,6 +2,7 @@ from ../catalog/CatalogMutation import CatalogMutation
 from ../evidence/VerificationRun import VerificationRun
 from ../media/ImagePreviews import ImagePreviews
 from ../transfer/DownloadContract import DownloadContract
+from ../transfer/RemoteDownload import RemoteDownload
 from ./CollisionDialog import CollisionDialog
 from ./PreviewPanel import PreviewPanel
 from ./Surface import Surface
@@ -115,6 +116,11 @@ export anchor FileBrowser extends Surface:
         - The menu key and Shift+F10 open the menu of the row that the keyboard
             is on.
         - The folders of a drop are made in one signed revision.
+        - Where the server has a fetcher, From a link beside the upload asks for
+            the link of a @{RemoteDownload} into the open folder. It shows
+            the name and the size that the server found before anything
+            starts, and offers to unzip a ZIP file. A ZIP file in the vault has
+            Unzip among its actions there, for a person who may add files.
         - A file on its way shows in its folder from the start, dimmed, with its
             state or reason and how much has arrived. It cannot be selected.
         - No row moves away under the pointer because an upload ends. While the

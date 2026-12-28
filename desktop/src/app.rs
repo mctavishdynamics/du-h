@@ -46,6 +46,7 @@ mod frame;
 mod help;
 mod kit;
 mod limit;
+mod links;
 mod local;
 mod old;
 mod parts;
@@ -63,6 +64,8 @@ mod pages_test;
 mod account_test;
 #[cfg(test)]
 mod columns_test;
+#[cfg(test)]
+mod links_test;
 #[cfg(test)]
 mod shares_test;
 mod transfers;
@@ -172,6 +175,9 @@ struct Fields {
     source: Entity<TextInput>,
     /// The folder of the vault that is kept the same as a local one.
     sync_to: Entity<TextInput>,
+    /// A file of the web, and its name in the vault.
+    link: Entity<TextInput>,
+    link_name: Entity<TextInput>,
     vault: Entity<TextInput>,
     send: Entity<TextInput>,
     receive: Entity<TextInput>,
@@ -212,13 +218,13 @@ struct Fields {
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 39] {
+    fn all(&self) -> [&Entity<TextInput>; 41] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.rename, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.parts, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
-            &f.kit_pass, &f.kit_again, &f.limit, &f.invite, &f.sync_to,
+            &f.kit_pass, &f.kit_again, &f.limit, &f.invite, &f.sync_to, &f.link, &f.link_name,
             &f.old_kit, &f.old_pass, &f.old_source, &f.old_endpoint, &f.old_region, &f.old_access, &f.old_secret, &f.old_to,
         ]
     }
@@ -266,6 +272,7 @@ pub struct Drive {
     /// The versions of finished uploads that the vault still has, for the
     /// marks of their rows.
     held: HashMap<String, Value>,
+    links: links::Links,
     /// How the vault is deployed, or what a new one can choose.
     deployment: deployment::Deployment,
     /// The person wants another service than the one of the session.
@@ -479,6 +486,8 @@ impl Drive {
             vault: field("Name of the vault", "My files", false, cx),
             source: field("Folder with a copy of the storage", "/mnt/copy", false, cx),
             sync_to: field("Folder of the vault", "/Documents", false, cx),
+            link: field("Link to a file", "https://", false, cx),
+            link_name: field("Name", "", false, cx),
             send: field("Most to send, in MB per second", "No limit", false, cx),
             receive: field("Most to receive, in MB per second", "No limit", false, cx),
             parts: field("Parts that move at once", "4", false, cx),
@@ -531,6 +540,8 @@ impl Drive {
             (&fields.label, |this, window, cx| this.enter(&this.fields.label.clone(), window, cx)),
             (&fields.source, |this, window, cx| this.enter(&this.fields.source.clone(), window, cx)),
             (&fields.sync_to, |this, window, cx| this.enter(&this.fields.sync_to.clone(), window, cx)),
+            (&fields.link, |this, window, cx| this.enter(&this.fields.link.clone(), window, cx)),
+            (&fields.link_name, |this, window, cx| this.enter(&this.fields.link_name.clone(), window, cx)),
             (&fields.send, |this, window, cx| this.enter(&this.fields.send.clone(), window, cx)),
             (&fields.receive, |this, window, cx| this.enter(&this.fields.receive.clone(), window, cx)),
             (&fields.parts, |this, window, cx| this.enter(&this.fields.parts.clone(), window, cx)),
@@ -626,6 +637,7 @@ impl Drive {
             protect: false,
             deployment: Default::default(),
             held: HashMap::new(),
+            links: Default::default(),
             elsewhere: false,
             service: Value::Null,
             service_asked: None,
@@ -791,7 +803,11 @@ impl Drive {
         if self.menu.take().is_some() {
             window.focus(&self.home(), cx);
         } else if self.dialogs.is_open() {
+            let chose = matches!(self.dialogs.open().map(|o| &o.modal), Some(Modal::Move { .. }));
             self.dialogs.dismiss();
+            if chose {
+                self.back_to_link(None);
+            }
         } else if self.naming.is_some() {
             self.drop_name(cx);
         } else if self.full {
@@ -848,6 +864,7 @@ impl Drive {
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.dialogs.number();
         let refocus = std::mem::take(&mut self.refocus);
+        let turned = std::mem::take(&mut self.links.turned);
         if now != self.dialog_shown {
             if self.dialog_shown.is_none() {
                 self.dialog_before = window.focused(cx);
@@ -863,6 +880,9 @@ impl Drive {
                 (true, None) => self.dialog_focus.clone(),
                 (false, _) => self.dialog_before.take().filter(|f| f.is_rendered(window)).unwrap_or_else(|| self.home()),
             };
+            window.focus(&to, cx);
+        } else if let Some((field, _)) = self.dialog_fields(cx).first().filter(|_| turned) {
+            let to = field.read(cx).focus_handle_of();
             window.focus(&to, cx);
         } else if now.is_none() && (refocus || window.focused(cx).is_none()) {
             window.focus(&if refocus { self.home() } else { self.root.clone() }, cx);

@@ -1,0 +1,25 @@
+[package]
+name = "drive-fetch"
+description = "The fetcher of a server: it downloads a link for a person and encrypts what comes with public keys only. It has no database, no volume and, except for a ZIP file that a person lets it unzip, no key that opens a file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "drive-fetch"
+path = "src/main.rs"
+
+[dependencies]
+drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
+drive-protocol = { path = "../drive-protocol" }
+clap.workspace = true
+serde_json.workspace = true
+flate2 = "1.1"
+ureq = "2"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

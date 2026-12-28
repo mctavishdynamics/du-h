@@ -27,6 +27,7 @@ use serde::Serialize;
 
 pub mod cleanup;
 pub mod conversion;
+pub mod fetch;
 pub mod hosting;
 pub mod http;
 pub mod imported;

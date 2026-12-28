@@ -11,12 +11,13 @@ import { STATES } from "./Pages";
 import { UploadingHere } from "./Uploading";
 import { Viewer } from "./Viewer";
 import { FolderPicker } from "./FolderPicker";
+import { FromLink } from "./FromLink";
 import { Cells, Column, Halves, inOrder, NameField, Spread, TileFace, tiling, underOf, usePixel, type Sort } from "./Layout";
 import { rowHeight } from "./parts";
 import { Back, elsewhere, ToVault } from "./Shares";
 import { SHARED } from "../core/place";
 import {
-  again, arriving, attempt, backToResults, cameFrom, change, core, downloadItems, edit, edited, endedSearch, epoch, facts, folder, folderError, folderId, go, indexing, jobs, key, known, loadFolder,
+  again, arriving, attempt, backToResults, cameFrom, change, core, downloadItems, edit, edited, endedSearch, epoch, facts, fetches, folder, folderError, folderId, go, indexing, jobs, key, known, loadFolder,
   loadingFolder, look, offline, openFolder, places, say, setSought, sought, title, vault, visits, wantFacts,
 } from "./store";
 import { plural, size, time, unindexed } from "./format";
@@ -46,6 +47,9 @@ export function Files(p: { recent?: boolean }) {
   const [foundSort, setFoundSort] = createSignal<Sort | null>(null);
   /** With a finger: a tap adds an item to the selection. */
   const [picking, setPicking] = createSignal(false);
+  /** The folder into which a link goes, while its dialog is open. */
+  const [linking, setLinking] = createSignal("");
+  const [unzipping, setUnzipping] = createSignal<Entry>();
   const [viewing, setViewing] = createSignal<string | null>(null);
   const [searching, setSearching] = createSignal(false);
   const [sort, setSort] = createSignal<Sort>(savedSort());
@@ -574,6 +578,7 @@ export function Files(p: { recent?: boolean }) {
     else if (id === "move") setMoving(list);
     else if (id === "vault") setLeavingTo(list.map((x) => x.id));
     else if (id === "versions") setVersions(e);
+    else if (id === "unzip") setUnzipping(e);
     else if (id === "trash") trash(list);
     else if (id === "reveal") enter(e.parent!, e.id);
   };
@@ -588,6 +593,7 @@ export function Files(p: { recent?: boolean }) {
     if ((found() || p.recent) && one) out.push({ id: "reveal", label: "Show in folder", icon: "folder" });
     if (one && list[0].kind === "file") out.push({ id: "versions", label: "Version history", icon: "recent" });
     if (writable()) {
+      if (one && fetches.unzips && list[0].kind === "file" && /\.zip$/i.test(list[0].name)) out.push({ id: "unzip", label: "Unzip…", icon: "folder" });
       if (one) out.push({ id: "rename", label: "Rename", icon: "pen", key: "F2" });
       out.push({ id: "move", label: "Move to…", icon: "move" });
       if (elsewhere()) out.push({ id: "vault", label: menu ? "Move to another vault" : "Another vault…", icon: "vault" });
@@ -822,6 +828,7 @@ export function Files(p: { recent?: boolean }) {
         <Show when={writable()}>
           <div class="actions">
             <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
+            <Show when={fetches.able}><button class="btn" onClick={() => setLinking(folderId())}>From a link</button></Show>
             <button class="btn" onClick={newHere}>New folder</button>
           </div>
         </Show>
@@ -947,8 +954,8 @@ export function Files(p: { recent?: boolean }) {
         </button>
         <Menu
           label="Upload"
-          items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }]}
-          onSelect={(id) => (id === "files" ? pick : pickFolder).click()}
+          items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }, ...(fetches.able ? [{ id: "link", label: "From a link", icon: "link", rule: true }] : [])]}
+          onSelect={(id) => (id === "link" ? setLinking(folderId()) : (id === "files" ? pick : pickFolder).click())}
           trigger={(t) => (
             <button {...t} class="btn" classList={{ primary: !bare() }} aria-label="Upload" disabled={!writable() || p.recent} title={p.recent ? "Open a folder first" : writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
               <Icon name="upload" />
@@ -959,6 +966,8 @@ export function Files(p: { recent?: boolean }) {
         <input ref={pick} type="file" multiple hidden onChange={(e) => (fromInput(e.currentTarget.files), (e.currentTarget.value = ""))} />
         <input ref={pickFolder} type="file" hidden {...{ webkitdirectory: true }} onChange={(e) => (fromInput(e.currentTarget.files), (e.currentTarget.value = ""))} />
       </div>
+      <Show when={linking()}><FromLink folder={linking()} onClose={() => setLinking("")} /></Show>
+      <Show when={unzipping()}>{(e) => <FromLink folder={e().parent ?? folderId()} zip={{ id: e().id, name: e().name }} onClose={() => setUnzipping(undefined)} />}</Show>
       <Halves cover={cover() && !!file()} taps={picking()} upper={<Upper />} bar={<FolderBar />}>
         <Show when={!narrow()}>
           <For each={above1().map((d) => d.id)}>

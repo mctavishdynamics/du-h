@@ -742,6 +742,40 @@ CREATE TABLE closure_keys (
     gone_at TIMESTAMPTZ
 );
 "#,
+    // 20: files that the server downloads from the web for a person. The
+    // record is encrypted for the devices of the vault, the facts of a file
+    // for its version key, and neither the link nor the order is here. Of the
+    // ticket of the fetcher there is only the digest.
+    r#"
+CREATE TABLE fetches (
+    fetch_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    device_id BYTEA NOT NULL,
+    ticket_digest BYTEA NOT NULL UNIQUE,
+    record BYTEA NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'fetching', 'fetched', 'failed')),
+    reason TEXT,
+    bytes BIGINT NOT NULL DEFAULT 0,
+    lease BYTEA,
+    lease_until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_activity TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX fetches_by_vault ON fetches (vault_id, created_at);
+CREATE TABLE fetch_files (
+    fetch_id BYTEA NOT NULL REFERENCES fetches(fetch_id) ON DELETE CASCADE,
+    file_index INTEGER NOT NULL,
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    facts BYTEA,
+    PRIMARY KEY (fetch_id, file_index)
+);
+CREATE INDEX fetch_files_by_session ON fetch_files (session_id);
+"#,
+    // 21: a ZIP file of the vault that the fetcher unzips. The ticket of the
+    // download reads this one version, with the manifest of this digest.
+    r#"
+ALTER TABLE fetches ADD COLUMN source_version BYTEA, ADD COLUMN source_manifest BYTEA;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

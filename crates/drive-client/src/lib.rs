@@ -29,8 +29,8 @@ pub mod view;
 pub use epochs::GrantEnvelope;
 pub use session::{create_vault, split_path, Created, Session, StagedVersion};
 pub use stage::{
-    content_type, plan_listing, seal_segment, ListedEntry, PlanEntry, SealedSegment, SourceHasher,
-    SourceHashes, UploadReport,
+    content_type, plan_listing, seal_segment, seal_segment_for, ListedEntry, PlanEntry,
+    SealedSegment, SourceHasher, SourceHashes, UploadReport,
 };
 pub use store::{DirectUpload, MemoryStore, Reservation, Store, VersionUpload};
 

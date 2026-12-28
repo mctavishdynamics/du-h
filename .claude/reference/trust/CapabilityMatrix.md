@@ -54,6 +54,17 @@ maintain: Nothing.
 delete: Nothing.
 ```
 
+## Fetcher
+
+```
+read: What a website sends for a link that a person gave, while it passes through. Of what is stored, one ZIP file that a person lent it the version key of, until it is unzipped.
+change: Write encrypted segments into the upload sessions of one download. It signs nothing, so that nothing of it is in the vault before a device with contribute signed it.
+grant: Nothing.
+recover: Nothing.
+maintain: Nothing.
+delete: Nothing.
+```
+
 ## Contributor
 
 ```

@@ -48,7 +48,7 @@ services:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
     secrets: [database-url, oidc-client-secret, alerts-url, heartbeat-url, customer-storage-key]
-    networks: [front, back, convert]
+    networks: [front, back, convert, fetch]
     depends_on:
       database: { condition: service_healthy }
 
@@ -82,6 +82,29 @@ services:
     cpu_shares: 256
     # It reaches the service, and nothing else.
     networks: [convert]
+
+  # Downloads a link from the web for a person who asks for it, and encrypts it
+  # as it comes with the public halves of the keys: it holds no key that opens
+  # a file. It is off: "Download links on the server" in deploy/README.md says
+  # what it can read, and how to switch it on.
+  fetcher:
+    <<: *contained
+    profiles: [fetch]
+    image: drive-fetcher
+    build: { context: .., dockerfile: deploy/Containerfile, target: fetcher }
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10004:10004"
+    command: ["--service", "http://service:8080"]
+    # In memory, which never goes to a disk: no swap and no core dump.
+    mem_limit: ${FETCHER_MEMORY:-1536m}
+    memswap_limit: ${FETCHER_MEMORY:-1536m}
+    ulimits: { core: 0 }
+    cpu_shares: 256
+    # The service, and the web. It refuses every address that is not a public
+    # one, also behind a redirect; the database is on neither network.
+    networks: [fetch, web]
 
   database:
     <<: *contained
@@ -160,6 +183,9 @@ networks:
   # The database is reachable by the service alone.
   back: { internal: true }
   convert: { internal: true }
+  fetch: { internal: true }
+  # The way of the fetcher to the web, which nothing else is on.
+  web:
 
 volumes:
   caddy-data:

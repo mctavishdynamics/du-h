@@ -52,7 +52,7 @@ impl Drive {
     }
 
     /// The folder on screen, or why nothing can be added to it.
-    fn upload_folder(&mut self, cx: &mut Context<Self>) -> Option<String> {
+    pub(super) fn upload_folder(&mut self, cx: &mut Context<Self>) -> Option<String> {
         if self.can_add() {
             return Some(self.list.folder.clone());
         }
