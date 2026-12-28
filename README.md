@@ -2,7 +2,7 @@
 
 A self-hosted drive for large files whose clients encrypt before anything leaves the
 computer. The server stores ciphertext and coordinates; it holds no key, unless you
-let it convert one video while you watch. A file that you tell it to download from a link passes
+let it convert one video or song while you play it. A file that you tell it to download from a link passes
 through it before it is encrypted, and it can unzip one ZIP file that you lend it. An operator
 switches these on. With the
 recovery kit and a copy of the stored objects, every file and version comes back without

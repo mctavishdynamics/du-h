@@ -40,8 +40,8 @@ export anchor Actors:
         An enrolled device that runs unattended on a machine that the owner
         controls, with a narrow grant for media, index or verification work.
     converter:
-        A program beside the service that converts one video at a time while a
-        person watches it. It acts only with the permission of that person, and
+        A program beside the service that converts one video or song at a time
+        while a person plays it. It acts only with the permission of that person, and
         whoever runs the server can see what it sees.
     recoveryHolder:
         Whoever holds a recovery key file of the vault. With read access to the

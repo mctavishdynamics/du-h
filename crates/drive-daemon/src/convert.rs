@@ -1,6 +1,6 @@
 //! The converter of a server: a program beside the service that makes a
-//! smaller stream of one video while a person watches it. A client lends it
-//! the version key of that video, sealed for a key pair that exists only in
+//! smaller stream of one video or song while a person plays it. A client lends it
+//! the version key of that file, sealed for a key pair that exists only in
 //! the memory of this process. It has no database, no keystore and no journal,
 //! reads the encrypted objects through the service, and gives every answer
 //! encrypted. When a conversion ends, its key and all it made are dropped.
@@ -18,14 +18,14 @@ use drive_archive::archive::Archive;
 use drive_archive::crypto::{self, Identity, Recipient};
 use drive_archive::model::{Manifest, ManifestSecret, OpenedManifest, SegmentRef};
 use drive_archive::{ArchiveError, Digest, Id};
-use drive_protocol::conversion::{Facts, Grant, GRANT_BYTES, PIECE_BYTES};
+use drive_protocol::conversion::{Facts, Grant, GRANT_BYTES, PIECE_BYTES, SOUND};
 use serde_json::{json, Value};
 
 use crate::player::Ranges;
 use crate::proxy::{LOW, STANDARD};
 use crate::reel::{Form, Reel};
 
-/// Videos at a time.
+/// Files at a time.
 const MOST: usize = 2;
 /// Without a request for this long the player is gone.
 const IDLE: Duration = Duration::from_secs(3 * 60);
@@ -465,18 +465,38 @@ impl Converter {
             failed(e)
         })?;
         let f = reel.facts();
-        if !f.pictures {
+        let song = grant.lines == SOUND;
+        if !(if song { f.sound } else { f.pictures }) {
             stop.store(true, Ordering::Relaxed);
-            return Err(failed("the file has no pictures that move".into()));
+            return Err(failed("the file has nothing of what was asked".into()));
         }
-        let form = form(f.width, f.height, grant.lines);
-        let sound = if f.sound { ", mp4a.40.2" } else { "" };
-        let facts = Facts {
-            milliseconds: (f.seconds * 1000.) as u64,
-            width: form.width.into(),
-            height: form.height.into(),
-            content_type: format!("video/mp4; codecs=\"avc1.640028{sound}\""),
-            rate: (f.rate.min(30.) * 1000.).round() as u64,
+        let milliseconds = (f.seconds * 1000.) as u64;
+        let (form, facts) = if song {
+            let form = Form {
+                width: 0,
+                height: 0,
+                bitrate: 0,
+                audio: STANDARD.audio,
+            };
+            let facts = Facts {
+                milliseconds,
+                width: 0,
+                height: 0,
+                content_type: "audio/mp4; codecs=\"mp4a.40.2\"".into(),
+                rate: 0,
+            };
+            (form, facts)
+        } else {
+            let form = form(f.width, f.height, grant.lines);
+            let sound = if f.sound { ", mp4a.40.2" } else { "" };
+            let facts = Facts {
+                milliseconds,
+                width: form.width.into(),
+                height: form.height.into(),
+                content_type: format!("video/mp4; codecs=\"avc1.640028{sound}\""),
+                rate: (f.rate.min(30.) * 1000.).round() as u64,
+            };
+            (form, facts)
         };
         let conversion = Conversion {
             device: device.into(),

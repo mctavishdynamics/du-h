@@ -291,13 +291,13 @@ restore test in the new one has passed.
 
 ## Convert videos on the server
 
-A server keeps ciphertext and cannot make a video smaller for a slow connection. The converter
-changes that for one video at a time, and only for a person who allows it in the player: it gets the
-key of that one version, sends a stream of up to 720 or 360 lines while the person watches, and
+A server keeps ciphertext and cannot make a video or a song smaller for a slow connection. The converter
+changes that for one file at a time, and only for a person who allows it in the player: it gets the
+key of that one version, sends a stream of up to 720 or 360 lines, or of a song at 128 kbit/s, while the person plays it, and
 forgets the key at the end, on a lock, after 3 minutes without a player, and at a restart.
 
-Know what it means before you switch it on. While somebody watches, whoever controls this server can
-read that video and could copy its key. A copied key goes on opening that version of that file. The
+Know what it means before you switch it on. While somebody plays it, whoever controls this server can
+read that file and could copy its key. A copied key goes on opening that version of that file. The
 converter has no volume, no swap, no core dump, no way to the internet or the database, and writes no
 key or name into a log; but nobody can prove from outside that a server really forgets. Without it,
 a [worker](#a-worker) at home makes smaller copies, and the server never reads anything.

@@ -389,11 +389,17 @@ export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void },
   let turn = 0;
   let buffer: SourceBuffer;
   const sleep = () => new Promise((r) => setTimeout(r, 100));
-  const done = async (work: () => void) => {
-    while (buffer.updating) await sleep();
-    work();
-    while (buffer.updating) await sleep();
+  /** Until the browser took what it was given. */
+  const idle = async () => {
+    while (buffer.updating) await Promise.race([new Promise((r) => buffer.addEventListener("updateend", r, { once: true })), sleep()]);
   };
+  const done = async (work: () => void) => {
+    await idle();
+    work();
+    await idle();
+  };
+  /** Where a run begins of which nothing is ready yet. */
+  let begins: number | undefined;
   /** The end of what is ready at the place where the video is. */
   const ready = () => {
     const { buffered, currentTime: at } = video;
@@ -402,10 +408,11 @@ export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void },
   const go = async (at: number) => {
     const mine = ++turn;
     const gone = () => mine !== turn;
+    begins = at;
     try {
       // Only one stretch is ready at a time, so what follows it is never
       // missing.
-      while (buffer.updating) await sleep();
+      await idle();
       if (gone()) return;
       if (media.readyState === "open") buffer.abort();
       await done(() => buffer.remove(0, Infinity));
@@ -424,6 +431,7 @@ export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void },
           if (gone()) return;
           try {
             await done(() => buffer.appendBuffer(piece));
+            if (!gone() && video.buffered.length) begins = undefined;
             break;
           } catch (e) {
             // A long wait makes room.
@@ -432,12 +440,16 @@ export function roll(tape: Tape, video: HTMLVideoElement, on: { error(): void },
           }
         }
       }
-      if (!gone() && media.readyState === "open") media.endOfStream();
+      if (gone()) return;
+      begins = undefined;
+      if (media.readyState === "open") media.endOfStream();
     } catch {
       if (!gone()) on.error();
     }
   };
   const seek = () => {
+    // The place where a run begins already is not another one.
+    if (begins !== undefined && Math.abs(video.currentTime - begins) < 0.05) return;
     if (ready() === undefined) void go(video.currentTime);
   };
   // Firefox can miss what arrives while it goes to a place whose data was

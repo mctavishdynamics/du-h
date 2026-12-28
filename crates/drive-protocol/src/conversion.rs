@@ -4,10 +4,10 @@
 //! A grant, with the field encoding of the archive format: 1 vault id (id), 2
 //! version id (id), 3 digest of the manifest (digest), 4 the version key
 //! (bytes), 5 the public key for the answers (text), 6 the most lines of the
-//! picture (u64). It is age ciphertext for the key that the converter made
+//! picture (u64), or 0 for the sound alone. It is age ciphertext for the key that the converter made
 //! when it started. The facts: 1 length in milliseconds (u64), 2 width (u64),
 //! 3 height (u64), 4 the type for a media source (text), 5 pictures in a
-//! thousand seconds (u64). The facts and each piece are age ciphertext for the public key of the grant.
+//! thousand seconds (u64). Of a sound, 2, 3 and 5 are 0. The facts and each piece are age ciphertext for the public key of the grant.
 
 use drive_archive::crypto::{self, Identity, Recipient};
 use drive_archive::encoding::{decode, Encoder};
@@ -23,6 +23,8 @@ pub const PIECE_BYTES: usize = 32 << 20;
 
 /// The heights that a person can choose.
 pub const HEIGHTS: [u64; 2] = [720, 360];
+/// In the place of a height: only the sound comes back.
+pub const SOUND: u64 = 0;
 
 pub struct Grant {
     pub vault: Id,
@@ -52,7 +54,7 @@ impl Grant {
         let key = std::str::from_utf8(f.bytes(4)?)
             .map_err(|_| ArchiveError::malformed("the version key is no text"))?;
         let lines = f.u64(6)?;
-        if !HEIGHTS.contains(&lines) {
+        if lines != SOUND && !HEIGHTS.contains(&lines) {
             return Err(ArchiveError::invalid("the grant asks for another height"));
         }
         Ok(Self {
@@ -121,9 +123,15 @@ mod tests {
         assert_eq!(back.key.recipient(), grant.key.recipient());
         assert_eq!((back.version, back.lines), (grant.version, 360));
         assert!(Grant::open(&sealed, &Identity::generate()).is_err());
+        let song = Grant {
+            lines: SOUND,
+            ..grant
+        };
+        let sealed = song.seal(&converter.recipient());
+        assert_eq!(Grant::open(&sealed, &converter).unwrap().lines, SOUND);
         let odd = Grant {
             lines: 5000,
-            ..grant
+            ..song
         };
         assert!(Grant::open(&odd.seal(&converter.recipient()), &converter).is_err());
 

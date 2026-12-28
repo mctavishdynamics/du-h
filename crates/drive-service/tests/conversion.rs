@@ -324,6 +324,38 @@ fn a_window_plays_what_the_server_converts() {
     }
     assert_eq!(held(), 1);
 
+    // A song comes as its sound alone, small, from any place, and takes the
+    // place of the video. Its cover is no picture that moves.
+    let song = w.dir.path().join("song.flac");
+    let st = Command::new("/usr/bin/ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+        .args(["sine=frequency=440:sample_rate=44100", "-t", "60"])
+        .arg(&song)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    desk.ok(&["upload", &desk.at("song.flac"), "/", "--wait"]);
+    let refused = json!({"op": "play", "path": "/song.flac", "server": 360});
+    assert!(desk.call(refused).is_err());
+    let ask_song = json!({"op": "play", "path": "/song.flac", "server": 0});
+    let told = desk.call(ask_song).unwrap();
+    let facts = Facts::told(&told).unwrap();
+    assert!(!facts.pictures && (facts.seconds - 60.).abs() < 0.2);
+    let song_url = told["url"].as_str().unwrap();
+    let reel = Reel::lent(&drive, &run, song_url, facts).unwrap();
+    for at in [0., 57., 30.] {
+        let mut take = reel.start(at).unwrap();
+        until("something to hear", || take.look(at).more);
+        let mut heard = vec![0; 4800];
+        until("the sound of the song", || {
+            take.sound().fill(&mut heard, Some(1.));
+            heard.iter().any(|s| s.unsigned_abs() > 500)
+        });
+    }
+    assert_eq!(held(), 1);
+    let url = desk.call(ask.clone()).unwrap()["url"].clone();
+    let url = url.as_str().unwrap();
+
     // Stopped, or locked: the server holds nothing any more. An end that
     // names another address ends nothing.
     let stop = |url: &str| {

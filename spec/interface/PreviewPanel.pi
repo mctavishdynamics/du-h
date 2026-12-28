@@ -14,8 +14,8 @@ export anchor PreviewPanel extends Surface:
             controls, the choice of quality and one line that says what plays.
             There is no button that ends the player: pause and another file do
             that.
-        - For an audio file the same player without pictures and without the
-            choice of quality.
+        - For an audio file the same player without pictures. Its choice is the
+            original or the smaller form that a server makes.
         - In the choice of quality every quality is always there. Where a server
             has the converter of @{ServerConversion}, it also reaches the
             qualities without a stored copy, after a question that says what the

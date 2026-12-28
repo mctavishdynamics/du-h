@@ -2,7 +2,7 @@
 
 ## Description
 
-How a person lets the server convert one video while they watch it on a slow connection. Only here, and for a ZIP file under [RemoteDownload](../transfer/RemoteDownload.md#remote-download), does a program of the server hold a key of a vault. It needs the permission of the person for each video, and nothing of it is kept.
+How a person lets the server convert one video or one song while they play it on a slow connection. What is said of a video holds for a song too, where the part about songs says nothing else. Only here, and for a ZIP file under [RemoteDownload](../transfer/RemoteDownload.md#remote-download), does a program of the server hold a key of a vault. It needs the permission of the person for each video, and nothing of it is kept.
 
 ## Permission
 
@@ -25,6 +25,13 @@ How a person lets the server convert one video while they watch it on a slow con
 - The client asks for one piece after the other from a place on. A jump starts the conversion anew at that place. The converter works only a few pieces ahead and then waits.
 - The client keeps up to about half a minute ready ahead, so that a slow answer does not interrupt the sound. When nothing is ready any more, a desktop collects a few pieces before it goes on.
 - The player shows all the time that the server converts and can read the video. It ends when the person leaves the video or chooses the original.
+
+## Songs
+
+- An audio file has one smaller form: only its sound, as AAC with 128 kbit/s in fragmented MP4, whatever its own form is. A cover in the file is not sent.
+- It comes in pieces of about two seconds, so the first sound waits for no more of the file than the server reads for itself. An original is verified in whole encrypted objects of up to some megabytes, and the first of them has to arrive before anything sounds.
+- The person agrees for each song, in the same words. The next song asks again.
+- A song counts among the conversions of the server as a video does.
 
 ## End
 

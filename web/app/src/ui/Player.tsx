@@ -4,7 +4,7 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, Index, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import type { Entry } from "../core/types";
 import * as streams from "../core/streams";
-import { convertible, type Lines } from "../core/lent";
+import { convertible, SONG, type Lines } from "../core/lent";
 import { Lend } from "./Lend";
 import { Icon, kindOf } from "./parts";
 import { attempt, core, offline } from "./store";
@@ -15,8 +15,11 @@ type Has = Record<streams.Wanted | "small" | "fine", boolean>;
 
 /** The qualities to choose from, with the copy that holds each. */
 const QUALITIES = [[0, "Original", "original"], [720, "720p", "copy"], [360, "360p", "low"]] as const;
+/** A song has no stored copy: only the server makes the smaller form. */
+const SONGS = [[0, "Original", "original"], [SONG, `${SONG}k`, "low"]] as const;
 const LINES: Record<streams.Wanted, 0 | Lines> = { original: 0, copy: 720, low: 360 };
 const NO_COPY = "There is no smaller copy yet. A computer of this vault with FFmpeg makes it.";
+const NO_SERVER = "This server does not convert songs, or cannot be asked now.";
 const FINE = "The original is as small as this already.";
 /** The browser says that the person saves data, or that the line is slow. */
 const slow = () => {
@@ -140,6 +143,7 @@ export function Player(p: {
   let box: HTMLDivElement | undefined;
   const moves = p.entry.media === "video-poster";
   const version = p.entry.version!;
+  const qualities = moves ? QUALITIES : SONGS;
   const [started, setStarted] = createSignal(false);
   /** The person wants it to go on. */
   const [goes, setGoes] = createSignal(false);
@@ -159,7 +163,7 @@ export function Player(p: {
   const [served, setServed] = createSignal<{ width: number; height: number }>();
   /** Why the server stopped, beside the player that goes on without it. */
   const [ended, setEnded] = createSignal("");
-  const [able] = createResource(() => moves && !offline(), (yes) => yes && convertible(core));
+  const [able] = createResource(() => !offline(), (yes) => yes && convertible(core));
   const [sheet, setSheet] = createSignal<Sheet>();
   let gone = false;
   let release = () => {};
@@ -242,7 +246,10 @@ export function Player(p: {
   /** What plays, from where, and who can read it. */
   const words = createMemo(() => {
     const [to, got, is] = [lent(), served(), playing()];
-    if (to) return got ? `Converted live by the server, ${got.width} by ${got.height}. It can read this video until you choose Original or leave it.` : "The server opens the video…";
+    if (to) {
+      const [it, form] = moves ? ["video", `${got?.width} by ${got?.height}`] : ["song", `${SONG} kbit/s`];
+      return got ? `Converted live by the server, ${form}. It can read this ${it} until you choose Original or leave it.` : `The server opens the ${it}…`;
+    }
     const why = ended() && `${ended()} `;
     if (error()) return why;
     if (!is) return why + (started() ? "Opening…" : !moves || !has() ? "" : shown() ? "Plays the smaller copy." : "Plays the original.");
@@ -254,8 +261,8 @@ export function Player(p: {
   const place = () => goOn || next || (video?.isConnected && !video.ended && video.currentTime < video.duration - 1 ? video.currentTime : 0);
   const begin = () => batch(() => (setGoes(true), setStarted(true)));
   const choose = (lines: 0 | Lines) => {
-    const form = QUALITIES.find((q) => q[0] === lines)![2];
-    if (lines && !has()?.[form]) {
+    const form = qualities.find((q) => q[0] === lines)![2];
+    if (lines && (!moves || !has()?.[form])) {
       if (!lent()) return setAsks(lines);
       return batch(() => (setGoes(true), setLent({ lines, from: place() })));
     }
@@ -294,7 +301,7 @@ export function Player(p: {
       setServed(got);
       const from = next || to.from;
       next = 0;
-      const r = roll(got.tape, video!, { error: () => failed("The server no longer sends this video. It forgets a video after a pause of a few minutes.") }, from, true);
+      const r = roll(got.tape, video!, { error: () => failed(`The server no longer sends this ${moves ? "video" : "song"}. It forgets a file after a pause of a few minutes.`) }, from, true);
       release = r.stop;
       setSrc(r.url);
     } catch (e) {
@@ -427,18 +434,16 @@ export function Player(p: {
             <Show when={words()}><i class="lamp" classList={{ read: !!lent() }} /></Show>
             <span>{words()}</span>
           </p>
-          <Show when={moves}>
-            <div class="seg words quality" role="group" aria-label="Quality">
-              <For each={QUALITIES}>
+          <div class="seg words quality" role="group" aria-label="Quality">
+              <For each={qualities}>
                 {([lines, name, form]) => {
                   const is = () => shown() === lines;
-                  const may = () => is() || !lines || !!has()?.[form] || !!able();
-                  const why = () => (may() ? undefined : (lines === 720 ? has()?.fine : has()?.small) ? FINE : NO_COPY);
+                  const may = () => is() || !lines || (moves && !!has()?.[form]) || !!able();
+                  const why = () => (may() ? undefined : !moves ? NO_SERVER : (lines === 720 ? has()?.fine : has()?.small) ? FINE : NO_COPY);
                   return <button type="button" aria-pressed={is()} disabled={!may() || offline()} title={why()} onClick={() => (!is() || !started() || ended()) && choose(lines)}>{name}</button>;
                 }}
               </For>
-            </div>
-          </Show>
+          </div>
           <Show when={moves}>{key(whole() ? "shrink" : "full", whole() ? "Leave full screen" : "Full screen", full)}</Show>
         </div>
       </div>

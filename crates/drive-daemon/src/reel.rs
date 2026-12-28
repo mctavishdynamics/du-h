@@ -226,8 +226,11 @@ impl Facts {
         }
     }
 
-    /// Those of a video that the server converts, as the daemon tells them.
+    /// Those of a file that the server converts, as the daemon tells them.
     pub fn told(v: &Value) -> Result<Self, String> {
+        if v["width"] == 0 && v["sound"] == true {
+            return Ok(Self::of_sound(v["seconds"].as_f64().unwrap_or(0.)));
+        }
         let edge = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
         let (Some(width), Some(height)) = (edge("width"), edge("height")) else {
             return Err("the measures of the video".into());
@@ -278,7 +281,8 @@ fn args(f: &Facts, at: f64, there: bool, sound: &str) -> Vec<String> {
     a.into_iter().map(String::from).collect()
 }
 
-/// The measures and rates of a stream for a slow connection.
+/// The measures and rates of a stream for a slow connection. Without a width
+/// it is the sound alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Form {
     pub width: u32,
@@ -302,7 +306,12 @@ fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
     let mut a = text(&["-loglevel", "error", "-nostdin"]);
     a.extend(text(&["-filter_threads", &threads, "-threads", &threads]));
     a.extend(text(&["-ss", &format!("{at:.3}")]));
-    a.extend(text(&["-i", SOURCE, "-map", "0:V:0", "-map", "0:a:0?"]));
+    a.extend(text(&["-i", SOURCE]));
+    let song = to.width == 0;
+    a.extend(text(match song {
+        true => &["-map", "0:a:0"],
+        false => &["-map", "0:V:0", "-map", "0:a:0?"],
+    }));
     a.extend(text(&[
         "-sn",
         "-dn",
@@ -311,6 +320,46 @@ fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
         "-map_chapters",
         "-1",
     ]));
+    if !song {
+        a.extend(picture_args(f, to, &threads));
+    }
+    a.extend(text(&[
+        "-c:a",
+        "aac",
+        "-b:a",
+        &to.audio.to_string(),
+        "-ac",
+        "2",
+    ]));
+    a.extend(text(&[
+        "-ar",
+        "48000",
+        "-af",
+        "aresample=async=1:first_pts=0",
+    ]));
+    if song {
+        // Every packet of a sound is a key, so the time cuts the fragments.
+        // They are small, and each goes out as soon as it is whole.
+        a.extend(text(&["-movflags", "empty_moov+default_base_moof"]));
+        a.extend(text(&["-frag_duration", "2000000", "-flush_packets", "1"]));
+    } else {
+        a.extend(text(&[
+            "-movflags",
+            "empty_moov+default_base_moof+frag_keyframe",
+        ]));
+        // By itself a fragment has all its pictures before all its sound. A
+        // player that reads only as far as it has room for pictures then gets
+        // the sound when its time is over.
+        a.extend(text(&["-frag_interleave", "8"]));
+    }
+    a.extend(text(&["-f", "mp4", "pipe:1"]));
+    a
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn picture_args(f: &Facts, to: &Form, threads: &str) -> Vec<String> {
+    let text = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let mut a = Vec::new();
     let filter = format!(
         "{}scale={}:{}:flags=bilinear,setsar=1,format=yuv420p",
         if f.hdr { TONE } else { "" },
@@ -318,7 +367,7 @@ fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
         to.height
     );
     a.extend(text(&["-vf", &filter, "-fpsmax", "30", "-c:v", "libx264"]));
-    a.extend(text(&["-threads", &threads]));
+    a.extend(text(&["-threads", threads]));
     a.extend(text(&[
         "-preset",
         "veryfast",
@@ -337,29 +386,6 @@ fn form_args(f: &Facts, at: f64, to: &Form) -> Vec<String> {
         "-bf",
         "0",
     ]));
-    a.extend(text(&[
-        "-c:a",
-        "aac",
-        "-b:a",
-        &to.audio.to_string(),
-        "-ac",
-        "2",
-    ]));
-    a.extend(text(&[
-        "-ar",
-        "48000",
-        "-af",
-        "aresample=async=1:first_pts=0",
-    ]));
-    a.extend(text(&[
-        "-movflags",
-        "empty_moov+default_base_moof+frag_keyframe",
-    ]));
-    // By itself a fragment has all its pictures before all its sound. A player
-    // that reads only as far as it has room for pictures then gets the sound
-    // when its time is over.
-    a.extend(text(&["-frag_interleave", "8"]));
-    a.extend(text(&["-f", "mp4", "pipe:1"]));
     a
 }
 

@@ -6,8 +6,9 @@ from ./MediaDefaults import MediaDefaults
 
 export anchor ServerConversion:
     description:
-        How a person lets the server convert one video while they watch it on a
-        slow connection. Only here, and for a ZIP file under @{RemoteDownload},
+        How a person lets the server convert one video or one song while they
+        play it on a slow connection. What is said of a video holds for a song
+        too, where the part about songs says nothing else. Only here, and for a ZIP file under @{RemoteDownload},
         does a program of the server hold a key of a vault. It needs the
         permission of the person for each video, and nothing of it is kept.
     permission:
@@ -59,6 +60,17 @@ export anchor ServerConversion:
         - The player shows all the time that the server converts and can read
             the video. It ends when the person leaves the video or chooses the
             original.
+    songs:
+        - An audio file has one smaller form: only its sound, as AAC with
+            {MediaDefaults.proxyAudioKbit} kbit/s in fragmented MP4, whatever
+            its own form is. A cover in the file is not sent.
+        - It comes in pieces of about two seconds, so the first sound waits for
+            no more of the file than the server reads for itself. An original is
+            verified in whole encrypted objects of up to some megabytes, and
+            the first of them has to arrive before anything sounds.
+        - The person agrees for each song, in the same words. The next song asks
+            again.
+        - A song counts among the conversions of the server as a video does.
     end:
         - The converter forgets the key and all that it made when the player
             stops, another video starts, the device locks, no request comes for

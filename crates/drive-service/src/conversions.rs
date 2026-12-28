@@ -90,7 +90,7 @@ fn no_converter() -> Problem {
     Problem::new(
         StatusCode::NOT_FOUND,
         "noConverter",
-        "this server converts no videos",
+        "this server converts no files",
     )
 }
 
@@ -191,7 +191,7 @@ pub async fn start(
         Ok((409, _)) => refused(
             StatusCode::CONFLICT,
             "converterBusy",
-            "the server converts as many videos as it may at once",
+            "the server converts as many files as it may at once",
         ),
         Ok((412, _)) => refused(
             StatusCode::CONFLICT,

@@ -281,8 +281,11 @@ cannot read them.
   larger with its time, and press to go there. Until a computer has made these pictures, a plain line stands there
   and works the same way.
 - **Listen to a song.** Press an audio file and then the play key, in the browser or in the desktop app on Linux.
-  The controls are those of a video, without pictures and without a quality: the original always plays. It stops
-  when you select another file. In a browser, a few forms such as AIFF play only where the browser knows them.
+  The controls are those of a video, without pictures. It stops when you select another file. In a browser, a few
+  forms such as AIFF play only where the browser knows them, or from the server.
+- **Start a song sooner.** The original has to arrive in parts of up to 8 MB before it sounds. On a slow connection
+  choose **128k** below the song: the server then sends it in parts of two seconds. That works only where the operator
+  switched on the converter. The app asks first for each song, for the same reasons and with the same limits as for a video below.
 - **Watch without a copy.** The desktop app on Linux plays nearly every video itself, straight from the original.
   A browser plays what it can decode. The page repacks or converts the rest while it plays, such as the recording
   of a camera (`.mts`), an old `.avi`, `.wmv` or `.flv`, and Dolby or DTS sound. That is work for the computer in

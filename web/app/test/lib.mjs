@@ -49,6 +49,8 @@ export async function browser(name, prefs = {}) {
       // Firefox then ends requests that wait.
       "network.notify.changed": false,
       ...(process.env.DARK ? { "ui.systemUsesDarkTheme": 1 } : {}),
+      // Nobody has to hear the tests.
+      "media.volume_scale": "0.0",
       ...prefs,
     },
   });

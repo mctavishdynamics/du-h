@@ -15,14 +15,16 @@ export anchor ConversionProtocol:
         startConversion:
             needs:
                 The version and the grant, encrypted for the public key of the
-                converter.
+                converter. The grant names the most lines of the pictures, or 0
+                for the sound alone.
             returns:
                 The conversion and its encrypted facts: length, width, height
-                and codecs. An earlier conversion of the same device ends.
+                and codecs. Of a sound alone the measures are 0. An earlier conversion of the same device ends.
             errors:
                 converterBusy; converterRestarted when the grant is for an
                 earlier key; conversionFailed when the grant does not open the
-                version or the version is no video.
+                version, or the version has no pictures that move, or no sound
+                where only that was asked for.
         readPiece:
             needs:
                 The conversion, the number of the run, the place where the run

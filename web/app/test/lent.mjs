@@ -13,6 +13,8 @@ execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i"
   "-f", "lavfi", "-i", "sine=duration=70", "-t", "70", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "34", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "aac", join(files, "film.mp4")]);
 execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-ss", "35", "-i", join(files, "film.mp4"), "-t", "20", "-c:v", "mpeg4", "-c:a", "ac3", join(files, "old.avi")]);
 
+execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=60:r=44100", "-ac", "2", join(files, "song.wav")]);
+
 const SAYS = "Converted live by the server";
 /** The keys of the qualities: which is pressed in, and which can be. */
 const keys = (p) => p.$$eval(".quality button", (all) => all.map((b) => `${b.textContent}${b.disabled ? " off" : ""}${b.ariaPressed === "true" ? " on" : ""}`).join(", "));
@@ -30,8 +32,8 @@ const seen = async (p, places, wide, long) => {
 
 await steps("lent", {}, async (p) => {
   await newVault(p);
-  await choose(p, ["film.mp4", "old.avi"]);
-  await row(p, "old.avi");
+  await choose(p, ["film.mp4", "old.avi", "song.wav"]);
+  await row(p, "song.wav");
   await pick(p, "film.mp4");
   // The choice is there before anything plays.
   await shows(p, "Original on, 720p off, 360p off");
@@ -58,6 +60,23 @@ await steps("lent", {}, async (p) => {
   step("a server without a converter offers nothing");
 
   await help("start");
+  await pick(p, "song.wav");
+  await shows(p, "Original on, 128k");
+  await press(p, "128k");
+  await see(p, "could copy its key");
+  await shot(p, "song-question");
+  await press(p, "Play at 128k");
+  await see(p, `${SAYS}, 128 kbit/s`);
+  await until("the song sounds", () => p.$eval(".panel video", (v) => v.currentTime > 0.5 && !v.paused));
+  await p.$eval(".panel video", (v) => (v.currentTime = 50));
+  await until("the end of the song", () => p.$eval(".panel video", (v) => v.currentTime > 50.5 && Math.abs(v.duration - 60) < 0.5));
+  await shows(p, "Original, 128k on");
+  await shot(p, "song-from-the-server");
+  await press(p, "Original");
+  await see(p, "Original, ");
+  await help("idle");
+  step("the server sends a song at 128 kbit/s and forgets it");
+
   await pick(p, "film.mp4");
   await press(p, "Play");
   await shows(p, "Original on, 720p, 360p");

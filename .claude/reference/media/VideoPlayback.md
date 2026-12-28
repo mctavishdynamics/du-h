@@ -43,7 +43,8 @@ How encrypted video and sound play and seek on authorized clients, from a playba
 
 ## Sound
 
-- An audio file plays in the same place and with the same deck as a video, on the web and in the desktop window: the time as a plain line, play and pause, mute and the volume, the place and the length, and what plays. In the place of the pictures is the sign of a sound. It has no quality to choose and no key for the whole screen, because the original always plays, and no server converts it.
+- An audio file plays in the same place and with the same deck as a video, on the web and in the desktop window: the time as a plain line, play and pause, mute and the volume, the place and the length, and what plays. In the place of the pictures is the sign of a sound. It has no key for the whole screen.
+- The quality is the original or 128 kbit/s. The original plays unless the person chooses the other, which has no stored copy: the server converts the song under [ServerConversion](./ServerConversion.md#server-conversion), after the same question as for a video. It begins sooner on a slow connection. Where no server converts, it is shown and cannot be chosen, with the reason.
 - A file is known as sound by its name: MP3, M4A, AAC, FLAC, WAV, AIFF, Ogg, Opus, WMA and Matroska audio. A picture inside it, such as a cover, is no video.
 - Every byte is verified before a decoder sees it, by the same way as for the original of a video.
 - A browser plays what it knows. What it refuses, the page repacks or converts as it does for the sound of a video. Where that is not possible either, the page says so and offers the download.
@@ -62,7 +63,7 @@ How encrypted video and sound play and seek on authorized clients, from a playba
 
 ## Fallback
 
-When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server decodes plaintext, except one video at a time that a person lets it convert under [ServerConversion](./ServerConversion.md#server-conversion).
+When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server decodes plaintext, except one video or song at a time that a person lets it convert under [ServerConversion](./ServerConversion.md#server-conversion).
 
 ## While Uploading
 

@@ -46,7 +46,7 @@ An enrolled device that runs unattended on a machine that the owner controls, wi
 
 ## Converter
 
-A program beside the service that converts one video at a time while a person watches it. It acts only with the permission of that person, and whoever runs the server can see what it sees.
+A program beside the service that converts one video or song at a time while a person plays it. It acts only with the permission of that person, and whoever runs the server can see what it sees.
 
 ## Recovery Holder
 

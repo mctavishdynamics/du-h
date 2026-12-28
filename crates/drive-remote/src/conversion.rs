@@ -1,4 +1,4 @@
-//! A video that the server converts while a person watches it. The client
+//! A video or a song that the server converts while a person plays it. The client
 //! lends the key of that one version, sealed for the converter, and opens
 //! what comes back.
 
@@ -8,16 +8,18 @@ use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::{self, Identity, Recipient};
 use drive_archive::{ArchiveError, Id};
 use drive_client::Session;
-use drive_protocol::conversion::{Facts, Grant, PIECE_BYTES};
+use drive_protocol::conversion::{Facts, Grant, PIECE_BYTES, SOUND};
 use drive_protocol::{self as wire};
 
 use crate::{Failure, RemoteStore, Result, JSON_LIMIT};
 
-/// What the client keeps of a video that it lent. The key for the answers
+/// What the client keeps of a file that it lent. The key for the answers
 /// exists only here.
 pub struct Lent {
     vault: Id,
     version: Id,
+    /// Only the sound was asked for.
+    sound: bool,
     reply: Identity,
     id: String,
 }
@@ -58,6 +60,7 @@ impl Lent {
         let lent = Self {
             vault,
             version: v.version_id,
+            sound: lines == SOUND,
             reply,
             id: String::new(),
         };
@@ -72,6 +75,12 @@ impl Lent {
         self.id = Id::parse_hex(&c.conversion_id)?.hex();
         let f = Facts::open(&c.facts, &self.reply)?;
         let edge = 2..=8192;
+        if self.sound {
+            return match (f.width, f.height, f.rate) {
+                (0, 0, 0) => Ok(f),
+                _ => Err(ArchiveError::invalid("the measures of the sound")),
+            };
+        }
         if !edge.contains(&f.width) || !edge.contains(&f.height) || f.rate == 0 {
             return Err(ArchiveError::invalid("the measures of the video"));
         }
@@ -104,9 +113,9 @@ impl Lent {
 /// Why the server does not convert, in words for a person.
 pub fn why(code: &str) -> Option<&'static str> {
     Some(match code {
-        "noConverter" => "This server does not convert videos.",
-        "converterBusy" => "The server converts as many videos as it can now. Try again later.",
-        "conversionFailed" => "The server cannot convert this video.",
+        "noConverter" => "This server does not convert videos or songs.",
+        "converterBusy" => "The server converts as many files as it can now. Try again later.",
+        "conversionFailed" => "The server cannot convert this file.",
         _ => return None,
     })
 }

@@ -1,11 +1,14 @@
-// A video that the server converts while a person watches it. The worker
+// A video or a song that the server converts while a person plays it. The worker
 // lends the key of the version and opens the pieces; this page plays them.
 
 import type { Core } from "./client";
 import type { Tape } from "./repack";
 import type { Signed } from "./fault";
 
-export type Lines = 720 | 360;
+/** The lines of a video, or the kbit/s of a song. */
+export type Lines = 720 | 360 | 128;
+
+export const SONG = 128;
 
 /** Whether the server has a converter. An offline page offers none. */
 export const convertible = (core: Core): Promise<boolean> => core.convertible().catch(() => false);
@@ -14,7 +17,7 @@ let runs = 0;
 
 /** Lends one version to the server. What comes back plays as any other tape. */
 export async function lend(core: Core, item: string, version: string, lines: Lines) {
-  const facts = await core.lend(item, version, lines);
+  const facts = await core.lend(item, version, lines === SONG ? 0 : lines);
   let back: Signed | undefined = facts.back;
   // The page may be on its way out, and a locked worker signs nothing, so the
   // signed request lies ready.
@@ -28,7 +31,7 @@ export async function lend(core: Core, item: string, version: string, lines: Lin
   addEventListener("pagehide", close);
   const tape: Tape = {
     seconds: facts.seconds, type: facts.type, close,
-    fresh: true, strange: false, pictures: "made", sound: "made",
+    fresh: true, strange: false, pictures: lines === SONG ? "none" : "made", sound: "made",
     async *run(at) {
       const run = ++runs;
       for (let piece = 0; back; piece++) {
