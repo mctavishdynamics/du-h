@@ -3,8 +3,11 @@
 //! This service passes sealed messages between it and the devices, opens an
 //! upload session for each file, takes encrypted segments for them, and keeps
 //! what a device needs to finish. It never sees a link, and nothing gets into
-//! a vault before a device signed it.
+//! a vault before a device signed it. For a ZIP file of the vault that a person
+//! lets the fetcher unzip, it gives it the encrypted segments of that version.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -34,6 +37,47 @@ pub struct Fetcher {
     url: String,
     silent: i32,
     http: reqwest::Client,
+    /// The looks into ZIP files that go on now, by their tickets.
+    looks: Mutex<HashMap<String, Source>>,
+}
+
+/// The one version that a ticket reads.
+#[derive(Clone, Copy)]
+struct Source {
+    vault: Id,
+    version: Id,
+    manifest: Digest,
+}
+
+impl Source {
+    async fn new(state: &AppState, vault: Id, version: &str) -> Result<Self> {
+        let version = parse_id(version)?;
+        let manifest = crate::conversions::manifest_of(state, vault, version).await?;
+        Ok(Self {
+            vault,
+            version,
+            manifest,
+        })
+    }
+}
+
+/// Takes the ticket of a look back when the look ends, however it does.
+struct Looking<'a>(&'a Fetcher, String);
+
+impl Drop for Looking<'_> {
+    fn drop(&mut self) {
+        self.0.looks.lock().expect("looks").remove(&self.1);
+    }
+}
+
+/// Two random identifiers: 256 bits that nobody guesses.
+fn new_ticket() -> String {
+    format!("{}{}", Id::random(), Id::random())
+}
+
+/// What a device needs for a download, and for one that reads a version.
+fn needs(version: Option<&String>) -> u64 {
+    caps::CONTRIBUTE | version.map_or(0, |_| caps::READ)
 }
 
 impl Fetcher {
@@ -53,6 +97,7 @@ impl Fetcher {
             url: c.url.trim_end_matches('/').into(),
             silent: c.silent_seconds.min(86_400) as i32,
             http,
+            looks: Mutex::default(),
         })
     }
 
@@ -136,7 +181,10 @@ pub async fn describe(
     if status != 200 {
         return Err(no_fetcher());
     }
-    Ok(Json(wire::FetcherInfo { public_key }))
+    Ok(Json(wire::FetcherInfo {
+        public_key,
+        unzips: true,
+    }))
 }
 
 /// `POST /vaults/{vault}/fetcher/looks`: what is at a link, both sealed.
@@ -149,23 +197,27 @@ pub async fn look(
     body: Bytes,
 ) -> Result<Json<wire::LinkFound>> {
     let vault = parse_id(&vault)?;
-    vault_auth(
-        &state,
-        vault,
-        &headers,
-        &method,
-        &uri,
-        &body,
-        caps::CONTRIBUTE,
-    )
-    .await?;
+    let req: wire::LookAtLink = body_of(&body)?;
+    let need = needs(req.version_id.as_ref());
+    vault_auth(&state, vault, &headers, &method, &uri, &body, need).await?;
     crate::accounts::may_store(&state, vault, &headers).await?;
     let f = fetcher(&state)?;
-    let req: wire::LookAtLink = body_of(&body)?;
     if req.look.len() > LOOK_BYTES {
         return Err(Problem::bad_request("the look is too large"));
     }
-    let ask = f.http.post(format!("{}/look", f.url)).body(req.look);
+    let mut address = format!("{}/look", f.url);
+    let mut _looking = None;
+    if let Some(version) = &req.version_id {
+        let source = Source::new(&state, vault, version).await?;
+        let ticket = new_ticket();
+        address = format!("{address}/{ticket}");
+        f.looks
+            .lock()
+            .expect("looks")
+            .insert(ticket.clone(), source);
+        _looking = Some(Looking(f, ticket));
+    }
+    let ask = f.http.post(address).body(req.look);
     match f.ask(ask, SEALED_BYTES).await? {
         (200, found) => Ok(Json(wire::LinkFound {
             found: found.to_vec(),
@@ -185,18 +237,10 @@ pub async fn start(
     body: Bytes,
 ) -> Result<Json<wire::FetchInfo>> {
     let vault = parse_id(&vault)?;
-    let (_, who) = vault_auth(
-        &state,
-        vault,
-        &headers,
-        &method,
-        &uri,
-        &body,
-        caps::CONTRIBUTE,
-    )
-    .await?;
-    let f = fetcher(&state)?;
     let req: wire::StartFetch = body_of(&body)?;
+    let need = needs(req.version_id.as_ref());
+    let (_, who) = vault_auth(&state, vault, &headers, &method, &uri, &body, need).await?;
+    let f = fetcher(&state)?;
     let id = parse_id(&req.fetch_id)?;
     if let Some(have) = one(&state, vault, id).await? {
         return Ok(Json(have));
@@ -223,6 +267,10 @@ pub async fn start(
     if open >= MOST {
         return Err(refused(409));
     }
+    let source = match &req.version_id {
+        Some(v) => Some(Source::new(&state, vault, v).await?),
+        None => None,
+    };
     // The former one gives its space back first. Of two devices that start it
     // again only one gets it, and it stays to be seen when this one fails.
     let former = req.replaces.as_deref().map(parse_id).transpose()?;
@@ -230,12 +278,12 @@ pub async fn start(
     if let Some(former) = former {
         give_up(&state, vault, former, lease).await?;
     }
-    // Two random identifiers: 256 bits that nobody guesses.
-    let ticket = format!("{}{}", Id::random(), Id::random());
+    let ticket = new_ticket();
     let new = New {
         fetch: id,
         ticket: Digest::of(ticket.as_bytes()),
         record: req.record,
+        source,
     };
     let all: Vec<(Id, Vec<u64>)> = req
         .files
@@ -282,6 +330,7 @@ pub(crate) struct New {
     fetch: Id,
     ticket: Digest,
     record: Vec<u8>,
+    source: Option<Source>,
 }
 
 impl New {
@@ -293,14 +342,16 @@ impl New {
         sessions: &[Id],
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO fetches (fetch_id, vault_id, device_id, ticket_digest, record, state) \
-             VALUES ($1, $2, $3, $4, $5, 'waiting')",
+            "INSERT INTO fetches (fetch_id, vault_id, device_id, ticket_digest, record, state, \
+             source_version, source_manifest) VALUES ($1, $2, $3, $4, $5, 'waiting', $6, $7)",
         )
         .bind(self.fetch.0.as_slice())
         .bind(vault.0.as_slice())
         .bind(device.0.as_slice())
         .bind(self.ticket.0.as_slice())
         .bind(&self.record)
+        .bind(self.source.map(|s| s.version.0.to_vec()))
+        .bind(self.source.map(|s| s.manifest.0.to_vec()))
         .execute(&mut *tx)
         .await?;
         let sessions: Vec<Vec<u8>> = sessions.iter().map(|s| s.0.to_vec()).collect();
@@ -599,6 +650,41 @@ async fn by_ticket(state: &AppState, ticket: &str) -> Result<(Id, Id)> {
     let id =
         |i| Id::from_slice(&row.get::<Vec<u8>, _>(i)).map_err(|e| Problem::internal(e.message));
     Ok((id(0)?, id(1)?))
+}
+
+/// `GET /fetch-objects/{ticket}/source/{object}`: the manifest or an encrypted
+/// segment of the ZIP file that a look or a download reads.
+pub async fn source(
+    State(state): State<SharedState>,
+    Path((ticket, object)): Path<(String, String)>,
+) -> Result<Response> {
+    let looks = |f: &Fetcher| f.looks.lock().expect("looks").get(&ticket).copied();
+    let s = match state.fetcher.as_ref().and_then(looks) {
+        Some(s) => s,
+        None => {
+            let (fetch, vault) = by_ticket(&state, &ticket).await?;
+            let row = sqlx::query(
+                "SELECT source_version, source_manifest FROM fetches WHERE fetch_id = $1 \
+                 AND source_version IS NOT NULL AND source_manifest IS NOT NULL",
+            )
+            .bind(fetch.0.as_slice())
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(Problem::not_found)?;
+            let bad = |e: drive_archive::ArchiveError| Problem::internal(e.message);
+            let bytes = |k| row.get::<Vec<u8>, _>(k);
+            Source {
+                vault,
+                version: Id::from_slice(&bytes("source_version")).map_err(bad)?,
+                manifest: Digest::from_slice(&bytes("source_manifest")).map_err(bad)?,
+            }
+        }
+    };
+    if object == "manifest" {
+        let bytes = crate::catalog::manifest_bytes(&state, s.vault, &s.manifest).await?;
+        return Ok(bytes.into_response());
+    }
+    crate::transfer::whole_object(&state, s.vault, s.version, parse_id(&object)?).await
 }
 
 /// `PUT /fetch-objects/{ticket}/{file}/segments/{index}`.

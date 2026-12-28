@@ -667,7 +667,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
     case "fetches":
       return answer(m.id, async () => ({ ok: await web.list() }));
     case "fetchLook":
-      return answer(m.id, async () => ({ ok: await web.look(m.url) }));
+      return answer(m.id, async () => ({ ok: await web.look(m.of) }));
     case "fetchStart":
       return answer(m.id, async () => ({ ok: await web.start(m.look, { folder: m.folder, name: m.name, unzip: m.unzip }) }));
     case "fetchAgain":

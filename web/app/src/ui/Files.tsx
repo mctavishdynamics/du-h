@@ -49,6 +49,7 @@ export function Files(p: { recent?: boolean }) {
   const [picking, setPicking] = createSignal(false);
   /** The folder into which a link goes, while its dialog is open. */
   const [linking, setLinking] = createSignal("");
+  const [unzipping, setUnzipping] = createSignal<Entry>();
   const [viewing, setViewing] = createSignal<string | null>(null);
   const [searching, setSearching] = createSignal(false);
   const [sort, setSort] = createSignal<Sort>(savedSort());
@@ -577,6 +578,7 @@ export function Files(p: { recent?: boolean }) {
     else if (id === "move") setMoving(list);
     else if (id === "vault") setLeavingTo(list.map((x) => x.id));
     else if (id === "versions") setVersions(e);
+    else if (id === "unzip") setUnzipping(e);
     else if (id === "trash") trash(list);
     else if (id === "reveal") enter(e.parent!, e.id);
   };
@@ -591,6 +593,7 @@ export function Files(p: { recent?: boolean }) {
     if ((found() || p.recent) && one) out.push({ id: "reveal", label: "Show in folder", icon: "folder" });
     if (one && list[0].kind === "file") out.push({ id: "versions", label: "Version history", icon: "recent" });
     if (writable()) {
+      if (one && fetches.unzips && list[0].kind === "file" && /\.zip$/i.test(list[0].name)) out.push({ id: "unzip", label: "Unzip…", icon: "folder" });
       if (one) out.push({ id: "rename", label: "Rename", icon: "pen", key: "F2" });
       out.push({ id: "move", label: "Move to…", icon: "move" });
       if (elsewhere()) out.push({ id: "vault", label: menu ? "Move to another vault" : "Another vault…", icon: "vault" });
@@ -964,6 +967,7 @@ export function Files(p: { recent?: boolean }) {
         <input ref={pickFolder} type="file" hidden {...{ webkitdirectory: true }} onChange={(e) => (fromInput(e.currentTarget.files), (e.currentTarget.value = ""))} />
       </div>
       <Show when={linking()}><FromLink folder={linking()} onClose={() => setLinking("")} /></Show>
+      <Show when={unzipping()}>{(e) => <FromLink folder={e().parent ?? folderId()} zip={{ id: e().id, name: e().name }} onClose={() => setUnzipping(undefined)} />}</Show>
       <Halves cover={cover() && !!file()} taps={picking()} upper={<Upper />} bar={<FolderBar />}>
         <Show when={!narrow()}>
           <For each={above1().map((d) => d.id)}>

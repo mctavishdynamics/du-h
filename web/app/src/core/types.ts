@@ -155,13 +155,15 @@ export interface Seen {
   expects?: string;
 }
 
-/** A file that the server downloads from the web. */
+/** A file that the server downloads from the web, or unzips. */
 export interface Fetch {
   id: string;
   /** None of these when no key of this browser opens it. */
   name?: string;
   url?: string;
   site?: string;
+  /** It unzips a ZIP file of the vault, and there is no link. */
+  stored?: boolean;
   folder?: string;
   unzip: boolean;
   files: number;
@@ -181,7 +183,7 @@ export interface Fetch {
   at: number;
 }
 
-/** What the server found at a link. */
+/** What the server found at a link, or in a ZIP file of the vault. */
 export interface Found {
   look: number;
   url: string;
@@ -220,7 +222,7 @@ export type ToWorker =
   | { t: "converted"; id: number; run: number; piece: number; at: number }
   /** The downloads of the server from the web; what is due is done. */
   | { t: "fetches"; id: number }
-  | { t: "fetchLook"; id: number; url: string }
+  | { t: "fetchLook"; id: number; of: { url: string } | { item: string } }
   | { t: "fetchStart"; id: number; look: number; folder: string; name: string; unzip: boolean }
   | { t: "fetchAgain" | "fetchEnd"; id: number; fetch: string }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }

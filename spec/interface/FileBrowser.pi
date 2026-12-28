@@ -112,7 +112,8 @@ export anchor FileBrowser extends Surface:
         - Where the server has a fetcher, From a link beside the upload asks for
             the link of a @{RemoteDownload} into the open folder. It shows
             the name and the size that the server found before anything
-            starts, and offers to unzip a ZIP file.
+            starts, and offers to unzip a ZIP file. A ZIP file in the vault has
+            Unzip among its actions there, for a person who may add files.
         - A file on its way shows in its folder from the start, dimmed, with its
             state or reason and how much has arrived. It cannot be selected.
         - No row moves away under the pointer because an upload ends. While the

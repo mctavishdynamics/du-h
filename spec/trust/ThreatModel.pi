@@ -51,7 +51,8 @@ export anchor ThreatModel:
             Where a person let the server download a link under
             @{RemoteDownload}, a hostile server learns the link and the contents,
             can keep both, and can put other contents in their place. It learns
-            no version key.
+            no version key. Where a person let it unzip a ZIP file of the vault,
+            it learns the version key of that version and what is in it.
     hostileStorage:
         observes: Object keys, sizes and times.
         suppresses:

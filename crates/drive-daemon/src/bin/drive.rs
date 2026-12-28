@@ -390,6 +390,24 @@ enum Command {
     /// also while this computer is off.
     #[command(subcommand)]
     Fetch(FetchCommand),
+    /// Let the server unzip a ZIP file of the vault into a new folder, also
+    /// while this computer is off. For that the server gets the key of this
+    /// one file and can read what is in it until it is done. The ZIP file
+    /// stays, and `drive fetch` shows how far it is.
+    Unzip {
+        /// The ZIP file in the vault.
+        path: String,
+        /// The vault folder for the new one; without it, the one that holds
+        /// the ZIP file.
+        folder: Option<String>,
+        /// Another name for the new folder.
+        #[arg(long)]
+        name: Option<String>,
+        /// Wait until the files are in the vault, with the exit status of
+        /// `drive wait`.
+        #[arg(long)]
+        wait: bool,
+    },
     /// Move in from another drive: bring what a local folder holds into a
     /// vault folder, which is made when it is missing. The folder can be a
     /// read-only mount. Only what is new or changed is sent, so that the same
@@ -1792,6 +1810,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 eprintln!("left out {}: {}", text("path"), text("reason"));
             }
             wait_all(&paths, &r, cli.json)
+        }
+        Command::Unzip {
+            path,
+            folder,
+            name,
+            wait,
+        } => {
+            let look = ipc::call(&paths, json!({"op": "unzip-look", "path": path}))?;
+            let mut ask =
+                json!({"op": "fetch-start", "look": look["look"], "name": name, "unzip": true});
+            match folder {
+                Some(f) => ask["dest"] = json!(f),
+                None => ask["destId"] = look["folder"].clone(),
+            }
+            if let (false, Some(n @ 1..)) = (cli.json, look["zip"]["leftOutAll"].as_u64()) {
+                eprintln!("{n} entries that cannot be saved are left out.");
+            }
+            let r = ipc::call(&paths, ask)?;
+            if wait {
+                return fetch_wait(&paths, r["id"].as_str().unwrap_or(""), cli.json);
+            }
+            out("unzip-start", r)
         }
         Command::Fetch(what) => {
             let ask = |op: &str, id: String| ipc::call(&paths, json!({"op": op, "id": id}));

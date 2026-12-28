@@ -79,4 +79,27 @@ await steps("link", {}, async (p) => {
   await press(p, "Cancel slow.bin");
   await gone(p, "Downloaded by the server");
   step("a cancel ends it");
+
+  await go(p, "Files");
+  await ask(p, `${SITE}/get/harbour.zip`);
+  await press(p, "Keep the ZIP file");
+  await start(p);
+  await row(p, "harbour.zip");
+  await pick(p, "harbour.zip");
+  await button(p, "Unzip…");
+  await shot(p, "unzip-panel");
+  await press(p, "Unzip…");
+  await see(p, "the server gets the key of this one file");
+  await shot(p, "unzip-ask");
+  await press(p, "Let the server read it");
+  await see(p, "2 files, 44 B, in a new folder. The ZIP file stays.");
+  await field(p, "Name of the new folder", "Again");
+  await shot(p, "unzip-found");
+  await press(p, "Unzip");
+  await see(p, "The server unzips Again.");
+  await row(p, "Folder Again");
+  await row(p, "harbour.zip");
+  await pick(p, "Folder Again");
+  await row(p, "plan.txt");
+  step("a ZIP file of the vault becomes a folder beside it");
 });

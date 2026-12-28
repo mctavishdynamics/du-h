@@ -2,7 +2,7 @@
 
 ## Description
 
-How a person lets the server download a file from the web straight into the vault. A program beside the service reads the link and encrypts what comes, and a device of the vault signs it. The person downloads and uploads nothing.
+How a person lets the server download a file from the web straight into the vault. A program beside the service reads the link and encrypts what comes, and a device of the vault signs it. The person downloads and uploads nothing. In the same way it unzips a ZIP file that is in the vault already.
 
 ## Limits
 
@@ -42,13 +42,24 @@ oneDeviceSeconds: 120
 - An entry with an absolute path, a step to the folder above, or a name that [NodeNames](../names/NodeNames.md#node-names) refuses is left out. So are links, special files, encrypted entries, a second entry with the same path, and entries with a compression other than stored and deflate. The look counts each kind, and the client shows it.
 - The size that the list of the ZIP file declares is what the quota reserves. An entry that unpacks to another size or another checksum than declared ends the download with that reason, so a small file cannot unpack without end.
 - An archive with more than 5000 files is offered as the ZIP file only.
-- A ZIP file has its list at its end. When the website sends no parts of a file, the fetcher holds one of up to 64 MiB in memory for this, and a larger one is offered as the ZIP file only.
+- A ZIP file has its list at its end. When the website sends no parts of a file, the fetcher holds one of up to 64 MiB in memory for this, and a larger one is offered as the ZIP file only. Whether a website sends parts shows only when it is asked for a place inside the file: some send the whole file for a part that begins at its start.
+
+## Unzip Stored
+
+- A person can let the server unzip a ZIP file that is in the vault. Everything under unzip holds here too, but the ZIP file stays in the vault, and the new folder goes beside it unless the person chooses another.
+- For this the client lends the fetcher the version key of that one version, sealed for the key of the fetcher, first for a look at the list and then with the order. It never lends a scope access key, a catalog key or a signing key.
+- The person agrees before the first look, in words that say that the server can read this ZIP file and what is in it until it is done. The permission is for one version and one unzipping. The next ZIP file asks again.
+- The device needs read and contribute under [CapabilityMatrix](../trust/CapabilityMatrix.md#capability-matrix). The service gives the fetcher the manifest and the encrypted segments of that version alone, through the ticket of the look or of the order, which ends with it.
+- The fetcher compares the manifest with the digest that the client gave, and verifies each range as every reader does.
+- The record names the version and holds no key of it. When the fetcher lost the order, the device that starts it again lends the key again, for the same version, without asking.
+- The device where the person agreed signs that, over the vault, the file, the version and the identifier of this download, and the record holds the signature. Anyone can encrypt a record for the vault, also the service. So a device lends the key again only when the signature is of a device that holds read and contribute now, and is for this download. It signs anew for the one that takes its place. Without a good signature it lends nothing and says that the person can unzip the file again.
+- The fetcher holds the key in memory only, and drops it with the look or the order.
 
 ## Fetcher
 
 - The fetcher is a program and a container of its own, apart from the converter, which has no way to the internet. It has no database, no credential of a storage and no volume. It reaches the service and the internet, and nothing else of the deployment.
 - It makes a key pair in memory when it starts. A link, and an order with it, is encrypted for that key. The service relays them and can open neither.
-- For each file, the order holds the public recipient of a fresh version key of [KeyRoles](../keys/KeyRoles.md#key-roles), and never the key. The fetcher can encrypt for a file, and can open nothing that is stored.
+- For each file, the order holds the public recipient of a fresh version key of [KeyRoles](../keys/KeyRoles.md#key-roles), and never the key. The fetcher can encrypt for a file. It can open nothing that is stored, except a ZIP file that a person lent it under unzipStored.
 - It cuts, encrypts and hashes the contents while they come, as [UploadContract](./UploadContract.md#upload-contract) describes for a client, and gives the service only encrypted segments. Lengths, digests and times of a file are encrypted for its version key. No plaintext is written to a disk.
 - The container has no swap and writes no core dump. No log of the fetcher or the service holds a link, a name or a size of the contents.
 
@@ -78,10 +89,12 @@ oneDeviceSeconds: 120
 
 ## Showing
 
+- A device that started one asks for its state at once and every few seconds, so that the words follow what the server does.
 - Every device of the vault shows it among the transfers, by name, with how much has come, the website, and its state: waiting, downloading, waiting for a device, saving, or failed with the reason. The [TransferJob](./TransferJob.md#transfer-job) of a computer is another thing, since no computer moves the bytes.
 - A failure stays until a person dismisses it or tries again.
 
 ## Risks
 
 - Whoever controls the server while a file passes through can read and copy it, and can change it. What is stored cannot be opened by them later. That the fetcher keeps nothing is a property of this program, which nobody can prove from outside.
-- The clients say this in plain words where the link is entered.
+- They can also keep the version key of a ZIP file that was lent, and open the encrypted segments of that version for as long as they have them. It opens no other version. The fetcher reaches the internet, which the converter of videos does not.
+- The clients say this in plain words where the link is entered, and before a ZIP file is lent.

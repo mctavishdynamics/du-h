@@ -1096,6 +1096,9 @@ pub struct PieceQuery {
 pub struct FetcherInfo {
     /// The key for looks and orders. The fetcher makes another at each start.
     pub public_key: String,
+    /// It also unzips a ZIP file of the vault.
+    #[serde(default)]
+    pub unzips: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1106,6 +1109,9 @@ pub struct LookAtLink {
     #[serde(with = "b64")]
     #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub look: Vec<u8>,
+    /// The version that a look into a ZIP file of the vault reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1127,6 +1133,9 @@ pub struct StartFetch {
     /// The download that this one starts again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// The ZIP file of the vault that is unzipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
     /// A [`fetch::Order`], sealed for the fetcher.
     #[serde(with = "b64")]
     #[cfg_attr(test, schemars(with = "schema::Base64"))]

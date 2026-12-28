@@ -1,6 +1,7 @@
 //! The fetcher of a server: a program beside the service that downloads a link
 //! for a person. It gets public keys only, so that it can encrypt what comes
-//! and open nothing that is stored. It has no database and no volume, and it
+//! and open nothing that is stored, except a ZIP file of the vault that the
+//! person lets it unzip. It has no database and no volume, and it
 //! says of a download no more than bytes and one word when it fails.
 
 use std::collections::{HashMap, VecDeque};
@@ -16,9 +17,11 @@ use drive_protocol::{b64, FetchNews};
 use serde_json::Value;
 
 mod run;
+mod stored;
 pub mod unzip;
 pub mod web;
 
+use stored::Stored;
 use web::{Reason, Web};
 
 const LOOKS: usize = 4;
@@ -42,6 +45,20 @@ fn news_time() -> Duration {
     NEWS
 }
 
+/// Where the service has what belongs to a ticket.
+fn source(service: &str, ticket: &str) -> String {
+    format!("{service}{}/fetch-objects/{ticket}", drive_protocol::PREFIX)
+}
+
+fn whole(a: ureq::Response, most: usize) -> Result<Vec<u8>, Reason> {
+    let mut out = Vec::new();
+    let read = a.into_reader().take(most as u64 + 1).read_to_end(&mut out);
+    match read {
+        Ok(n) if n <= most => Ok(out),
+        _ => Err("storedUnread"),
+    }
+}
+
 /// One download, from the order to its end.
 pub(crate) struct Job {
     /// Where the service takes what belongs to it.
@@ -55,8 +72,25 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// Gives the service something. It tries again while the service is away.
+    /// Gives the service something.
     fn tell(&self, method: &str, path: &str, body: &[u8]) -> Result<(), Reason> {
+        self.ask(method, path, body, "storageFailed").map(|_| ())
+    }
+
+    /// Reads something of the ZIP file of the vault that it unzips.
+    pub(crate) fn read(&self, what: &str, most: usize) -> Result<Vec<u8>, Reason> {
+        let a = self.ask("GET", &format!("/source/{what}"), &[], "storedUnread")?;
+        whole(a, most)
+    }
+
+    /// It tries again while the service is away.
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        failed: Reason,
+    ) -> Result<ureq::Response, Reason> {
         let until = Instant::now() + AWAY;
         for attempt in 0u32.. {
             if self.stop.load(Ordering::Relaxed) {
@@ -66,7 +100,7 @@ impl Job {
                 .agent
                 .request(method, &format!("{}{path}", self.address));
             match ask.send_bytes(body) {
-                Ok(_) => return Ok(()),
+                Ok(a) => return Ok(a),
                 // The download ended, by a cancel or in another way.
                 Err(ureq::Error::Status(404 | 409 | 410, _)) => {
                     self.stop.store(true, Ordering::Relaxed);
@@ -74,7 +108,7 @@ impl Job {
                 }
                 Err(ureq::Error::Status(408 | 429 | 500.., _) | ureq::Error::Transport(_))
                     if Instant::now() < until => {}
-                Err(_) => return Err("storageFailed"),
+                Err(_) => return Err(failed),
             }
             std::thread::sleep(Duration::from_millis(250 << attempt.min(6)));
         }
@@ -197,11 +231,7 @@ impl Fetcher {
             return 409;
         }
         let job = Arc::new(Job {
-            address: format!(
-                "{}{}/fetch-objects/{ticket}",
-                self.service,
-                drive_protocol::PREFIX
-            ),
+            address: source(&self.service, ticket),
             agent: self.agent.clone(),
             order,
             bytes: AtomicU64::new(0),
@@ -219,7 +249,8 @@ impl Fetcher {
         204
     }
 
-    fn look(&self, body: &[u8]) -> Result<Vec<u8>, u16> {
+    /// The ticket, if there is one, opens the way to a ZIP file of the vault.
+    fn look(&self, body: &[u8], ticket: &str) -> Result<Vec<u8>, u16> {
         let ask: Look = fetch::open(body, &[&self.key], LOOK_BYTES).map_err(|_| 412u16)?;
         let reply = Recipient::parse(&ask.reply).map_err(|_| 400u16)?;
         struct Place<'a>(&'a AtomicUsize);
@@ -233,7 +264,15 @@ impl Fetcher {
         if before >= LOOKS {
             return Err(409);
         }
-        Ok(fetch::seal(&run::look(&self.web, &ask.url), &reply))
+        let found = match &ask.stored {
+            None => run::look(&self.web, &ask.url),
+            Some(of) => run::look_stored(Stored::open(of, |what, most| {
+                let address = source(&self.service, ticket);
+                let a = self.agent.get(&format!("{address}/source/{what}")).call();
+                whole(a.map_err(|_| "storedUnread")?, most)
+            })),
+        };
+        Ok(fetch::seal(&found, &reply))
     }
 
     fn answer(&self, mut conn: TcpStream) -> std::io::Result<()> {
@@ -259,10 +298,12 @@ impl Fetcher {
         from.read_exact(&mut body)?;
         match (method, path) {
             ("GET", "/key") => say(200, self.key.recipient().text().as_bytes()),
-            ("POST", "/look") => match self.look(&body) {
-                Ok(found) => say(200, &found),
-                Err(status) => say(status, b""),
-            },
+            ("POST", p) if p.split('/').nth(1) == Some("look") => {
+                match self.look(&body, p.split('/').nth(2).unwrap_or("")) {
+                    Ok(found) => say(200, &found),
+                    Err(status) => say(status, b""),
+                }
+            }
             ("POST", "/start") => {
                 let ask = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 say(self.start(&ask), b"")

@@ -21,7 +21,7 @@ use drive_protocol::conversion::{GRANT_BYTES, PIECE_BYTES};
 
 use crate::jobs::vault_auth;
 use crate::problem::{Problem, Result};
-use crate::{parse_id, SharedState};
+use crate::{parse_id, AppState, SharedState};
 
 struct Running {
     vault: Id,
@@ -121,6 +121,19 @@ pub async fn describe(
     Ok(Json(wire::ConverterInfo { public_key }))
 }
 
+/// The digest of the manifest of a visible version.
+pub(crate) async fn manifest_of(state: &AppState, vault: Id, version: Id) -> Result<Digest> {
+    let manifest: Vec<u8> = sqlx::query_scalar(
+        "SELECT digest FROM manifests WHERE vault_id = $1 AND version_id = $2 AND visible LIMIT 1",
+    )
+    .bind(vault.0.as_slice())
+    .bind(version.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(Problem::not_found)?;
+    Digest::from_slice(&manifest).map_err(|e| Problem::internal(e.message))
+}
+
 /// `POST /vaults/{vault}/conversions`: lends one version to the converter.
 pub async fn start(
     State(state): State<SharedState>,
@@ -139,15 +152,7 @@ pub async fn start(
     if req.grant.len() > GRANT_BYTES {
         return Err(Problem::bad_request("the grant is too large"));
     }
-    let manifest: Vec<u8> = sqlx::query_scalar(
-        "SELECT digest FROM manifests WHERE vault_id = $1 AND version_id = $2 AND visible LIMIT 1",
-    )
-    .bind(vault.0.as_slice())
-    .bind(version.0.as_slice())
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(Problem::not_found)?;
-    let manifest = Digest::from_slice(&manifest).map_err(|e| Problem::internal(e.message))?;
+    let manifest = manifest_of(&state, vault, version).await?;
     // Two random identifiers: 256 bits that nobody guesses.
     let ticket = format!("{}{}", Id::random(), Id::random());
     let id = Id::random().hex();

@@ -957,6 +957,10 @@ pub fn router(state: SharedState) -> Router {
                 )),
         )
         .route(
+            "/fetch-objects/{ticket}/source/{object}",
+            get(fetches::source),
+        )
+        .route(
             "/fetch-objects/{ticket}/{file}/facts",
             post(fetches::put_facts).layer(records()),
         )

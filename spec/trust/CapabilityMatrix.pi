@@ -59,7 +59,8 @@ export anchor CapabilityMatrix:
     fetcher:
         read:
             What a website sends for a link that a person gave, while it passes
-            through. Nothing that is stored.
+            through. Of what is stored, one ZIP file that a person lent it the
+            version key of, until it is unzipped.
         change:
             Write encrypted segments into the upload sessions of one download.
             It signs nothing, so that nothing of it is in the vault before a

@@ -7,7 +7,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::result::Result as Std;
 
-use drive_archive::crypto::{Identity, Recipient};
+use drive_archive::catalog::VersionEntry;
+use drive_archive::crypto::{self, Identity, Recipient};
 use drive_archive::model::{caps, segment_object_bound, Manifest, OpKind, Operation};
 use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::content::{extract_for, CONTENT_INDEX};
@@ -16,8 +17,8 @@ use drive_client::store::is_pending;
 use drive_client::view::{commit_all, destination, has_caps, numbered, siblings};
 use drive_client::{Session, SourceHashes, StagedVersion};
 use drive_protocol::fetch::{
-    self as sealed, Entry, Facts, Found, Look, Order, OrderFile, Record, RecordFile, FACTS_BYTES,
-    LINK_BYTES, SEALED_BYTES, SEGMENT_BYTES,
+    self as sealed, Consent, Entry, Facts, Found, Look, Order, OrderFile, Record, RecordFile,
+    Source, Stored, FACTS_BYTES, LINK_BYTES, SEALED_BYTES, SEGMENT_BYTES,
 };
 use drive_protocol::{self as wire};
 use serde_json::{json, Value};
@@ -48,10 +49,87 @@ fn told(f: Failure) -> ArchiveError {
     }
 }
 
+const TOO_MANY: &str = "It holds more files than the server can unzip at once.";
+
 // -- what is at a link ---------------------------------------------------------------
 
-/// A question about a link. The key for the answer exists only here.
-pub struct Looking(Identity);
+/// A question about a link, or about a ZIP file of the vault. The key for the
+/// answer exists only here.
+pub struct Looking {
+    reply: Identity,
+    /// The ZIP file of the vault, with its name.
+    of: Option<(Source, String)>,
+}
+
+/// The version that a source names, while it is in the vault.
+fn version_at<'a>(s: &'a Session, of: &Source) -> Result<(&'a str, &'a VersionEntry)> {
+    let gone = || invalid("The ZIP file is no longer in the vault.");
+    let node = s.catalog.nodes.get(&Id::parse_hex(&of.node)?);
+    let node = node.filter(|n| !n.purged).ok_or_else(gone)?;
+    let id = Id::parse_hex(&of.version)?;
+    let v = node.versions.iter().find(|v| v.version_id == id);
+    let name = std::str::from_utf8(&node.name).map_err(|_| gone())?;
+    Ok((name, v.ok_or_else(gone)?))
+}
+
+/// Lends the key of that one version.
+fn lend(s: &Session, of: &Source) -> Result<Stored> {
+    let v = version_at(s, of)?.1;
+    let m = s.archive.version_manifest(v, &s.history)?;
+    let key = s.archive.version_key(m, &s.device_keyring())?;
+    Ok(Stored {
+        vault: s.state.vault().hex(),
+        version: of.version.clone(),
+        manifest: m.digest.hex(),
+        key: secret_text(&key),
+    })
+}
+
+/// What the person agreed to on this device, for one download.
+fn agree(s: &Session, of: &Source, fetch: Id) -> Result<Consent> {
+    let (node, version) = (Id::parse_hex(&of.node)?, Id::parse_hex(&of.version)?);
+    let message = sealed::consent_message(s.state.vault(), node, version, fetch);
+    Ok(Consent {
+        device: s.state.device().hex(),
+        key: hex::encode(s.keys.device.public()),
+        signature: hex::encode(s.keys.device.sign(&message)),
+    })
+}
+
+/// Whether a device that may read and add files now signed this.
+fn agreed(s: &Session, of: &Source, c: &Consent, fetch: Id) -> Result<bool> {
+    let (node, version) = (Id::parse_hex(&of.node)?, Id::parse_hex(&of.version)?);
+    let message = sealed::consent_message(s.state.vault(), node, version, fetch);
+    let (mut key, mut signature) = ([0; 32], [0; 64]);
+    if hex::decode_to_slice(&c.key, &mut key).is_err()
+        || hex::decode_to_slice(&c.signature, &mut signature).is_err()
+        || crypto::verify(&key, &message, &signature).is_err()
+    {
+        return Ok(false);
+    }
+    let device = Id::parse_hex(&c.device)?;
+    let need = caps::READ | caps::CONTRIBUTE;
+    Ok(s.history.head().is_some_and(|h| {
+        let has = h.state.capabilities(device, &key, h.number, (s.clock)());
+        has & need == need
+    }))
+}
+
+fn secret_text(key: &Identity) -> Zeroizing<String> {
+    let bytes = key.secret_bytes();
+    let text = std::str::from_utf8(&bytes).expect("a key is text");
+    Zeroizing::new(text.to_string())
+}
+
+/// The current version of a file, to be unzipped.
+pub fn source_of(s: &Session, node: Id) -> Result<Source> {
+    let v = s.catalog.nodes.get(&node).and_then(|n| n.current_version());
+    let v = v.ok_or_else(|| invalid("This is no file that can be unzipped."))?;
+    Ok(Source {
+        node: node.hex(),
+        version: v.version_id.hex(),
+    })
+}
 
 impl Looking {
     pub fn new(link: &str, fetcher: &str) -> Result<(Self, wire::LookAtLink)> {
@@ -66,20 +144,53 @@ impl Looking {
         let reply = Identity::generate();
         let look = Look {
             url: url.into(),
+            stored: None,
             reply: reply.recipient().text(),
         };
         let look = sealed::seal(&look, &Recipient::parse(fetcher)?);
-        Ok((Self(reply), wire::LookAtLink { look }))
+        let ask = wire::LookAtLink {
+            look,
+            version_id: None,
+        };
+        Ok((Self { reply, of: None }, ask))
+    }
+
+    /// Lends the fetcher a ZIP file of the vault for a look into it. The
+    /// person agreed to that.
+    pub fn stored(s: &Session, of: &Source, fetcher: &str) -> Result<(Self, wire::LookAtLink)> {
+        let reply = Identity::generate();
+        let look = Look {
+            url: String::new(),
+            stored: Some(lend(s, of)?),
+            reply: reply.recipient().text(),
+        };
+        let ask = wire::LookAtLink {
+            look: sealed::seal(&look, &Recipient::parse(fetcher)?),
+            version_id: Some(of.version.clone()),
+        };
+        let name = version_at(s, of)?.0.to_string();
+        let of = Some((of.clone(), name));
+        Ok((Self { reply, of }, ask))
     }
 
     pub fn open(&self, answer: &[u8]) -> Result<Found> {
         let a: wire::LinkFound = serde_json::from_slice(answer)
             .map_err(|_| ArchiveError::malformed("the answer about the link does not parse"))?;
-        let found: Found = sealed::open(&a.found, &[&self.0], SEALED_BYTES)?;
-        match &found.problem {
-            Some(p) => Err(invalid(sealed::why(p))),
-            None => Ok(found),
+        let mut found: Found = sealed::open(&a.found, &[&self.reply], SEALED_BYTES)?;
+        if let Some(p) = &found.problem {
+            return Err(invalid(sealed::why(p)));
         }
+        if let Some((of, name)) = &self.of {
+            if found.zip.is_none() {
+                return Err(invalid(match found.closed.as_deref() {
+                    Some("tooMany") => TOO_MANY,
+                    _ => "This is no ZIP file that the server can read, or it is damaged.",
+                }));
+            }
+            // What this device knows, and not what the server says.
+            (found.source, found.name) = (Some(of.clone()), name.clone());
+        }
+        Ok(found)
     }
 }
 
@@ -115,7 +226,7 @@ pub fn found_shown(f: &Found) -> Value {
         })
     });
     let closed = f.closed.as_deref().map(|why| match why {
-        "tooMany" => "It holds more files than the server can unzip at once.",
+        "tooMany" => TOO_MANY,
         "noParts" => "The website lets the server look inside only small ZIP files.",
         _ => "The server cannot read what is in it.",
     });
@@ -132,6 +243,14 @@ pub fn site(link: &str) -> &str {
 }
 
 // -- the start -----------------------------------------------------------------------
+
+/// What a look is for.
+#[derive(Clone, Debug)]
+pub enum Subject {
+    Link(String),
+    /// A ZIP file of the vault.
+    Stored(Source),
+}
 
 pub struct Choice {
     pub folder: Id,
@@ -211,13 +330,15 @@ pub fn start(
         }
         None => (Vec::new(), vec![(0, found.size, Vec::new())]),
     };
+    let stored = match &found.source {
+        Some(_) if list.is_none() => return Err(invalid("It is in the vault already.")),
+        Some(of) => Some(lend(s, of)?),
+        None => None,
+    };
     let segment = SEGMENT_BYTES as u64;
     let (mut order, mut record, mut bounds) = (Vec::new(), Vec::new(), Vec::new());
     for (index, size, path) in files {
         let key = Identity::generate();
-        let text = std::str::from_utf8(&key.secret_bytes())
-            .map(|t| Zeroizing::new(t.to_string()))
-            .expect("a key is text");
         order.push(OrderFile {
             index,
             size,
@@ -227,7 +348,7 @@ pub fn start(
             path,
             size,
             version: Id::random().hex(),
-            key: text,
+            key: secret_text(&key),
         });
         let left = |i: u64| (size - i * segment).min(segment);
         let all = (0..size.div_ceil(segment)).map(|i| segment_object_bound(left(i)));
@@ -235,6 +356,7 @@ pub fn start(
     }
     let order = Order {
         url: found.url.clone(),
+        stored,
         size: found.size,
         mark: found.mark.clone(),
         unzip: list.map(|l| l.count),
@@ -242,8 +364,12 @@ pub fn start(
         window_bytes: s.window_bytes,
         files: order,
     };
+    let fetch = Id::random();
+    let consent = found.source.as_ref().map(|of| agree(s, of, fetch));
     let record = Record {
         url: found.url.clone(),
+        source: found.source.clone(),
+        consent: consent.transpose()?,
         epoch: s.state.access_epoch,
         folder: choice.folder.hex(),
         name,
@@ -253,8 +379,9 @@ pub fn start(
         left_out: list.map(|l| l.left_out).unwrap_or_default(),
     };
     Ok(wire::StartFetch {
-        fetch_id: Id::random().hex(),
+        fetch_id: fetch.hex(),
         replaces: replaces.map(|r| r.hex()),
+        version_id: found.source.as_ref().map(|of| of.version.clone()),
         order: sealed::seal(&order, &Recipient::parse(fetcher)?),
         record: sealed::seal(&record, &s.keys.scope_access.recipient()),
         files: bounds,
@@ -311,11 +438,14 @@ impl Fetching {
         let i = &self.info;
         let r = self.record.as_ref();
         let failed = i.state == "failed";
+        let link = r.filter(|r| r.source.is_none());
         json!({
             "id": i.fetch_id,
             "name": r.map(|r| r.name.clone()),
-            "url": r.map(|r| r.url.clone()),
-            "site": r.map(|r| site(&r.url).to_string()),
+            "url": link.map(|r| r.url.clone()),
+            "site": link.map(|r| site(&r.url).to_string()),
+            // It unzips a ZIP file of the vault.
+            "stored": r.is_some_and(|r| r.source.is_some()),
             "folder": r.map(|r| r.folder.clone()),
             "unzip": r.is_some_and(|r| r.unzip),
             "files": r.map_or(1, |r| r.files.len()),
@@ -329,15 +459,28 @@ impl Fetching {
         })
     }
 
-    /// The choice of the person who started it, for another start.
-    pub fn choice(&self, s: &Session) -> Result<(String, Choice)> {
+    /// What the person who started it chose, for another start: a link or a
+    /// ZIP file of the vault, and the rest.
+    pub fn choice(&self, s: &Session) -> Result<(Subject, Choice)> {
         let r = self
             .record
             .as_ref()
             .ok_or_else(|| ArchiveError::wrong_key("no key of this device opens this download"))?;
         let folder = folder_of(s, &r.folder)?;
         Ok((
-            r.url.clone(),
+            match &r.source {
+                // The service could have made this record, to get a key.
+                Some(of) => match &r.consent {
+                    Some(c) if agreed(s, of, c, self.id)? => Subject::Stored(of.clone()),
+                    _ => {
+                        return Err(invalid(
+                            "This device cannot tell that somebody allowed the server to read \
+                             the ZIP file. Unzip it again.",
+                        ))
+                    }
+                },
+                None => Subject::Link(r.url.clone()),
+            },
             Choice {
                 folder: folder.0,
                 name: Some(r.name.clone()),
@@ -465,10 +608,10 @@ impl RemoteStore {
     }
 
     /// The key of the fetcher, or nothing where the server has none.
-    pub fn fetcher(&self, vault: Id) -> Result<Option<String>> {
+    pub fn fetcher(&self, vault: Id) -> Result<Option<wire::FetcherInfo>> {
         let ask = || self.send("GET", &Self::fetcher_path(vault), &[]);
         match self.retrying(ask) {
-            Ok::<wire::FetcherInfo, _>(f) => Ok(Some(f.public_key)),
+            Ok(f) => Ok(Some(f)),
             // An older server knows no such address.
             Err(Failure::Problem(p)) if p.status == 404 => Ok(None),
             Err(e) => Err(told(e)),
@@ -477,6 +620,7 @@ impl RemoteStore {
 
     fn fetcher_key(&self, vault: Id) -> Result<String> {
         self.fetcher(vault)?
+            .map(|f| f.public_key)
             .ok_or_else(|| invalid(why("noFetcher").expect("known")))
     }
 
@@ -494,8 +638,21 @@ impl RemoteStore {
 
     /// Asks the server what is at a link.
     pub fn look_at(&self, vault: Id, link: &str) -> Result<Found> {
+        self.look(vault, |key| Looking::new(link, key))
+    }
+
+    /// Lets the server look into a ZIP file of the vault.
+    pub fn look_into(&self, s: &Session, of: &Source) -> Result<Found> {
+        self.look(s.state.vault(), |key| Looking::stored(s, of, key))
+    }
+
+    fn look(
+        &self,
+        vault: Id,
+        make: impl Fn(&str) -> Result<(Looking, wire::LookAtLink)>,
+    ) -> Result<Found> {
         let (looking, answer) = self.with_fetcher(vault, |key| {
-            let (looking, ask) = Looking::new(link, key)?;
+            let (looking, ask) = make(key)?;
             let body = serde_json::to_vec(&ask).expect("a request serializes");
             let answer = self.exchange("POST", &Self::looks_path(vault), &body, JSON_LIMIT);
             Ok(answer.map(|a| (looking, a)))
@@ -517,10 +674,13 @@ impl RemoteStore {
         })
     }
 
-    /// Looks at the link of a download again and starts it anew.
+    /// Looks at what a download was for again and starts it anew.
     pub fn fetch_again(&self, s: &Session, f: &Fetching) -> Result<wire::FetchInfo> {
-        let (link, choice) = f.choice(s)?;
-        let found = self.look_at(s.state.vault(), &link)?;
+        let (of, choice) = f.choice(s)?;
+        let found = match &of {
+            Subject::Link(link) => self.look_at(s.state.vault(), link)?,
+            Subject::Stored(of) => self.look_into(s, of)?,
+        };
         self.start_fetch(s, &found, &choice, Some(f.id))
     }
 

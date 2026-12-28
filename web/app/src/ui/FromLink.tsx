@@ -1,5 +1,5 @@
-// A link that the server downloads into the vault, and the rows of such
-// downloads among the transfers.
+// A link that the server downloads into the vault, a ZIP file of the vault that
+// it unzips, and the rows of both among the transfers.
 
 import { createSignal, onCleanup, Show } from "solid-js";
 import type { Fetch, Found } from "../core/types";
@@ -13,7 +13,8 @@ const LEFT_OUT: Record<string, string> = {
   twice: "whose name is there twice", packed: "packed in a way that the server cannot read",
 };
 
-export function FromLink(p: { folder: string; onClose(): void }) {
+/** With `zip` it is about that file of the vault, and not about a link. */
+export function FromLink(p: { folder: string; zip?: { id: string; name: string }; onClose(): void }) {
   const [link, setLink] = createSignal("");
   const [found, setFound] = createSignal<Found>();
   const [folder, setFolder] = createSignal(p.folder);
@@ -45,11 +46,11 @@ export function FromLink(p: { folder: string; onClose(): void }) {
       setBusy(false);
     }
   };
-  const look = () => work(async () => void setFound(await core.fetchLook(link().trim(), stop.signal)));
+  const look = () => work(async () => void setFound(await core.fetchLook(p.zip ? { item: p.zip.id } : { url: link().trim() }, stop.signal)));
   const start = () => work(async () => {
     await core.fetchStart(found()!.look, folder(), called().trim(), !!zip());
     void loadFetches();
-    say(`The server downloads ${called()}. You can close this page meanwhile.`);
+    say(`The server ${p.zip ? "unzips" : "downloads"} ${called()}. You can close this page meanwhile.`);
     p.onClose();
   });
   const left = () => Object.entries(found()!.zip!.leftOut).filter(([, n]) => n).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? ""}`).join(", ");
@@ -57,19 +58,25 @@ export function FromLink(p: { folder: string; onClose(): void }) {
     <Show when={!choosing()} fallback={
       <FolderPicker title="Where to save it?" button="Save here" exclude={[]} onClose={() => setChoosing(false)} onPick={(id) => (named(id), setChoosing(false))} />
     }>
-      <Dialog title="Download from a link" onClose={p.onClose} footer={
+      <Dialog title={p.zip ? "Unzip on the server" : "Download from a link"} onClose={p.onClose} footer={
         <Show when={found()} fallback={
           <>
             <button class="btn" onClick={p.onClose}>Cancel</button>
-            <button class="btn primary" disabled={!link().trim() || busy()} onClick={() => void look()}>{busy() ? "Looking…" : "Look at the link"}</button>
+            <button class="btn primary" disabled={(!p.zip && !link().trim()) || busy()} onClick={() => void look()}>{busy() ? "Looking…" : p.zip ? "Let the server read it" : "Look at the link"}</button>
           </>
         }>
           <button class="btn" onClick={() => (setFound(undefined), setName(undefined), setUnzip(true), setError(""))}>Back</button>
-          <button class="btn primary" disabled={!called().trim() || busy()} onClick={() => void start()}>{busy() ? "Starting…" : zip() ? "Download and unzip" : "Download"}</button>
+          <button class="btn primary" disabled={!called().trim() || busy()} onClick={() => void start()}>{busy() ? "Starting…" : p.zip ? "Unzip" : zip() ? "Download and unzip" : "Download"}</button>
         </Show>
       }>
         <Show when={found()} fallback={
-          <>
+          <Show when={!p.zip} fallback={
+            <>
+              <p>The server unzips <b>{p.zip!.name}</b> into a new folder, and encrypts each file. The ZIP file stays. This device can be off meanwhile.</p>
+              <p>For that the server gets the key of this one file, and no other key. It forgets the key when it is done.</p>
+              <p class="small dim">Whoever controls the server can read this ZIP file and what is in it meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else.</p>
+            </>
+          }>
             <label class="field">
               Link to a file
               <input class="input" type="url" inputmode="url" autocomplete="off" spellcheck={false} placeholder="https://" value={link()} disabled={busy()} autofocus
@@ -77,7 +84,7 @@ export function FromLink(p: { folder: string; onClose(): void }) {
             </label>
             <p>The server downloads the file and encrypts it as it comes. This device can be off meanwhile.</p>
             <p class="small dim">Whoever controls the server can see the link, and the file while it passes through. What is stored is encrypted, and the server keeps no key to it. The website sees the address of the server and not yours.</p>
-          </>
+          </Show>
         }>
           {(f) => (
             <>
@@ -85,25 +92,29 @@ export function FromLink(p: { folder: string; onClose(): void }) {
               <Show when={f().zip}>
                 {(z) => (
                   <div class="field">
-                    <div class="seg words" role="group" aria-label="What to do with the ZIP file">
-                      <button aria-pressed={unzip()} onClick={() => setUnzip(true)}>Unzip it</button>
-                      <button aria-pressed={!unzip()} onClick={() => setUnzip(false)}>Keep the ZIP file</button>
-                    </div>
+                    <Show when={!p.zip}>
+                      <div class="seg words" role="group" aria-label="What to do with the ZIP file">
+                        <button aria-pressed={unzip()} onClick={() => setUnzip(true)}>Unzip it</button>
+                        <button aria-pressed={!unzip()} onClick={() => setUnzip(false)}>Keep the ZIP file</button>
+                      </div>
+                    </Show>
                     <span class="small dim">{unzip()
-                      ? `${plural(z().files, "file")}, ${size(z().size)}, in a new folder. The ZIP file itself is not kept.`
+                      ? `${plural(z().files, "file")}, ${size(z().size)}, in a new folder. ${p.zip ? "The ZIP file stays." : "The ZIP file itself is not kept."}`
                       : `It holds ${plural(z().files, "file")}, ${size(z().size)} unzipped.`}</span>
                     <Show when={unzip() && z().leftOutAll}><span class="small stalled">Left out: {left()}.</span></Show>
                   </div>
                 )}
               </Show>
-              <Show when={f().closed}><p class="small dim">It is a ZIP file, and it is saved as it is. {f().closed}</p></Show>
+              <Show when={f().closed}><p class="stalled">This ZIP file cannot be unzipped on the way. {f().closed}</p></Show>
               <label class="field">
                 {zip() ? "Name of the new folder" : "Name"}
                 <input class="input" value={called()} spellcheck={false} onInput={(e) => setName(e.currentTarget.value)} />
               </label>
               <dl class="facts small">
-                <dt>Website</dt><dd>{f().site}</dd>
-                <dt>Download</dt><dd>{size(f().size)}</dd>
+                <Show when={!p.zip}>
+                  <dt>Website</dt><dd>{f().site}</dd>
+                  <dt>Download</dt><dd>{size(f().size)}</dd>
+                </Show>
                 <dt>Save in</dt><dd class="beside-it"><span class="cut">{into()}</span><button class="btn" onClick={() => setChoosing(true)}>Change</button></dd>
               </dl>
             </>
@@ -126,7 +137,7 @@ export const fetchMoves = () => fetches.list.filter((f) => f.state !== "failed" 
 export function FetchRow(p: { of: Fetch }) {
   const f = () => p.of;
   const bad = () => f().state === "failed" || f().stuck;
-  const called = () => f().name ?? "A download from the web";
+  const called = () => f().name ?? "A download of the server";
   const [busy, setBusy] = createSignal(false);
   const act = async (t: "fetchAgain" | "fetchEnd") => {
     setBusy(true);
@@ -145,8 +156,9 @@ export function FetchRow(p: { of: Fetch }) {
         <div class="what">
           <span class="cut lead" title={f().url}>{called()}</span>
           <span class="small" classList={{ dim: !bad() && !f().trouble, failedText: bad(), stalled: !bad() && !!f().trouble }}>
-            {f().state === "failed" ? `Failed: ${f().reason}` : f().trouble ?? `${SAID[f().state]}${f().state === "fetching" && f().bytes ? `, ${size(f().bytes)} so far` : ""}`}
+            {f().state === "failed" ? `Failed: ${f().reason}` : f().trouble ?? `${f().stored && f().state === "fetching" ? "The server unzips it" : SAID[f().state]}${f().state === "fetching" && f().bytes ? `, ${size(f().bytes)} so far` : ""}`}
           </span>
+          <Show when={f().stored}><span class="small dim">{plural(f().files, "file")} from a ZIP file of the vault</span></Show>
           <Show when={f().site}><span class="small dim">From {f().site}{f().unzip ? `, unzipped into ${plural(f().files, "file")}` : ""}</span></Show>
         </div>
         <Show when={!bad()} fallback={<span />}>
@@ -156,7 +168,7 @@ export function FetchRow(p: { of: Fetch }) {
         </Show>
         <span class="small dim right speed">{size(f().size)}</span>
         <div class="actions">
-          <Show when={bad() && f().url}><button class="btn" disabled={busy()} onClick={() => void act("fetchAgain")}>Try again</button></Show>
+          <Show when={bad() && (f().url || f().stored)}><button class="btn" disabled={busy()} onClick={() => void act("fetchAgain")}>Try again</button></Show>
           <Show when={f().state !== "saving"}><IconButton icon="close" label={`${bad() ? "Dismiss" : "Cancel"} ${called()}`} disabled={busy()} onClick={() => void act("fetchEnd")} /></Show>
         </div>
       </div>

@@ -307,11 +307,13 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     site.put(
         "/get/harbour.zip",
         common::site::Page {
-            data: std::sync::Arc::new(packed),
+            data: std::sync::Arc::new(packed.clone()),
             parts: true,
             ..Default::default()
         },
     );
+    let stored = files.join("harbour.zip");
+    fs::write(&stored, &packed).unwrap();
     let _fetcher = Fetcher::start(&w.service.url, fetch, true);
     until("the fetcher", || ok(&["fetch", "list"])["able"] == true);
     until("the offer", || {
@@ -341,6 +343,24 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.wait_for("Harbour");
     ok(&["trash", "/Harbour"]);
     v.wait_gone("Harbour");
+    // And one that is in the vault already.
+    ok(&["upload", &s(&stored), "/", "--wait"]);
+    v.wait_for("harbour.zip");
+    v.press("harbour.zip");
+    v.wait_for("side-unzip");
+    v.picture("05-unzip-panel");
+    v.press("side-unzip");
+    v.wait_for("Let the server read it");
+    v.picture("05-unzip");
+    v.press("modal-ok");
+    v.wait_for("link-folder");
+    v.picture("05-unzip-found");
+    v.press("modal-ok");
+    until("the folder", || names("/").contains(&"Harbour".to_string()));
+    assert_eq!(names("/Harbour"), ["plan.txt", "quay.txt"]);
+    ok(&["trash", "/Harbour"]);
+    ok(&["trash", "/harbour.zip"]);
+    v.wait_gone("harbour.zip");
 
     // A photo that comes while the window is open gets its picture there.
     let late = files.join("late.png");

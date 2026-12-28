@@ -35,7 +35,8 @@ use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::conversion::Lent;
 use drive_remote::fetch::{
-    fetches_open, found_shown, start, Choice, Due, Fetching, Finishing, Looking, Step,
+    fetches_open, found_shown, source_of, start, Choice, Due, Fetching, Finishing, Looking, Step,
+    Subject,
 };
 use drive_remote::http::Http;
 use drive_remote::{media_job, profile, Backoff, RemoteStore, VaultStore};
@@ -905,7 +906,17 @@ pub fn dispatch(
         // request before.
         "fetcherRequest" => svc.signed("GET", &RemoteStore::fetcher_path(vault), &Digest::of(&[])),
         "fetchLook" => {
-            let (looking, ask) = Looking::new(text(req, "url")?, text(req, "fetcher")?)?;
+            let fetcher = text(req, "fetcher")?;
+            // One that starts again looks at what it was for.
+            let subject = match (opt_text(req, "id"), opt_text(req, "item")) {
+                (Some(_), _) => svc.fetching(req)?.choice(s)?.0,
+                (_, Some(item)) => Subject::Stored(source_of(s, Id::parse_hex(item)?)?),
+                _ => Subject::Link(text(req, "url")?.into()),
+            };
+            let (looking, ask) = match &subject {
+                Subject::Link(url) => Looking::new(url, fetcher)?,
+                Subject::Stored(of) => Looking::stored(s, of, fetcher)?,
+            };
             *output = serde_json::to_vec(&ask).expect("a request serializes");
             svc.counter += 1;
             while svc.looks.len() >= 8 {

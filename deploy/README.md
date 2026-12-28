@@ -342,12 +342,14 @@ that the kernel cannot limit swap, switch the swap off, or encrypt it.
 
 A person can give the server a link, and the server downloads the file straight into the vault, also
 while every device of that person is off. The fetcher does it: it gets the link and the public half
-of a new key for each file, encrypts what comes, and stores only ciphertext. No private key ever
-reaches it. When the file has arrived, a device of the person signs it, and only then it is in the
+of a new key for each file, encrypts what comes, and stores only ciphertext. When the file has arrived, a device of the person signs it, and only then it is in the
 vault. It can also unzip a ZIP file on the way, so that each file in it becomes a file of the vault.
+The same works for a ZIP file that is in the vault already. Only then does a private key reach the
+fetcher: the key of that one file, which the person lends it, and which it holds in memory until it is done.
 
 Know what it means before you switch it on. Whoever controls this server can read each link and what
-comes from it, while it passes through. The websites see the address of this server, so what people
+comes from it, while it passes through, and each ZIP file that a person lets it unzip. Unlike the
+converter, the fetcher can reach the internet. The websites see the address of this server, so what people
 download is done in your name: switch it on for people whom you trust, and expect that their
 downloads use your traffic. The fetcher has no volume, no swap, no core dump and no way to the
 database, and writes no link or name into a log. It asks only public addresses on the ports 80 and

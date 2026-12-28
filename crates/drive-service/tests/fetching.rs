@@ -15,7 +15,7 @@ use drive_archive::model::caps;
 use drive_archive::Id;
 use drive_client::Session;
 use drive_fetch::unzip::make::{file, zip, One};
-use drive_remote::fetch::{found_shown, Choice, Due, Fetching, Step};
+use drive_remote::fetch::{found_shown, source_of, Choice, Due, Fetching, Step};
 use drive_remote::RemoteStore;
 use serde_json::Value;
 
@@ -244,6 +244,145 @@ fn a_zip_file_becomes_a_folder() {
     assert!(p.one(id).is_none());
 }
 
+/// Some websites send the whole file for the part that starts at 0, and parts
+/// from every other place.
+#[test]
+fn a_large_zip_file_is_unzipped_from_a_website_that_hides_its_parts() {
+    let Some((mut p, _f)) = place("") else { return };
+    // More than the fetcher holds in memory.
+    let big = sample(70 << 20, "large");
+    let page = Page {
+        data: Arc::new(zip(&[file("big.bin", &big), file("b.txt", b"second")])),
+        parts: true,
+        first_whole: true,
+        ..Page::default()
+    };
+    let link = p.site.put("/big.zip", page.clone());
+    let found = p.store.look_at(p.vault, &link).unwrap();
+    assert_eq!(found_shown(&found)["zip"]["files"], 2);
+    let id = p.start(&link, true);
+    let done = p.wait(id, "fetched");
+    p.finish(&done);
+    assert_eq!(read(&p.s, "/big/b.txt"), b"second");
+    assert!(read(&p.s, "/big/big.bin") == big);
+
+    // And one that has none at all is saved as it is.
+    let none = Page {
+        parts: false,
+        ..page
+    };
+    let link = p.site.put("/none.zip", none);
+    let shown = found_shown(&p.store.look_at(p.vault, &link).unwrap());
+    assert!(shown["zip"].is_null());
+    assert!(shown["closed"].as_str().unwrap().contains("only small"));
+}
+
+/// A ZIP file that is in the vault: a person lends the server its key.
+#[test]
+fn a_zip_file_of_the_vault_becomes_a_folder_beside_it() {
+    let Some((mut p, f)) = place("") else { return };
+    let big = sample(19 << 20, "SECRET-IN-THE-ZIP");
+    let packed = zip(&[
+        file("a.txt", b"one"),
+        file("deep/b.bin", &big),
+        file("../out", b"a trap"),
+    ]);
+    add_file(&mut p.s, "old.zip", &packed);
+    add_file(&mut p.s, "other.zip", b"this is no archive");
+    let of = |s: &Session, path: &str| source_of(s, s.resolve(path).unwrap()).unwrap();
+    let source = of(&p.s, "/old.zip");
+    let found = p.store.look_into(&p.s, &source).unwrap();
+    let shown = found_shown(&found);
+    assert_eq!(
+        (&shown["zip"]["files"], &shown["zip"]["name"]),
+        (&2.into(), &"old".into())
+    );
+    assert_eq!(shown["zip"]["leftOutAll"], 1);
+    let e = p
+        .store
+        .look_into(&p.s, &of(&p.s, "/other.zip"))
+        .unwrap_err();
+    assert!(e.message.contains("no ZIP file"), "{}", e.message);
+
+    let start = |p: &Place, found: &drive_protocol::fetch::Found| {
+        let info = p
+            .store
+            .start_fetch(&p.s, found, &p.choice(true), None)
+            .unwrap();
+        Id::parse_hex(&info.fetch_id).unwrap()
+    };
+    let id = start(&p, &found);
+    let done = p.wait(id, "fetched");
+    assert_eq!(
+        (&done.shown()["stored"], &done.shown()["url"]),
+        (&true.into(), &Value::Null)
+    );
+    p.finish(&done);
+    assert_eq!(read(&p.s, "/old/a.txt"), b"one");
+    assert!(read(&p.s, "/old/deep/b.bin") == big);
+    assert!(read(&p.s, "/old.zip") == packed, "the ZIP file stays");
+    // Neither the storage nor the log saw anything of it.
+    assert!(!contains(
+        &every_stored_byte(&p.w.target),
+        b"SECRET-IN-THE-ZIP"
+    ));
+    let log = std::fs::read(p.w.dir.path().join("service.log")).unwrap_or_default();
+    assert!(!contains(&log, b"old.zip"));
+
+    // The fetcher ends before it is done: another one gets the key again, and
+    // the version that was chosen, also when the file has a newer one.
+    drop(f);
+    let slow = Fetcher::start(&p.w.service.url, p.port, true);
+    let id = start(&p, &found);
+    drop(slow);
+    until("it is lost or done", || {
+        ["lost", "fetched"].contains(&&*p.one(id).unwrap().info.state)
+    });
+    let one = p.one(id).unwrap();
+    let _f = Fetcher::start(&p.w.service.url, p.port, true);
+    // A record alone lends nothing, since the service can seal one for the
+    // vault, too: not another file, not for another download, not by a
+    // stranger, and not without a consent.
+    let forge = |change: &dyn Fn(&mut Fetching)| {
+        let mut f = p.one(id).unwrap();
+        change(&mut f);
+        let e = p.store.fetch_again(&p.s, &f).unwrap_err();
+        assert!(e.message.contains("Unzip it again"), "{}", e.message);
+    };
+    let other = of(&p.s, "/other.zip");
+    forge(&|f| f.record.as_mut().unwrap().source = Some(other.clone()));
+    forge(&|f| f.id = Id::random());
+    forge(&|f| f.record.as_mut().unwrap().consent = None);
+    forge(&|f| {
+        let key = drive_archive::crypto::SigningKey::generate();
+        let [node, version] = [&source.node, &source.version].map(|i| Id::parse_hex(i).unwrap());
+        let message = drive_protocol::fetch::consent_message(p.vault, node, version, f.id);
+        let c = f.record.as_mut().unwrap().consent.as_mut().unwrap();
+        c.key = hex::encode(key.public());
+        c.signature = hex::encode(key.sign(&message));
+    });
+    let new = p.store.fetch_again(&p.s, &one).unwrap();
+    let done = p.wait(Id::parse_hex(&new.fetch_id).unwrap(), "fetched");
+    let name = p.finish(&done)["name"].as_str().unwrap().to_string();
+    assert_ne!(name, "old");
+    assert_eq!(read(&p.s, &format!("/{name}/a.txt")), b"one");
+
+    // A device that only reads cannot use it; one that may can name only what
+    // is in the vault.
+    let (_, reads) = join(&p.w, &mut p.s, p.vault, caps::READ, None);
+    let seed: [u8; 32] = hex::decode(&*reads.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let reads_store = p.w.store("owner").with_device(reads.state.device(), &seed);
+    assert!(reads_store.look_into(&p.s, &source).is_err());
+    let ghost = drive_protocol::fetch::Source {
+        version: Id::random().hex(),
+        ..source
+    };
+    assert!(p.store.look_into(&p.s, &ghost).is_err());
+}
+
 #[test]
 fn any_device_finishes_it_and_only_one() {
     let Some((mut p, f)) = place("") else { return };
@@ -290,10 +429,15 @@ fn any_device_finishes_it_and_only_one() {
     let id = p.start(&p.site.file("/b.bin", b"once"), false);
     let done = p.wait(id, "fetched");
     let mut going = p.store.finish_fetch(&p.s, &done).unwrap().unwrap();
-    p.w.sql("CREATE RULE stay AS ON DELETE TO fetches DO INSTEAD NOTHING");
+    // A trigger, since a connection keeps what a rule made of its statement.
+    p.w.sql(
+        "CREATE FUNCTION stay() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RETURN NULL; END $$",
+    );
+    p.w.sql("CREATE TRIGGER stay BEFORE DELETE ON fetches FOR EACH ROW EXECUTE FUNCTION stay()");
     p.store.finish_step(&mut p.s, &mut going, 9).unwrap();
     p.store.finish_step(&mut p.s, &mut going, 9).unwrap();
-    p.w.sql("DROP RULE stay ON fetches");
+    p.w.sql("DROP TRIGGER stay ON fetches");
     p.w.sql("UPDATE fetches SET lease_until = now() - interval '1 second'");
     let again = p.one(id).expect("it is still there");
     p.finish(&again);
@@ -339,7 +483,9 @@ fn any_device_finishes_it_and_only_one() {
     let done = p.wait(Id::parse_hex(&new.fetch_id).unwrap(), "fetched");
     p.finish(&done);
     assert_eq!(read(&p.s, "/slow.bin"), data);
-    assert_eq!(p.store.fetches(&p.s).unwrap().len(), 0);
+    let left = p.store.fetches(&p.s).unwrap();
+    let left: Vec<_> = left.iter().map(|f| f.shown()).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -396,7 +542,7 @@ fn a_cancel_a_full_vault_and_a_private_address() {
     }
     // Without one, the server offers nothing.
     drop(f);
-    assert_eq!(p.store.fetcher(p.vault).unwrap(), None);
+    assert!(p.store.fetcher(p.vault).unwrap().is_none());
 }
 
 /// Somebody who made up a ticket, and one whose download is over.
@@ -420,6 +566,125 @@ fn a_ticket_is_for_one_running_download() {
     // The database has the digest of a ticket, and a record that only the
     // vault opens.
     assert_eq!(p.count("SELECT count(*) FROM fetches WHERE length(ticket_digest) = 32 AND position('small'::bytea in record) = 0 AND position('http'::bytea in record) = 0"), 1);
+}
+
+/// Stands in for the fetcher: it answers the service, and tells which tickets
+/// it got and what they opened while they were good.
+fn tickets(
+    port: u16,
+    service: String,
+    object: String,
+) -> std::sync::mpsc::Receiver<(String, [u16; 3])> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let (tell, got) = std::sync::mpsc::channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let key = drive_archive::crypto::Identity::generate()
+        .recipient()
+        .text();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut r = BufReader::new(stream.unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let line = line.trim().to_ascii_lowercase();
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            r.read_exact(&mut body).unwrap();
+            let path = first.split(' ').nth(1).unwrap();
+            let (status, answer) =
+                match path.trim_start_matches('/').split('/').collect::<Vec<_>>()[..] {
+                    ["key"] => (200, key.clone()),
+                    ["look", ticket] => {
+                        tell.send((ticket.to_string(), opens(&service, ticket, &object)))
+                            .unwrap();
+                        (200, "nothing".into())
+                    }
+                    ["start"] => {
+                        let order: Value = serde_json::from_slice(&body).unwrap();
+                        let ticket = order["ticket"].as_str().unwrap();
+                        tell.send((ticket.to_string(), opens(&service, ticket, &object)))
+                            .unwrap();
+                        (204, String::new())
+                    }
+                    _ => (204, String::new()),
+                };
+            let head = format!(
+                "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            r.get_mut().write_all((head + &answer).as_bytes()).unwrap();
+        }
+    });
+    got
+}
+
+/// What a ticket opens: the manifest of its version, an object of it, and an
+/// object of another version.
+fn opens(service: &str, ticket: &str, object: &str) -> [u16; 3] {
+    let (own, other) = object.split_once(' ').unwrap();
+    ["manifest", own, other].map(|what| {
+        let url = format!("{service}/v1/fetch-objects/{ticket}/source/{what}");
+        match ureq::get(&url).call() {
+            Ok(a) => a.status(),
+            Err(ureq::Error::Status(n, _)) => n,
+            Err(e) => panic!("{e}"),
+        }
+    })
+}
+
+/// The service gives the fetcher the one ZIP file that a person lent it, and
+/// only while the look or the download goes on.
+#[test]
+fn a_ticket_reads_one_version_until_its_job_ends() {
+    let Some((mut p, f)) = place("") else { return };
+    add_file(&mut p.s, "a.zip", &zip(&[file("a.txt", b"one")]));
+    add_file(&mut p.s, "secret.txt", b"another file");
+    let object = |path: &str| {
+        let v = &p.s.catalog.nodes[&p.s.resolve(path).unwrap()];
+        let m =
+            p.s.archive
+                .version_manifest(v.current_version().unwrap(), &p.s.history);
+        m.unwrap().manifest.segments[0].object_id.hex()
+    };
+    let objects = format!("{} {}", object("/a.zip"), object("/secret.txt"));
+    let source = source_of(&p.s, p.s.resolve("/a.zip").unwrap()).unwrap();
+    let found = p.store.look_into(&p.s, &source).unwrap();
+    drop(f);
+    let service = p.w.service.url.clone();
+    let got = tickets(p.port, service.clone(), objects.clone());
+
+    assert!(
+        p.store.look_into(&p.s, &source).is_err(),
+        "it said nothing of use"
+    );
+    let (look, during) = got.recv().unwrap();
+    assert_eq!(during, [200, 200, 404]);
+    assert_eq!(
+        opens(&service, &look, &objects),
+        [404; 3],
+        "the look is over"
+    );
+
+    let info = p
+        .store
+        .start_fetch(&p.s, &found, &p.choice(true), None)
+        .unwrap();
+    let (job, during) = got.recv().unwrap();
+    assert_eq!(during, [200, 200, 404]);
+    assert_eq!(opens(&service, &job, &objects), [200, 200, 404]);
+    p.store
+        .end_fetch(p.vault, Id::parse_hex(&info.fetch_id).unwrap())
+        .unwrap();
+    assert_eq!(opens(&service, &job, &objects), [404; 3], "the job is over");
 }
 
 fn listed(desk: &Desk, path: &str) -> Vec<String> {
@@ -469,6 +734,14 @@ fn the_command_line_starts_one_and_the_daemon_saves_it() {
     ]);
     assert_eq!(listed(&desk, "/x/d"), ["b.txt", "kept.zip"]);
 
+    // The server unzips what is in the vault already, beside it.
+    let done = desk.ok(&["unzip", "/x/d/kept.zip", "--wait"]);
+    assert_eq!(done["name"], "kept", "{done}");
+    assert_eq!(listed(&desk, "/x/d/kept"), ["a.txt", "d"]);
+    assert_eq!(listed(&desk, "/x/d"), ["b.txt", "kept", "kept.zip"]);
+    let e = desk.refused(&["unzip", "/x/a.txt"]);
+    assert!(e.contains("no ZIP file"), "{e}");
+
     // One that the fetcher lost comes back by itself with the next one.
     let slow = Page {
         data: Arc::new(sample(6 << 20, "slow")),
@@ -481,6 +754,20 @@ fn the_command_line_starts_one_and_the_daemon_saves_it() {
     let id = one["id"].as_str().unwrap().to_string();
     let all = desk.ok(&["fetch", "list"]);
     assert_eq!(all["fetches"][0]["name"], "slow.bin", "{all}");
+    // A window that asks only what the daemon knows sees it move soon.
+    let began = std::time::Instant::now();
+    let known = || {
+        desk.call(serde_json::json!({ "op": "fetches", "known": true }))
+            .unwrap()
+    };
+    until("it moves by itself", || {
+        known()["fetches"][0]["state"] == "fetching"
+    });
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        began.elapsed()
+    );
     drop(f);
     until("it is lost", || {
         desk.ok(&["fetch", "list"])["fetches"][0]["state"] == "lost"

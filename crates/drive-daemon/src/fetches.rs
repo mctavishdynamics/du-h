@@ -1,6 +1,7 @@
 //! Files that the server downloads from the web (RemoteDownload). The daemon
 //! asks for them, shows them, and finishes those whose files have arrived,
-//! also what another device began, and with no window open.
+//! also what another device began, and with no window open. In the same way
+//! the server unzips a ZIP file of the vault.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use drive_archive::model::caps;
 use drive_archive::Id;
 use drive_client::view::has_caps;
 use drive_protocol::fetch::{Found, Record};
-use drive_remote::fetch::{found_shown, saved, Choice, Due, Fetching, Step};
+use drive_remote::fetch::{found_shown, saved, source_of, Choice, Due, Fetching, Step};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -27,11 +28,18 @@ const TRIES: u32 = 8;
 /// The files of one step of finishing.
 const FILES: usize = 20;
 
+/// What the server can do.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Able {
+    link: bool,
+    unzip: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Fetches {
     /// What was found at links, for the start.
     looks: Vec<(String, Instant, Found)>,
-    able: Option<(bool, Instant)>,
+    able: Option<(Able, Instant)>,
     due: Option<Instant>,
     /// The rows that clients see.
     list: Vec<Value>,
@@ -43,6 +51,10 @@ pub(crate) struct Fetches {
 }
 
 impl Fetches {
+    fn can(&self) -> Able {
+        self.able.map(|a| a.0).unwrap_or_default()
+    }
+
     fn end(&mut self, id: Id, how: Value) {
         self.trouble.remove(&id);
         if !self.over.iter().any(|(o, _)| *o == id) {
@@ -88,6 +100,8 @@ impl Daemon {
                 Some(url) => self.fetch_look(url),
                 None => Err("the request needs url".into()),
             },
+            // The person agreed that the server reads this file meanwhile.
+            "unzip-look" => self.unzip_look(req),
             "fetch-start" => self.fetch_start(req),
             // Without a word to the service, for one that asks each second.
             "fetches" if req["known"] == true => Ok(self.fetches_known()),
@@ -114,10 +128,31 @@ impl Daemon {
 
     fn fetch_look(&self, url: &str) -> Result<Value, String> {
         let vault = self.last()?.state.vault();
-        let found = self
-            .device_remote()?
-            .look_at(vault, url)
-            .map_err(|e| e.message)?;
+        let found = self.device_remote()?.look_at(vault, url);
+        Ok(self.keep_look(found.map_err(|e| e.message)?))
+    }
+
+    /// Lets the server look into a ZIP file of the vault, by path or id.
+    fn unzip_look(&self, req: &Value) -> Result<Value, String> {
+        let (found, folder) = self.reading(|s, remote| {
+            let say = |e: drive_archive::ArchiveError| e.message;
+            let node = match (req["id"].as_str(), req["path"].as_str()) {
+                (Some(id), _) => Id::parse_hex(id).map_err(say)?,
+                (_, Some(path)) => s.resolve(path).map_err(say)?,
+                _ => return Err("the request needs path or id".into()),
+            };
+            let of = source_of(s, node).map_err(say)?;
+            let folder = s.catalog.nodes.get(&node).map(|n| n.parent);
+            let found = remote.look_into(s, &of).map_err(say)?;
+            Ok((found, folder))
+        })?;
+        let mut shown = self.keep_look(found);
+        // Beside the ZIP file, unless the person chooses another.
+        shown["folder"] = json!(folder.map(|f| f.hex()));
+        Ok(shown)
+    }
+
+    fn keep_look(&self, found: Found) -> Value {
         let mut shown = found_shown(&found);
         let id = Id::random().hex();
         shown["look"] = json!(id);
@@ -126,7 +161,7 @@ impl Daemon {
         let old = f.looks.len().saturating_sub(7);
         f.looks.drain(..old);
         f.looks.push((id, Instant::now(), found));
-        Ok(shown)
+        shown
     }
 
     fn fetch_start(self: &Arc<Self>, req: &Value) -> Result<Value, String> {
@@ -153,6 +188,8 @@ impl Daemon {
         })?;
         self.fetches_of().looks.retain(|l| l.0 != look);
         self.fetches_read()?;
+        // How far it is, from now on. The next look may be a minute away.
+        self.fetches_soon();
         Ok(json!({ "id": info.fetch_id }))
     }
 
@@ -169,7 +206,7 @@ impl Daemon {
             .iter()
             .map(|(id, how)| json!({ "id": id.hex(), "how": how }))
             .collect();
-        json!({ "able": f.able.is_some_and(|a| a.0), "fetches": f.list, "over": over })
+        json!({ "able": f.can().link, "unzips": f.can().unzip, "fetches": f.list, "over": over })
     }
 
     fn fetch_again(self: &Arc<Self>, id: Id) -> Result<Value, String> {
@@ -221,12 +258,16 @@ impl Daemon {
         let known = self
             .fetches_of()
             .able
-            .filter(|a| a.0 && a.1.elapsed() < ABLE_EVERY);
+            .filter(|a| a.0.link && a.1.elapsed() < ABLE_EVERY);
         let able = match known {
             Some(a) => a,
             None => {
                 let key = remote.fetcher(s.state.vault()).map_err(|e| e.message)?;
-                (key.is_some(), Instant::now())
+                let able = Able {
+                    link: key.is_some(),
+                    unzip: key.is_some_and(|k| k.unzips),
+                };
+                (able, Instant::now())
             }
         };
         let gone: Vec<(Id, Record)> = {
@@ -279,10 +320,10 @@ impl Daemon {
     /// What a client that listens hears.
     pub(crate) fn fetches_now(&self) -> Value {
         if self.last().is_err() {
-            return json!({ "able": false, "fetches": [] });
+            return json!({ "able": false, "unzips": false, "fetches": [] });
         }
         let f = self.fetches_of();
-        json!({ "able": f.able.is_some_and(|a| a.0), "fetches": f.list })
+        json!({ "able": f.can().link, "unzips": f.can().unzip, "fetches": f.list })
     }
 
     /// Looks at the downloads, and finishes what has arrived, beside the

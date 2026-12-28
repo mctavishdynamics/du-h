@@ -11,7 +11,8 @@ export anchor RemoteDownload:
         How a person lets the server download a file from the web straight into
         the vault. A program beside the service reads the link and encrypts what
         comes, and a device of the vault signs it. The person downloads
-        and uploads nothing.
+        and uploads nothing. In the same way it unzips a ZIP file that is in the
+        vault already.
     limits:
         lookedAtAtOnce: 4
         downloadsAtOnce: 3
@@ -74,7 +75,41 @@ export anchor RemoteDownload:
         - A ZIP file has its list at its end. When the website sends no parts of
             a file, the fetcher holds one of up to
             {self.limits.heldMebibytes} MiB in memory for this, and a larger one
-            is offered as the ZIP file only.
+            is offered as the ZIP file only. Whether a website sends parts shows
+            only when it is asked for a place inside the file: some send the
+            whole file for a part that begins at its start.
+    unzipStored:
+        - A person can let the server unzip a ZIP file that is in the vault.
+            Everything under unzip holds here too, but the ZIP file stays in the
+            vault, and the new folder goes beside it unless the person chooses
+            another.
+        - For this the client lends the fetcher the version key of that one
+            version, sealed for the key of the fetcher, first for a look at the
+            list and then with the order. It never lends a scope access key, a
+            catalog key or a signing key.
+        - The person agrees before the first look, in words that say that the
+            server can read this ZIP file and what is in it until it is done.
+            The permission is for one version and one unzipping. The next ZIP
+            file asks again.
+        - The device needs read and contribute under @{CapabilityMatrix}. The
+            service gives the fetcher the manifest and the encrypted segments of
+            that version alone, through the ticket of the look or of the
+            order, which ends with it.
+        - The fetcher compares the manifest with the digest that the client gave,
+            and verifies each range as every reader does.
+        - The record names the version and holds no key of it. When the
+            fetcher lost the order, the device that starts it again lends the key
+            again, for the same version, without asking.
+        - The device where the person agreed signs that, over the vault, the
+            file, the version and the identifier of this download, and the
+            record holds the signature. Anyone can encrypt a record for the
+            vault, also the service. So a device lends the key again only when
+            the signature is of a device that holds read and contribute now, and
+            is for this download. It signs anew for the one that takes its
+            place. Without a good signature it lends nothing and says that
+            the person can unzip the file again.
+        - The fetcher holds the key in memory only, and drops it with the look or
+            the order.
     fetcher:
         - The fetcher is a program and a container of its own, apart from the
             converter, which has no way to the internet. It has no database,
@@ -85,7 +120,8 @@ export anchor RemoteDownload:
             neither.
         - For each file, the order holds the public recipient of a fresh version
             key of @{KeyRoles}, and never the key. The fetcher can encrypt
-            for a file, and can open nothing that is stored.
+            for a file. It can open nothing that is stored, except a ZIP file
+            that a person lent it under unzipStored.
         - It cuts, encrypts and hashes the contents while they come, as
             @{UploadContract} describes for a client, and gives the service only
             encrypted segments. Lengths, digests and times of a file are
@@ -148,6 +184,8 @@ export anchor RemoteDownload:
         - A folder that is gone or in the trash is replaced by the top of the
             vault, and the client says so.
     showing:
+        - A device that started one asks for its state at once and every few
+            seconds, so that the words follow what the server does.
         - Every device of the vault shows it among the transfers, by name, with
             how much has come, the website, and its state: waiting, downloading,
             waiting for a device, saving, or failed with the reason. The
@@ -159,4 +197,9 @@ export anchor RemoteDownload:
             copy it, and can change it. What is stored cannot be opened by them
             later. That the fetcher keeps nothing is a property of this program,
             which nobody can prove from outside.
-        - The clients say this in plain words where the link is entered.
+        - They can also keep the version key of a ZIP file that was lent, and
+            open the encrypted segments of that version for as long as they have
+            them. It opens no other version. The fetcher reaches the internet,
+            which the converter of videos does not.
+        - The clients say this in plain words where the link is entered, and
+            before a ZIP file is lent.

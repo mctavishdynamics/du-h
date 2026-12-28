@@ -28,6 +28,7 @@ impl Drive {
                 vec![(&f.source, true), (&f.endpoint, true), (&f.region, false), (&f.access, true), (&f.secret, true)]
             }
             Some(Modal::AddAccess) => vec![(&f.source, true)],
+            Some(Modal::Link { zip: Some(_), found: None, .. }) => Vec::new(),
             Some(Modal::Link { found, .. }) => vec![(if found.is_some() { &f.link_name } else { &f.link }, true)],
             Some(Modal::AddSync) => vec![(&f.source, true), (&f.sync_to, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
@@ -467,7 +468,7 @@ impl Drive {
                 self.field(t, "Repeat it", &self.fields.repeat),
                 dim("It is for this computer only. Your other devices keep theirs."),
             ], vec![cancel("Cancel", cx), ok(if busy { "Changing…" } else { "Change it" }, cx)]),
-            Modal::Link { found, folder, unzip } => self.link_dialog(t, found.as_ref(), folder, *unzip, busy, cx),
+            Modal::Link { zip, found, folder, unzip } => self.link_dialog(t, zip.as_ref().map(|z| &*z.1), found.as_ref(), folder, *unzip, cx),
             Modal::Lend { path, lines } => self.lend_dialog(t, path, *lines, cx),
             Modal::Lock => {
                 let names = self.unfinished();

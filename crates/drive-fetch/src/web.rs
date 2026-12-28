@@ -185,6 +185,20 @@ impl Web {
     }
 }
 
+impl Web {
+    /// Whether the website sends parts of this file. Some send the whole file
+    /// for the part that starts at 0, and only another place tells.
+    pub fn sends_parts(&self, link: &str, a: &Answer) -> bool {
+        let Some(last) = a.size.and_then(|n| n.checked_sub(1)) else {
+            return false;
+        };
+        a.part.is_some()
+            || self
+                .get(link, last)
+                .is_ok_and(|b| b.part == Some(last) && b.size == a.size && b.mark == a.mark)
+    }
+}
+
 fn understand(url: &Url, a: ureq::Response) -> Result<Answer, Reason> {
     let number = |t: &str| t.trim().parse::<u64>().ok();
     let (part, size) = match a.status() {

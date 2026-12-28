@@ -32,6 +32,8 @@ pub(super) enum Act {
     UploadFolder,
     /// The server downloads a file of the web.
     FromLink,
+    /// The server unzips a ZIP file of the vault.
+    Unzip,
     MakePreviews,
     /// The storage for the new files of a folder.
     Place,
@@ -193,6 +195,9 @@ impl Drive {
             items.push((Act::CopyPath, SharedString::from(if picked.len() == 1 { "Copy path" } else { "Copy paths" })));
         }
         if !picked.is_empty() && self.can_write() {
+            if matches!(&picked[..], [e] if self.can_unzip(e)) {
+                items.push((Act::Unzip, "Unzip…".into()));
+            }
             if picked.len() == 1 {
                 items.push((Act::Rename, SharedString::from("Rename")));
             }
@@ -258,6 +263,7 @@ impl Drive {
             Act::Move | Act::ToVault => "move",
             Act::UploadFiles => "upload",
             Act::FromLink => "link",
+            Act::Unzip => "folder",
             Act::MakePreviews => "image",
             Act::NewShare => "plus",
             Act::JoinShare | Act::Share => "people",
@@ -293,6 +299,7 @@ impl Drive {
             Act::UploadFiles => self.upload_dialog(false, cx),
             Act::UploadFolder => self.upload_dialog(true, cx),
             Act::FromLink => self.ask_link(cx),
+            Act::Unzip => if let Some(e) = one { self.ask_unzip(&e, cx) },
             Act::Download => self.download(cx),
             Act::Move => self.show_move(cx),
             Act::Trash => {

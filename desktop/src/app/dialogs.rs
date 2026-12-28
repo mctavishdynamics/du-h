@@ -58,7 +58,9 @@ pub enum Modal {
     AddAccess,
     /// A file that the server downloads into `folder`; `found` is what the
     /// server saw at the link.
-    Link { found: Option<Value>, folder: String, unzip: bool },
+    /// With `zip`, the id and the name of a ZIP file of the vault, there is
+    /// no link.
+    Link { zip: Option<(String, String)>, found: Option<Value>, folder: String, unzip: bool },
     AddSync,
     /// A new unlock passphrase.
     Passphrase,

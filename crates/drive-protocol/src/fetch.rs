@@ -6,7 +6,9 @@
 //! for the key that the fetcher made when it started, what was found for a key
 //! of the client, the facts of a file for its version key, and the record for
 //! the scope access key of the vault. An order holds public keys only: the
-//! fetcher can encrypt a file and open none.
+//! fetcher can encrypt a file and open none. The one exception is a ZIP file
+//! of the vault that a person lets it unzip: then a look and an order hold the
+//! version key of that one version.
 
 use drive_archive::crypto::{self, Identity, Recipient};
 use drive_archive::model::{SegmentRef, SegmentSecret};
@@ -43,17 +45,31 @@ pub fn open<T: DeserializeOwned>(sealed: &[u8], keys: &[&Identity], limit: usize
         .map_err(|_| ArchiveError::malformed("a message about a download does not parse"))
 }
 
-/// A question about a link.
+/// One version of a file in the vault, with the key that a person lends.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stored {
+    pub vault: String,
+    pub version: String,
+    /// The digest of its manifest.
+    pub manifest: String,
+    pub key: Zeroizing<String>,
+}
+
+/// A question about a link, or about a ZIP file of the vault.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Look {
     pub url: String,
+    /// The ZIP file of the vault, in the place of the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
     /// The public key for the answer.
     pub reply: String,
 }
 
 /// Why something cannot be downloaded. The service sees only these words.
-pub const REASONS: [(&str, &str); 17] = [
+pub const REASONS: [(&str, &str); 18] = [
     (
         "badLink",
         "This is not a link to a file on the web. It starts with https:// or http://.",
@@ -103,6 +119,10 @@ pub const REASONS: [(&str, &str); 17] = [
         "keysChanged",
         "The keys of the vault changed. The download starts again.",
     ),
+    (
+        "storedUnread",
+        "The server could not read the ZIP file in the vault.",
+    ),
     ("stopped", "The server stopped the download."),
 ];
 
@@ -130,6 +150,29 @@ pub struct Found {
     pub zip: Option<Listing>,
     /// It is a ZIP file whose list could not be read, and why.
     pub closed: Option<String>,
+    /// The file of the vault that was looked into. The client notes it here,
+    /// and nobody sends it.
+    #[serde(skip)]
+    pub source: Option<Source>,
+}
+
+/// A ZIP file of the vault that is unzipped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub node: String,
+    pub version: String,
+}
+
+impl Found {
+    /// Notes what a ZIP file holds, unless that is more than one order takes.
+    pub fn take_list(&mut self, l: Listing) {
+        if l.entries.iter().filter(|e| !e.folder).count() > MOST_FILES {
+            self.closed = Some("tooMany".into());
+        } else {
+            self.zip = Some(l);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -174,6 +217,9 @@ impl LeftOut {
 #[serde(rename_all = "camelCase")]
 pub struct Order {
     pub url: String,
+    /// The ZIP file of the vault, in the place of the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
     pub size: u64,
     pub mark: Option<String>,
     /// The number of all entries when the files come out of a ZIP file.
@@ -193,11 +239,37 @@ pub struct OrderFile {
     pub recipient: String,
 }
 
+/// The signature of the device where a person agreed that the server reads a
+/// ZIP file, for one download. Anyone can seal a record for the vault, so that
+/// a record alone never makes a device lend a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Consent {
+    pub device: String,
+    pub key: String,
+    pub signature: String,
+}
+
+/// What a consent signs.
+pub fn consent_message(vault: Id, node: Id, version: Id, fetch: Id) -> Vec<u8> {
+    let mut all = b"drive-unzip-consent:v1\0".to_vec();
+    for id in [vault, node, version, fetch] {
+        all.extend_from_slice(&id.0);
+    }
+    all
+}
+
 /// What a device needs to put the files into the vault.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub url: String,
+    /// The ZIP file of the vault, in the place of the link. Its key is not
+    /// here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<Consent>,
     /// The access epoch for which the version keys were made.
     pub epoch: u64,
     /// The folder of the vault that the person chose.
@@ -277,6 +349,7 @@ mod tests {
         let (fetcher, other) = (Identity::generate(), Identity::generate());
         let look = Look {
             url: "https://example.org/a.zip".into(),
+            stored: None,
             reply: other.recipient().text(),
         };
         let sealed = seal(&look, &fetcher.recipient());

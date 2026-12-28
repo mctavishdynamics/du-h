@@ -2,7 +2,7 @@
 
 ## Description
 
-How a person lets the server convert one video while they watch it on a slow connection. It is the only case in which a program of the server holds a key of a vault, it needs the permission of the person for each video, and nothing of it is kept.
+How a person lets the server convert one video while they watch it on a slow connection. Only here, and for a ZIP file under [RemoteDownload](../transfer/RemoteDownload.md#remote-download), does a program of the server hold a key of a vault. It needs the permission of the person for each video, and nothing of it is kept.
 
 ## Permission
 

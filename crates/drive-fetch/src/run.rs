@@ -13,6 +13,7 @@ use drive_archive::{Digest, Id};
 use drive_client::{seal_segment_for, SealedSegment, SourceHasher};
 use drive_protocol::fetch::{self, Facts, Found, Listing, SegmentFacts, SEGMENT_BYTES};
 
+use crate::stored::Stored;
 use crate::unzip::{self, Raw};
 use crate::web::{tell, told, Answer, Far, Reason, Web};
 use crate::Job;
@@ -86,6 +87,21 @@ fn list_held(all: &[u8]) -> Result<Listed, Reason> {
     })
 }
 
+/// What a ZIP file of the vault holds.
+pub fn look_stored(of: Result<Stored, Reason>) -> Found {
+    let mut found = Found::default();
+    let list = of.and_then(|s| {
+        found.size = s.size();
+        unzip::list(s.size(), &mut |at, n| s.read(at, n as u64))
+    });
+    match list {
+        Ok((l, _)) => found.take_list(l),
+        Err("storedUnread") => found.problem = Some("storedUnread".into()),
+        Err(why) => found.closed = Some(why.into()),
+    }
+    found
+}
+
 /// What is at a link. A problem is an answer too, which only the client reads.
 pub fn look(web: &Web, link: &str) -> Found {
     let found = (|| {
@@ -101,8 +117,9 @@ pub fn look(web: &Web, link: &str) -> Found {
             ..Found::default()
         };
         let zip = is_zip(&a);
-        let list = match (a.size, a.part) {
-            (Some(size), Some(_)) if zip => {
+        let parts = zip && web.sends_parts(link, &a);
+        let list = match (a.size, parts) {
+            (Some(size), true) => {
                 drop(a.reader);
                 Some(list_far(web, link, size, &found.mark))
             }
@@ -121,12 +138,7 @@ pub fn look(web: &Web, link: &str) -> Found {
         };
         match list {
             None => {}
-            Some(Ok((l, _)))
-                if l.entries.iter().filter(|e| !e.folder).count() > fetch::MOST_FILES =>
-            {
-                found.closed = Some("tooMany".into());
-            }
-            Some(Ok((l, _))) => found.zip = Some(l),
+            Some(Ok((l, _))) => found.take_list(l),
             Some(Err(why)) => found.closed = Some(why.into()),
         }
         Ok(found)
@@ -142,6 +154,7 @@ pub fn look(web: &Web, link: &str) -> Found {
 enum Place<'a> {
     Far(Box<Far<'a>>),
     Held { all: Vec<u8>, at: usize },
+    Stored(Box<Stored<'a>>),
 }
 
 impl Place<'_> {
@@ -149,6 +162,7 @@ impl Place<'_> {
     fn go(&mut self, to: u64) -> Result<(), Reason> {
         match self {
             Self::Held { at, .. } => *at = to as usize,
+            Self::Stored(s) => s.at = to,
             Self::Far(f) => {
                 if f.now.is_some() && to >= f.at && to - f.at <= GAP {
                     let gap = to - f.at;
@@ -171,6 +185,7 @@ impl Read for Place<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Far(f) => f.read(out),
+            Self::Stored(s) => s.read_some(out),
             Self::Held { all, at } => {
                 let rest = all.get(*at..).unwrap_or(&[]);
                 let n = rest.len().min(out.len());
@@ -298,21 +313,29 @@ pub fn carry(web: &Web, job: &Job) -> Result<(), Reason> {
     if o.segment_bytes != SEGMENT_BYTES as u64 || !o.window_bytes.is_power_of_two() {
         return Err("stopped");
     }
+    if let Some(from) = &o.stored {
+        let s = Stored::open(from, |path, most| job.read(path, most))?;
+        if s.size() != o.size || o.unzip.is_none() {
+            return Err("changed");
+        }
+        return unpack(web, job, &mut Place::Stored(Box::new(s)));
+    }
     let a = web.get(&o.url, 0)?;
+    let parts = web.sends_parts(&o.url, &a);
     let mtime_ns = a.mtime_ns;
     let same = a.mark == o.mark && a.size.is_none_or(|n| n == o.size);
     if !same {
         return Err("changed");
     }
     // Without a length, or parts of a ZIP file, it is a small one.
-    let far = a.size.is_some() && (o.unzip.is_none() || a.part.is_some());
+    let far = a.size.is_some() && (o.unzip.is_none() || parts);
     let mut place = if far {
         Place::Far(Box::new(Far {
             web,
             link: &o.url,
             size: o.size,
             mark: o.mark.clone(),
-            parts: a.part.is_some(),
+            parts,
             stop: &job.stop,
             at: 0,
             now: Some(a.reader),
@@ -324,14 +347,21 @@ pub fn carry(web: &Web, job: &Job) -> Result<(), Reason> {
         }
         Place::Held { all, at: 0 }
     };
-    let Some(count) = o.unzip else {
-        let [_] = &o.files[..] else {
-            return Err("stopped");
-        };
-        return store(job, 0, o.window_bytes, &mut place, mtime_ns);
+    if o.unzip.is_some() {
+        return unpack(web, job, &mut place);
+    }
+    let [_] = &o.files[..] else {
+        return Err("stopped");
     };
-    let (list, raws) = match &place {
+    store(job, 0, o.window_bytes, &mut place, mtime_ns)
+}
+
+/// Stores the files of a ZIP file.
+fn unpack(web: &Web, job: &Job, place: &mut Place) -> Result<(), Reason> {
+    let o = &job.order;
+    let (list, raws) = match &*place {
         Place::Held { all, .. } => list_held(all)?,
+        Place::Stored(s) => unzip::list(o.size, &mut |at, n| s.read(at, n as u64))?,
         Place::Far(_) => list_far(web, &o.url, o.size, &o.mark)?,
     };
     // The person agreed to this list.
@@ -344,13 +374,13 @@ pub fn carry(web: &Web, job: &Job) -> Result<(), Reason> {
         let e = e.filter(|e| e.size == f.size).ok_or("changed")?;
         files.push((n, e.mtime_ns, &raws[e.index as usize]));
     }
-    if list.count != count {
+    if Some(list.count) != o.unzip {
         return Err("changed");
     }
     files.sort_by_key(|(_, _, raw)| raw.at);
     for (n, mtime_ns, raw) in files {
         place.go(raw.at)?;
-        let mut file = unzip::contents(raw, &mut place).map_err(|e| told(&e, "broken"))?;
+        let mut file = unzip::contents(raw, place).map_err(|e| told(&e, "broken"))?;
         store(job, n, o.window_bytes, &mut file, mtime_ns)?;
     }
     Ok(())

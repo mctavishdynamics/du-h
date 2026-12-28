@@ -16,6 +16,8 @@ const LEFT_OUT: [(&str, &str); 5] = [
 pub(super) struct Links {
     /// Whether the server can download at all.
     pub able: bool,
+    /// It also unzips ZIP files of the vault.
+    pub unzips: bool,
     pub list: Vec<Value>,
     /// The dialog that waits while its folder is being chosen.
     pub choosing: Option<Modal>,
@@ -36,7 +38,7 @@ fn part_of(f: &Value) -> f32 {
 }
 
 fn called(f: &Value) -> String {
-    f["name"].as_str().unwrap_or("A download from the web").to_string()
+    f["name"].as_str().unwrap_or("A download of the server").to_string()
 }
 
 fn state_words(f: &Value) -> String {
@@ -47,6 +49,7 @@ fn state_words(f: &Value) -> String {
         return why.to_string();
     }
     match text(f, "state") {
+        "fetching" if f["stored"] == true => "The server unzips it",
         "fetching" => "The server downloads it",
         "fetched" => "Arrived, it is being saved",
         "saving" => "Another device is saving it",
@@ -82,8 +85,10 @@ impl Drive {
             }
         }
         let able = v["able"] == true;
-        let changed = able != self.links.able || list != self.links.list;
+        let unzips = v["unzips"] == true;
+        let changed = able != self.links.able || unzips != self.links.unzips || list != self.links.list;
         self.links.able = able;
+        self.links.unzips = unzips;
         self.links.list = list;
         changed
     }
@@ -91,7 +96,18 @@ impl Drive {
     pub(super) fn ask_link(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.upload_folder(cx) else { return };
         self.fields.link.update(cx, |f, cx| f.set("", None, cx));
-        self.dialogs.show(Modal::Link { found: None, folder, unzip: true });
+        self.dialogs.show(Modal::Link { zip: None, found: None, folder, unzip: true });
+        cx.notify();
+    }
+
+    /// Whether the server can unzip this file for the person.
+    pub(super) fn can_unzip(&self, e: &Value) -> bool {
+        self.links.unzips && self.online && self.can_write() && !is_folder(e) && text(e, "name").to_ascii_lowercase().ends_with(".zip")
+    }
+
+    pub(super) fn ask_unzip(&mut self, e: &Value, cx: &mut Context<Self>) {
+        let zip = Some((text(e, "id").to_string(), text(e, "name").to_string()));
+        self.dialogs.show(Modal::Link { zip, found: None, folder: e["parent"].as_str().unwrap_or(&self.list.folder).to_string(), unzip: true });
         cx.notify();
     }
 
@@ -103,15 +119,18 @@ impl Drive {
     /// The main button: first a look at the link, then the start.
     pub(super) fn follow_link(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.dialogs.open() else { return };
-        let Modal::Link { found, folder, unzip } = &o.modal else { return };
+        let Modal::Link { zip, found, folder, unzip } = &o.modal else { return };
+        let stored = zip.is_some();
         let number = o.number;
         let Some(found) = found else {
             let url = self.fields.link.read(cx).text().trim().to_string();
-            if url.is_empty() {
-                return self.dialog_error("Paste a link first.", cx);
-            }
+            let request = match zip {
+                Some((id, _)) => json!({"op": "unzip-look", "id": id}),
+                None if url.is_empty() => return self.dialog_error("Paste a link first.", cx),
+                None => json!({"op": "fetch-look", "url": url}),
+            };
             self.dialogs.work(number);
-            self.ask(json!({"op": "fetch-look", "url": url}), cx, move |this, r, cx| match r {
+            self.ask(request, cx, move |this, r, cx| match r {
                 Ok(v) => this.link_found(number, v, cx),
                 // Whoever closed the dialog no longer asks.
                 Err(e) => _ = this.dialogs.fail(number, ui::sentence(&e)),
@@ -127,7 +146,7 @@ impl Drive {
         self.ask(request, cx, move |this, r, cx| match r {
             Ok(_) => {
                 this.dialogs.close(number);
-                this.say(format!("The server downloads {name}. This computer can be off meanwhile."), cx);
+                this.say(format!("The server {} {name}. This computer can be off meanwhile.", if stored { "unzips" } else { "downloads" }), cx);
             }
             Err(e) if !this.dialogs.fail(number, ui::sentence(&e)) => this.fail(&e, cx),
             Err(_) => {}
@@ -202,10 +221,21 @@ impl Drive {
         self.dialogs.show(modal);
     }
 
-    pub(super) fn link_dialog(&self, t: Theme, found: Option<&Value>, folder: &str, unzip: bool, busy: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
+    pub(super) fn link_dialog(&self, t: Theme, stored: Option<&str>, found: Option<&Value>, folder: &str, unzip: bool, cx: &mut Context<Self>) -> (String, Vec<El>, Vec<El>) {
+        let busy = self.dialogs.open().is_some_and(|o| o.busy);
         let small = |s: String| div().text_size(em(12.)).text_color(t.dim).child(s).into_any_element();
         let ok = |label: &'static str, cx: &mut Context<Self>| button(t, "modal-ok", label, Kind::Primary, !busy, cx.listener(|this, _, _, cx| this.follow_link(cx))).into_any_element();
-        let title = "Download from a link".to_string();
+        let title = if stored.is_some() { "Unzip on the server" } else { "Download from a link" }.to_string();
+        if let (Some(name), None) = (stored, found) {
+            return (title, vec![
+                div().child(format!("The server unzips {name} into a new folder, and encrypts each file. The ZIP file stays. This computer can be off meanwhile.")).into_any_element(),
+                div().child("For that the server gets the key of this one file, and no other key. It forgets the key when it is done.").into_any_element(),
+                small("Whoever controls the server can read this ZIP file and what is in it meanwhile, and could copy its key. A copied key goes on opening this version of this file, and nothing else.".into()),
+            ], vec![
+                button(t, "modal-cancel", "Cancel", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element(),
+                ok(if busy { "Looking…" } else { "Let the server read it" }, cx),
+            ]);
+        }
         let Some(f) = found else {
             return (title, vec![
                 self.field(t, "Link to a file", &self.fields.link),
@@ -225,9 +255,10 @@ impl Drive {
         if !zip.is_null() {
             let holds = format!("{}, {}", ui::plural(zip["files"].as_u64().unwrap_or(0) as usize, "file"), ui::size(zip["size"].as_u64().unwrap_or(0)));
             body.push(div().flex().flex_col().gap(em(6.))
-                .child(ui::choice(t, "unzip", "Unzip it", unzip, cx.listener(|this, _, _, cx| this.set_unzip(true, cx))))
-                .child(ui::choice(t, "keep-zip", "Keep the ZIP file", !unzip, cx.listener(|this, _, _, cx| this.set_unzip(false, cx))))
-                .child(small(if unzip { format!("{holds}, in a new folder. The ZIP file itself is not kept.") } else { format!("It holds {holds} unzipped.") }))
+                .when(stored.is_none(), |d| d
+                    .child(ui::choice(t, "unzip", "Unzip it", unzip, cx.listener(|this, _, _, cx| this.set_unzip(true, cx))))
+                    .child(ui::choice(t, "keep-zip", "Keep the ZIP file", !unzip, cx.listener(|this, _, _, cx| this.set_unzip(false, cx)))))
+                .child(small(if stored.is_some() { format!("{holds}, in a new folder. The ZIP file stays.") } else if unzip { format!("{holds}, in a new folder. The ZIP file itself is not kept.") } else { format!("It holds {holds} unzipped.") }))
                 .into_any_element());
             let left: Vec<String> = LEFT_OUT.iter().filter_map(|(k, words)| zip["leftOut"][*k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {words}"))).collect();
             if unzip && !left.is_empty() {
@@ -235,10 +266,12 @@ impl Drive {
             }
         }
         if let Some(why) = f["closed"].as_str() {
-            body.push(small(format!("It is a ZIP file, and it is saved as it is. {why}")));
+            body.push(trouble(t.pending, format!("This ZIP file cannot be unzipped on the way. {why}")).into_any_element());
         }
         body.push(self.field(t, if unzips { "Name of the new folder" } else { "Name" }, &self.fields.link_name));
-        body.push(facts(t, vec![("Website", text(f, "site").into()), ("Download", ui::size(f["size"].as_u64().unwrap_or(0)))]).into_any_element());
+        if stored.is_none() {
+            body.push(facts(t, vec![("Website", text(f, "site").into()), ("Download", ui::size(f["size"].as_u64().unwrap_or(0)))]).into_any_element());
+        }
         let place = self.folders.path(folder).last().map_or_else(|| self.title(), |x| x.0.clone());
         body.push(div().flex().items_center().gap(em(12.))
             .child(div().w(em(110.)).flex_none().text_color(t.dim).child("Save in"))
@@ -254,7 +287,7 @@ impl Drive {
                 this.links.turned = true;
                 cx.notify();
             })).into_any_element(),
-            ok(if busy { "Starting…" } else if unzips { "Download and unzip" } else { "Download" }, cx),
+            ok(if busy { "Starting…" } else if stored.is_some() { "Unzip" } else if unzips { "Download and unzip" } else { "Download" }, cx),
         ])
     }
 
@@ -275,6 +308,9 @@ impl Drive {
         let (name, stuck) = (called(f), is_stuck(f));
         let color = if text(f, "state") == "failed" { Some(t.failure) } else if !f["trouble"].is_null() { Some(t.pending) } else { None };
         let mut note = state_words(f);
+        if f["stored"] == true && color.is_none() {
+            note += &format!(". {} from a ZIP file of the vault", ui::plural(f["files"].as_u64().unwrap_or(0) as usize, "file"));
+        }
         if let Some(site) = f["site"].as_str().filter(|_| color.is_none()) {
             note += &format!(". From {site}");
             if f["unzip"] == true {
@@ -294,7 +330,7 @@ impl Drive {
             .child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.dim).child(if text(f, "state") == "fetching" { format!("{} of {}", ui::size(now), ui::size(all)) } else { ui::size(all) }))
             .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))
                 // One whose record this device cannot read has no link.
-                .when(stuck && f["url"].is_string(), |d| d.child(button(t, ("link-again", n), "Try again", Kind::Plain, true, op("fetch-again", cx))))
+                .when(stuck && (f["url"].is_string() || f["stored"] == true), |d| d.child(button(t, ("link-again", n), "Try again", Kind::Plain, true, op("fetch-again", cx))))
                 .when(text(f, "state") != "saving", |d| d.child(icon_button(t, ("link-end", n), "close", format!("{} {name}", if stuck { "Dismiss" } else { "Cancel" }), op("fetch-end", cx)))))
             .into_any_element()
     }

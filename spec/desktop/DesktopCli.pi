@@ -55,6 +55,8 @@ export anchor DesktopCli:
         - It starts a @{RemoteDownload}, lists and cancels them, and waits
             for one when asked. A script says with an option whether a ZIP file
             is unzipped. On a terminal it asks.
+        - It lets the server unzip a ZIP file of the vault, as the same
+            @{RemoteDownload}.
         - It imports what a local folder holds into a folder of the vault, says
             in a dry run what that would do, and compares the two after it, as
             @{Migration} describes. The comparison ends with status 1 when

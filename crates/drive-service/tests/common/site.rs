@@ -12,6 +12,8 @@ pub struct Page {
     pub data: Arc<Vec<u8>>,
     /// It answers a request for a part with the part.
     pub parts: bool,
+    /// It sends the whole file for the part that starts at 0, as some do.
+    pub first_whole: bool,
     /// It breaks a connection after so many bytes, so many times.
     pub breaks: (usize, usize),
     /// It waits so long after each 64 KiB.
@@ -107,7 +109,7 @@ fn answer(c: TcpStream, pages: &Pages, asked: &Mutex<Vec<(String, u64)>>) -> Opt
     }
     let all = page.data.len();
     let head = "Content-Type: application/octet-stream\r\nETag: \"one\"\r\nConnection: close";
-    let part = match at.filter(|a| page.parts && *a < all) {
+    let part = match at.filter(|a| page.parts && *a < all && !(page.first_whole && *a == 0)) {
         Some(a) => {
             let end = last.map_or(all, |l| (l + 1).min(all));
             write!(

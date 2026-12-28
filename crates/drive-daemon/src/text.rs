@@ -1357,6 +1357,11 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
              saves the file when it is unlocked. `drive fetch wait {}` waits for it.",
             cell(&v["id"]).chars().take(8).collect::<String>()
         ),
+        "unzip-start" => format!(
+            "The server unzips it. This computer can be off meanwhile; a device of the vault \
+             saves the files when it is unlocked. `drive fetch wait {}` waits for it.",
+            cell(&v["id"]).chars().take(8).collect::<String>()
+        ),
         "fetch-end" => "It is off the list, and nothing of it is kept.".into(),
         "unmount" => format!(
             "The vault is not in {} any more.{}",
@@ -1757,7 +1762,11 @@ fn fetches(v: &Value) -> String {
         };
         let id: String = cell(&f["id"]).chars().take(8).collect();
         let name = f["name"].as_str().map_or("another download".into(), clean);
-        out += &format!("{id}  {name}, from {}: {state}\n", cell(&f["site"]));
+        let from = match f["stored"] == true {
+            true => "unzipped from the vault".to_string(),
+            false => format!("from {}", cell(&f["site"])),
+        };
+        out += &format!("{id}  {name}, {from}: {state}\n");
         if let Some(t) = f["trouble"].as_str() {
             out += &format!("          {}\n", clean(t));
         }

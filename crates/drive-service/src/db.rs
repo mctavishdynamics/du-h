@@ -771,6 +771,11 @@ CREATE TABLE fetch_files (
 );
 CREATE INDEX fetch_files_by_session ON fetch_files (session_id);
 "#,
+    // 21: a ZIP file of the vault that the fetcher unzips. The ticket of the
+    // download reads this one version, with the manifest of this digest.
+    r#"
+ALTER TABLE fetches ADD COLUMN source_version BYTEA, ADD COLUMN source_manifest BYTEA;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

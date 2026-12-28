@@ -128,7 +128,7 @@ pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: Stream, _place: Place) {
         let now = daemon.fetches_now();
         if now != fetches {
             events.push(
-                json!({ "event": "fetches", "able": now["able"], "fetches": now["fetches"] }),
+                json!({ "event": "fetches", "able": now["able"], "unzips": now["unzips"], "fetches": now["fetches"] }),
             );
             fetches = now;
         }

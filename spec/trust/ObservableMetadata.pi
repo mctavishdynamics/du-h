@@ -74,7 +74,8 @@ export anchor ObservableMetadata:
         remoteDownloads:
             That a device asked for a download by the server, its state, its
             reason when it failed, the bytes that came, and the geometry of its
-            files, for the relay and the quota. The fetcher, a program apart
+            files, for the relay and the quota. For a ZIP file of the vault also
+            which version it is. The fetcher, a program apart
             from the service, sees the link and the contents while they pass
             through it.
         coverage:

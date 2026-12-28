@@ -958,6 +958,11 @@
           "publicKey": {
             "description": "The key for looks and orders. The fetcher makes another at each start.",
             "type": "string"
+          },
+          "unzips": {
+            "default": false,
+            "description": "It also unzips a ZIP file of the vault.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1283,6 +1288,13 @@
             "contentEncoding": "base64",
             "description": "A [`fetch::Look`], sealed for the fetcher.",
             "type": "string"
+          },
+          "versionId": {
+            "description": "The version that a look into a ZIP file of the vault reads.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2373,6 +2385,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "versionId": {
+            "description": "The ZIP file of the vault that is unzipped.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

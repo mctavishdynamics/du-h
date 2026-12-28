@@ -57,7 +57,7 @@ export const [loadingFolder, setLoadingFolder] = createSignal(false);
 export const [facts, setFacts] = createStore<Record<string, Facts>>({});
 export const [jobs, setJobs] = createStore<Record<string, Job>>({});
 /** What the server downloads from the web, and whether it does that at all. */
-export const [fetches, setFetches] = createStore<{ able: boolean; list: Fetch[] }>({ able: false, list: [] });
+export const [fetches, setFetches] = createStore<{ able: boolean; unzips: boolean; list: Fetch[] }>({ able: false, unzips: false, list: [] });
 export const [offline, setOffline] = createSignal(false);
 export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
@@ -805,7 +805,7 @@ export async function loadFetches() {
     try {
       const r = await core.fetches();
       if (!alive()) return;
-      setFetches("able", r.able);
+      setFetches({ able: r.able, unzips: r.unzips });
       // The rows stay, and with them the focus.
       setFetches("list", reconcile(r.fetches, { key: "id" }));
     } catch (e) {

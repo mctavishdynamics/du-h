@@ -1,5 +1,5 @@
-// Files that the server downloads from the web. The worker asks what is at a
-// link, starts, and puts what has arrived into the vault, also what another
+// Files that the server downloads from the web, and ZIP files of the vault that
+// it unzips. The worker asks what is there, starts, and puts what has arrived into the vault, also what another
 // device began. What waits for a website goes beside the core.
 
 import { Refused, type Signed } from "./fault.ts";
@@ -20,7 +20,7 @@ const TRIES = 8;
 
 let core: Module;
 let around: Around;
-let able: { yes: boolean; at: number } | undefined;
+let able: { yes: boolean; unzips: boolean; at: number } | undefined;
 const trouble = new Map<string, { times: number; at: number; why: string }>();
 let tending = false;
 
@@ -31,16 +31,14 @@ export function begin(a: Around) {
 
 const parsed = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes));
 
-async function fetcher(): Promise<string> {
-  const { publicKey } = parsed(await around.exchange(core.call({ op: "fetcherRequest" }), null));
-  return publicKey;
-}
+const fetcher = async (): Promise<{ publicKey: string; unzips?: boolean }> =>
+  parsed(await around.exchange(core.call({ op: "fetcherRequest" }), null));
 
 /** Does something with the key of the fetcher, and once more when the fetcher
  *  started anew and has another. */
 async function withKey<T>(work: (key: string) => Promise<T>): Promise<T> {
   for (let again = true; ; again = false) {
-    const key = await fetcher();
+    const { publicKey: key } = await fetcher();
     try {
       return await work(key);
     } catch (e) {
@@ -49,10 +47,11 @@ async function withKey<T>(work: (key: string) => Promise<T>): Promise<T> {
   }
 }
 
-/** What is at a link. */
-export const look = (url: string) =>
+/** What is at a link, in a ZIP file of the vault that the person lets the
+ *  server read, or at what a download that starts again was for. */
+export const look = (of: { url: string } | { item: string } | { id: string }) =>
   withKey(async (fetcher) => {
-    const { ok, data } = core.callWith({ op: "fetchLook", url, fetcher }, new Uint8Array(0));
+    const { ok, data } = core.callWith({ op: "fetchLook", ...of, fetcher }, new Uint8Array(0));
     const answer = await around.exchange(ok as Signed, data!, undefined, PATIENCE);
     return { look: ok.look, ...core.callWith({ op: "fetchFound", look: ok.look }, answer).ok };
   });
@@ -66,7 +65,7 @@ export const start = (look: number, of: Record<string, unknown>) =>
   });
 
 async function replace(f: Fetch) {
-  const { look: n } = await look(f.url!);
+  const { look: n } = await look({ id: f.id });
   await start(n, { id: f.id });
 }
 
@@ -101,23 +100,21 @@ async function read(): Promise<Fetch[]> {
 
 /** The list, and whether the server downloads at all. What is due is done
  *  beside it. */
-export async function list(): Promise<{ able: boolean; fetches: Fetch[] }> {
+export async function list(): Promise<{ able: boolean; unzips: boolean; fetches: Fetch[] }> {
   const fetches = await read();
   // One that is missing may be switched on at any time.
   if (!able?.yes || Date.now() - able.at > 600_000) {
-    const yes = await fetcher().then(
-      () => true,
-      (e) => {
-        if (e instanceof Refused) return false;
-        throw e;
-      },
-    );
-    able = { yes, at: Date.now() };
+    const has = await fetcher().catch((e) => {
+      if (e instanceof Refused) return null;
+      throw e;
+    });
+    able = { yes: !!has, unzips: !!has?.unzips, at: Date.now() };
   }
   for (const id of trouble.keys()) if (!fetches.some((f) => f.id === id)) trouble.delete(id);
   void tend(fetches);
   return {
     able: able.yes,
+    unzips: able.unzips,
     fetches: fetches.map((f) => {
       const t = trouble.get(f.id);
       return t ? { ...f, trouble: t.why, stuck: t.times >= TRIES } : f;

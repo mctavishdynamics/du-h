@@ -122,3 +122,37 @@ fn what_the_server_downloads_shows_among_the_transfers(cx: &mut TestAppContext) 
     until("the empty page", &drive, cx, |d| d.links.list.is_empty());
     assert_eq!(asks(&fake, "fetch-end")[0]["id"], "f1");
 }
+
+#[gpui::test]
+fn a_zip_file_of_the_vault_is_unzipped_after_a_yes(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "fetches" => Ok(json!({"able": true, "unzips": true, "fetches": [], "over": []})),
+        "unzip-look" => {
+            let mut v = found();
+            (v["url"], v["site"]) = (json!(""), json!(""));
+            Ok(v)
+        }
+        "fetch-start" => Ok(json!({"id": "f1"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the fetcher", &drive, cx, |d| d.links.unzips);
+    drive.read_with(cx, |d, _| {
+        assert!(d.can_unzip(&json!({"kind": "file", "id": "z", "name": "Old.ZIP"})));
+        assert!(!d.can_unzip(&json!({"kind": "file", "id": "z", "name": "zip.txt"})));
+        assert!(!d.can_unzip(&json!({"kind": "folder", "id": "z", "name": "a.zip"})));
+    });
+    drive.update(cx, |d, cx| d.ask_unzip(&json!({"kind": "file", "id": "z", "name": "holiday.zip", "parent": "dir"}), cx));
+    cx.run_until_parked();
+    // Nothing is lent before the person agrees.
+    assert!(asks(&fake, "unzip-look").is_empty());
+    press("modal-ok", cx);
+    until("the look", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Link { found: Some(_), .. })));
+    assert_eq!(asks(&fake, "unzip-look")[0]["id"], "z");
+    assert!(spots("keep-zip", cx).is_empty());
+    press("modal-ok", cx);
+    until("the start", &drive, cx, |d| !d.dialogs.is_open());
+    let asked = &asks(&fake, "fetch-start")[0];
+    assert_eq!((&asked["look"], &asked["destId"], &asked["name"], &asked["unzip"]), (&json!("l1"), &json!("dir"), &json!("holiday"), &json!(true)));
+}
